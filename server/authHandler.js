@@ -240,6 +240,46 @@ async function registerUser(payload) {
     };
   }
 
+  // 1b. SECURITY: check the REAL users table too. db.json is only a local snapshot (on Vercel
+  // it is the copy bundled at build time), so an email registered after that snapshot used to
+  // reach the users.upsert(onConflict: 'email') below and OVERWRITE that person's
+  // password_hash and role, i.e. anyone could take over any account (admin emails included).
+  // Now an existing email behaves exactly like the local check above: correct password →
+  // log in; anything else → 409. The upsert below only ever runs for new emails.
+  {
+    const { data: existingRemote, error: existingErr } = await supabase
+      .from('users')
+      .select(LOGIN_USER_COLUMNS)
+      .eq('email', email)
+      .maybeSingle();
+    if (existingErr) {
+      // Can't tell whether the account exists → refuse rather than risk overwriting it.
+      return { status: 503, body: { success: false, error: 'Registration temporarily unavailable', message: 'Please try again in a moment.' } };
+    }
+    if (existingRemote) {
+      const valid = await passwordsMatch(password, existingRemote);
+      if (valid) {
+        const mappedRole = isAdminEmail(email) ? 'admin' : (existingRemote.role || role);
+        return {
+          status: 200,
+          body: {
+            ...loginPayload({ ...existingRemote, role: mappedRole }, {}),
+            alreadyRegistered: true,
+            message: 'Account already registered. Logging in to portal...'
+          }
+        };
+      }
+      return {
+        status: 409,
+        body: {
+          success: false,
+          error: 'User already exists',
+          message: 'An account with this email address is already registered. Please sign in with your password.'
+        }
+      };
+    }
+  }
+
   // 2. Check Supabase Auth and remote database
   let authUserId = null;
   try {
