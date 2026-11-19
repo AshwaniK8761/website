@@ -68,7 +68,10 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
         try {
           const staticUrl = `/uploaded_docs/${encodeURIComponent(doc.fileName)}`;
           const headRes = await fetch(staticUrl, { method: "HEAD" });
-          if (headRes.ok && active) {
+          // On Vercel a missing static file is rewritten to the SPA (index.html, 200 OK):
+          // an HTML answer is not the document, so fall through to fileData / signed URL.
+          const isHtml = (headRes.headers.get("content-type") || "").includes("text/html");
+          if (headRes.ok && !isHtml && active) {
             setBlobUrl(staticUrl);
             return;
           }

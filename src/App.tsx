@@ -1360,8 +1360,27 @@ function AdminDocInspectionModal({ item, onClose, onApprove }: { item: any; onCl
     const docId = docSlot?.id || `doc-${item.id}-${type}`;
     let fileData = docSlot?.fileData || findDirectBinary(fileName, type);
 
+    // Files moved to Supabase Storage keep only a path in the row (filePath / file_path).
+    // Ask the server for a short-lived signed URL first; when we get one, skip the static and
+    // legacy lookups below (on Vercel a HEAD to /uploaded_docs/<missing> returns the SPA page
+    // with 200, which would otherwise replace the good URL).
+    let hasSignedUrl = false;
+    const storedPath = (docSlot as any)?.filePath || (docSlot as any)?.file_path;
+    if (storedPath && (!fileData || !(fileData.startsWith("data:") || fileData.startsWith("blob:")))) {
+      try {
+        const sRes = await fetch(`/api/documents/signed-url?filePath=${encodeURIComponent(storedPath)}`);
+        if (sRes.ok) {
+          const sData = await sRes.json();
+          if (sData?.signedUrl) {
+            fileData = sData.signedUrl;
+            hasSignedUrl = true;
+          }
+        }
+      } catch {}
+    }
+
     // Direct static server check (authoritative file reference matching Expert Portal)
-    if (fileName && (!fileData || !fileData.startsWith("data:"))) {
+    if (!hasSignedUrl && fileName && (!fileData || !fileData.startsWith("data:"))) {
       try {
         const staticUrl = `/uploaded_docs/${encodeURIComponent(fileName)}`;
         const chk = await fetch(staticUrl, { method: "HEAD" });
