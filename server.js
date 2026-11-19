@@ -30,6 +30,7 @@ import {
 import { handleApiMiddleware } from './server/authHandler.js';
 import { resolveCaller, parseOwnedStoragePath } from './server/session.js';
 import { safeKey, safeEmail, absentOrSafeKey, absentOrSafeEmail } from './server/filterSafe.js';
+import { normalizeBookingStatus } from './server/bookingStatus.js';
 import { handleDomainApiMiddleware } from './server/domainHandler.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2257,8 +2258,10 @@ app.post('/api/bookings', async (req, res) => {
       return res.status(403).json({ success: false, error: 'Forbidden: You cannot book on behalf of another client' });
     }
 
-    // Security Check 3: A client cannot set status 'accepted' on creation
-    if (!caller.isAdmin && bookingData.status && ['accepted', 'Confirmed', 'Live', 'completed'].includes(bookingData.status)) {
+    // Security Check 3: a client's new booking must start as 'pending'. The status is normalized
+    // first (F15), so spellings like 'Accepted' or 'CONFIRMED' can no longer slip past the check.
+    bookingData.status = normalizeBookingStatus(bookingData.status);
+    if (!caller.isAdmin && bookingData.status !== 'pending') {
       return res.status(400).json({ success: false, error: "Forbidden: New client consultations cannot be created with 'accepted' status" });
     }
     bookingData.status = bookingData.status || 'pending';
@@ -2448,7 +2451,7 @@ app.patch('/api/bookings/:id', async (req, res) => {
       const sbPayload = {
         updated_at: new Date().toISOString()
       };
-      if (req.body.status) sbPayload.status = req.body.status;
+      if (req.body.status) sbPayload.status = normalizeBookingStatus(req.body.status); // F15: canonical values only
       if (meetVal !== undefined) {
         sbPayload.meet_link = meetVal;
         sbPayload.meeting_link = meetVal;
