@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '../supabaseClient';
+import { sendRealtimeBroadcast } from '../lib/realtimeBroadcast';
 import { startVisibleInterval } from '../lib/polling'; // egress-safe timers (skip hidden tabs)
 import {
   ShieldCheck,
@@ -2061,18 +2062,13 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
       // 2. Broadcast realtime status update to Expert Portal & Client Portal
       try {
-        const ch = supabase.channel('admin-kyc-desk');
-        ch.send({
-          type: 'broadcast',
-          event: 'expert_status_changed',
-          payload: {
+        void sendRealtimeBroadcast('admin-kyc-desk', 'expert_status_changed', {
             expertId: id,
             email: item?.email,
             status: 'Verified',
             verificationStatus: 'approved',
             isApproved: true
-          }
-        });
+          });
       } catch {}
 
       // 3. Move applicant into "Expert Rates & Markups" (Desk 03) & make live
@@ -2130,19 +2126,14 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
       // Broadcast realtime event
       try {
-        const ch = supabase.channel('admin-kyc-desk');
-        ch.send({
-          type: 'broadcast',
-          event: 'expert_status_changed',
-          payload: {
+        void sendRealtimeBroadcast('admin-kyc-desk', 'expert_status_changed', {
             expertId: rejectModalItem.id,
             email: rejectModalItem.email,
             status: 'Rejected',
             verificationStatus: 'rejected',
             isRejected: true,
             rejectionReason: cleanReason
-          }
-        });
+          });
       } catch {}
 
       // Update local state in KYC queue (keep card in queue, show red Rejected badge)
@@ -2197,12 +2188,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
       // Broadcast realtime deletion
       try {
-        const ch = supabase.channel('admin-kyc-desk');
-        ch.send({
-          type: 'broadcast',
-          event: 'expert_deleted',
-          payload: { expertId: id }
-        });
+        void sendRealtimeBroadcast('admin-kyc-desk', 'expert_deleted', { expertId: id });
       } catch {}
 
       // Remove from local list immediately

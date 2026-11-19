@@ -1,4 +1,5 @@
 import { supabase } from '../supabaseClient';
+import { sendRealtimeBroadcast } from '../lib/realtimeBroadcast';
 import { COLUMNS } from '../lib/columns';
 
 export type ExpertDocType = 'work_experience_cert' | 'offer_relieving_letter' | 'executive_cv';
@@ -194,19 +195,14 @@ export async function uploadSingleExpertDocument(
 
         // Broadcast realtime update
         try {
-          const channel = supabase.channel('admin-kyc-desk');
-          await channel.send({
-            type: 'broadcast',
-            event: 'document_uploaded',
-            payload: {
+          await sendRealtimeBroadcast('admin-kyc-desk', 'document_uploaded', {
               expertId,
               docType,
               document: resData.document,
               fileName: file.name,
               status: resData.status || 'Pending Review',
               timestamp: new Date().toISOString()
-            }
-          });
+            });
         } catch {}
 
         return { success: true, document: resData.document as ExpertDocumentItem };
@@ -274,18 +270,13 @@ export async function uploadSingleExpertDocument(
 
     // Broadcast realtime update to Admin Governance desk
     try {
-      const channel = supabase.channel('admin-kyc-desk');
-      await channel.send({
-        type: 'broadcast',
-        event: 'document_uploaded',
-        payload: {
+      await sendRealtimeBroadcast('admin-kyc-desk', 'document_uploaded', {
           expertId,
           docType,
           document: docRecord,
           fileName: file.name,
           timestamp: new Date().toISOString()
-        }
-      });
+        });
     } catch {}
 
     return { success: true, document: docRecord };
@@ -403,16 +394,11 @@ export async function deleteExpertDocument(
 
     // 4. Broadcast deletion event to Admin queue
     try {
-      const channel = supabase.channel('admin-kyc-desk');
-      await channel.send({
-        type: 'broadcast',
-        event: 'document_deleted',
-        payload: {
+      await sendRealtimeBroadcast('admin-kyc-desk', 'document_deleted', {
           expertId,
           docType,
           timestamp: new Date().toISOString()
-        }
-      });
+        });
     } catch {}
 
     return { success: true };
@@ -585,16 +571,11 @@ export async function checkAndPromoteVerifiedProfile(
 
       // 4. Realtime broadcast to Expert
       try {
-        const ch = supabase.channel('admin-kyc-desk');
-        await ch.send({
-          type: 'broadcast',
-          event: 'expert_status_changed',
-          payload: {
+        await sendRealtimeBroadcast('admin-kyc-desk', 'expert_status_changed', {
             expertId,
             email,
             status: 'approved'
-          }
-        });
+          });
       } catch {}
 
       return { allVerified: true, promoted: true };

@@ -425,6 +425,9 @@ function sendJsonResponse(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
+// Shared CDN header for small public lists: edge copy for 30 s, then refreshed in the background.
+const PUBLIC_SHORT_CACHE_HEADER = 'public, max-age=0, s-maxage=30, stale-while-revalidate=120';
+
 export async function handleDomainApiMiddleware(req, res, next) {
   const url = req.url || '';
   const pathname = url.split('?')[0];
@@ -438,6 +441,10 @@ export async function handleDomainApiMiddleware(req, res, next) {
     // 1. GET /api/domains
     if (req.method === 'GET' && (pathname === '/api/domains' || pathname === '/api/domains/')) {
       const domains = await fetchLiveDomains();
+      // PERF (F11): public list → let Vercel's CDN serve repeat requests for 30 s (2 DB reads
+      // saved per hit). ?fresh=… skips the CDN copy, e.g. right after an admin edit.
+      const fresh = /[?&]fresh=/.test(url);
+      res.setHeader('Cache-Control', fresh ? 'no-store' : PUBLIC_SHORT_CACHE_HEADER);
       sendJsonResponse(res, 200, domains);
       return;
     }

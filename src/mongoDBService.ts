@@ -64,6 +64,9 @@ const readStored = <T,>(key: string, fallback: T): T => {
   }
 };
 
+/** When this browser last saved the platform fee (0 = never); see getProjectReviewPlatformFee. */
+let platformFeeSavedAt = 0;
+
 const writeStored = (key: string, value: unknown) => {
   localStorage.setItem(key, JSON.stringify(value));
   window.dispatchEvent(new Event('mongo_db_updated'));
@@ -565,7 +568,10 @@ export const mongoDB = {
   // Additional methods for compatibility
   async getProjectReviewPlatformFee(): Promise<any> {
     try {
-      const response = await fetch('/api/platform-settings');
+      // The server lets the CDN cache this for 30 s; right after this browser saved a new fee,
+      // ask for a fresh copy so the admin sees their own change immediately.
+      const fresh = Date.now() - platformFeeSavedAt < 60_000;
+      const response = await fetch(fresh ? `/api/platform-settings?fresh=${Date.now()}` : '/api/platform-settings');
       const data = await response.json();
       return { ...data, config: data.config || { feeType: 'fixed', feeValue: 200 } };
     } catch {
@@ -580,7 +586,10 @@ export const mongoDB = {
       body: JSON.stringify({ feeType, feeValue, ...(metadata[0] || {}) })
     });
     const result = await response.json();
-    if (result.success) writeStored('project_review_platform_fee', { feeType, feeValue });
+    if (result.success) {
+      platformFeeSavedAt = Date.now();
+      writeStored('project_review_platform_fee', { feeType, feeValue });
+    }
     return result;
   },
 

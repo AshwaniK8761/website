@@ -16,6 +16,7 @@ import {
 import confetti from "canvas-confetti";
 
 import { supabase } from "./supabaseClient";
+import { sendRealtimeBroadcast } from "./lib/realtimeBroadcast";
 import { mongoDB, ExpertDoc, ExpertDocumentsRecord, ExpertDocumentItem, getDocFile } from "./mongoDBService";
 import { DocumentViewerModal, DocumentViewerItem } from "./components/DocumentViewerModal";
 import {
@@ -7124,18 +7125,13 @@ function ExpertPage({
           })
         });
 
-        const ch = supabase.channel('admin-kyc-desk');
-        await ch.send({
-          type: 'broadcast',
-          event: 'expert_profile_updated',
-          payload: {
+        await sendRealtimeBroadcast('admin-kyc-desk', 'expert_profile_updated', {
             expertId: expId,
             fieldName: 'project_rate',
             oldValue: oldPrice,
             newValue: num,
             expertName: expertProfile?.name
-          }
-        });
+          });
       } catch (err) {
         console.warn('Realtime price change broadcast note:', err);
       }
@@ -8084,12 +8080,18 @@ function ExpertPage({
       }
     });
 
-    ch.on(
+    // PERF (F5): filter on the server by this expert's id. Without the filter Supabase pushed
+    // EVERY experts UPDATE (full row incl. documents, up to 282 KB) to every open expert portal,
+    // and this code then ignored all rows but one. No id yet → no row listener (the broadcast
+    // events above still deliver status changes).
+    const myExpertId = String(expertProfile?.id || '').trim();
+    if (myExpertId) ch.on(
       'postgres_changes',
       {
         event: 'UPDATE',
         schema: 'public',
-        table: 'experts'
+        table: 'experts',
+        filter: `id=eq.${myExpertId}`
       },
       (payload: any) => {
         const newRecord = payload.new;
@@ -9194,17 +9196,12 @@ function ExpertPage({
       }
 
       try {
-        const ch = supabase.channel('admin-kyc-desk');
-        ch.send({
-          type: 'broadcast',
-          event: 'document_uploaded',
-          payload: {
+        void sendRealtimeBroadcast('admin-kyc-desk', 'document_uploaded', {
             expertId: resolvedExpertUuid,
             status: nextStatus,
             verificationStatus: 'pending_verification',
             isResubmission: isResubmit
-          }
-        });
+          });
       } catch {}
 
       confetti({ particleCount: 50, spread: 60, origin: { y: 0.5 } });
@@ -9266,19 +9263,14 @@ function ExpertPage({
       }
 
       try {
-        const ch = supabase.channel('admin-kyc-desk');
-        ch.send({
-          type: 'broadcast',
-          event: 'document_uploaded',
-          payload: {
+        void sendRealtimeBroadcast('admin-kyc-desk', 'document_uploaded', {
             expertId: resolvedExpertUuid,
             documentType: docType,
             document: res.document,
             status: nextStatus,
             verificationStatus: 'pending_verification',
             isResubmission: isResubmit
-          }
-        });
+          });
       } catch {}
 
       showDocToast(`✅ ${res.document.file_name} replaced and queued for Admin audit!`, "success");
@@ -12751,18 +12743,13 @@ export default function App() {
             })
           }).catch(() => {});
 
-          const ch = supabase.channel('admin-kyc-desk');
-          ch.send({
-            type: 'broadcast',
-            event: 'expert_profile_updated',
-            payload: {
+          void sendRealtimeBroadcast('admin-kyc-desk', 'expert_profile_updated', {
               expertId: expId,
               fieldName: f.key,
               oldValue: oldV,
               newValue: newV,
               expertName: finalProfile.name
-            }
-          }).catch(() => {});
+            });
         }
       }
     } catch (diffErr) {

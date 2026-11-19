@@ -28,6 +28,7 @@
  * ---------------------------------------------------------------------------------------------
  */
 import fs from 'fs';
+import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { supabase } from '../server/supabaseClient.js';
@@ -102,8 +103,114 @@ async function restore(file) {
   console.log(`Done. Restored ${ok}/${backup.rows.length} rows.`);
 }
 
+// ---------------------------------------------------------------------------------------------
+// TWO-STEP MODE (preferred): copy + verify first, change rows later, only after approval.
+//
+//   node scripts/migrateBase64ToStorage.js --copy-only
+//       1. writes a full JSON backup of every affected row to ./backups/
+//       2. uploads every inline file to the PRIVATE bucket at a content-addressed path
+//       3. downloads each uploaded file again and checks SHA-256 + size against the original
+//       4. writes a manifest (./backups/experts-base64-copy-<time>.json). Rows are NOT touched.
+//
+//   node scripts/migrateBase64ToStorage.js --apply-manifest backups/experts-base64-copy-<time>.json
+//       Replaces each blob in the row with the verified storage path from the manifest. Skips a
+//       row if it changed since the copy (updated_at) or if a blob no longer matches its hash.
+//       Undo: --restore with the backup file named in the manifest.
+// ---------------------------------------------------------------------------------------------
+const COPY_ONLY = args.includes('--copy-only');
+const manifestIdx = args.indexOf('--apply-manifest');
+const MANIFEST_FILE = manifestIdx >= 0 ? args[manifestIdx + 1] : null;
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+async function downloadBuffer(bucket, storagePath) {
+  const { data, error } = await supabase.storage.from(bucket).download(storagePath);
+  if (error) throw error;
+  return Buffer.from(await data.arrayBuffer());
+}
+
+async function copyOnly() {
+  console.log('=== COPY-ONLY: backup → upload → verify. Table rows are NOT changed. ===');
+  const { data: experts, error } = await supabase.from('experts').select('id, email, updated_at, documents');
+  if (error) throw error;
+  const affected = experts.filter((e) => findDocumentBlobs(e.documents).length > 0);
+  console.log(`Experts scanned: ${experts.length}. Rows with inline files: ${affected.length}.`);
+  if (affected.length === 0) return;
+
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupFile = path.join(BACKUP_DIR, `experts-base64-backup-${stamp}.json`);
+  fs.writeFileSync(backupFile, JSON.stringify({ createdAt: new Date().toISOString(), rows: affected.map((e) => ({ id: e.id, updated_at: e.updated_at, documents: e.documents })) }, null, 2));
+  console.log(`Backup written: ${path.relative(ROOT, backupFile)}`);
+  await ensureBucket(DOC_BUCKET, false);
+
+  const manifest = { createdAt: new Date().toISOString(), bucket: DOC_BUCKET, backupFile: path.relative(ROOT, backupFile), rows: [] };
+  let filesOk = 0;
+  let filesBad = 0;
+  for (const e of affected) {
+    const entry = { id: e.id, updated_at: e.updated_at, blobs: [] };
+    const seen = new Map();
+    for (const b of findDocumentBlobs(e.documents)) {
+      const parsed = parseDataUrl(b.dataUrl);
+      if (!parsed) { console.error(`  ✗ ${e.id} ${b.label}.${b.field}: unparsable data URL`); filesBad++; continue; }
+      const hash = sha256(parsed.buffer);
+      let storagePath = seen.get(hash);
+      if (!storagePath) {
+        const ext = EXT[parsed.mime] || 'bin';
+        const base = cleanName(String(b.name).replace(/\.[a-z0-9]+$/i, ''));
+        storagePath = `${cleanName(e.id)}/${cleanName(b.label)}/migrated_${hash.slice(0, 16)}_${base}.${ext}`;
+        const { error: upErr } = await supabase.storage.from(DOC_BUCKET).upload(storagePath, parsed.buffer, { contentType: parsed.mime, cacheControl: '31536000', upsert: false });
+        if (upErr && !/exists|duplicate/i.test(upErr.message || '')) { console.error(`  ✗ ${e.id} ${b.label}: upload failed: ${upErr.message}`); filesBad++; continue; }
+        const back = await downloadBuffer(DOC_BUCKET, storagePath);
+        if (back.length !== parsed.buffer.length || sha256(back) !== hash) { console.error(`  ✗ ${e.id} ${b.label}: verification FAILED (${back.length} vs ${parsed.buffer.length} bytes)`); filesBad++; continue; }
+        seen.set(hash, storagePath);
+        filesOk++;
+        console.log(`  ✓ ${e.id} ${b.label}: ${kb(parsed.buffer.length)} ${parsed.mime} uploaded and verified (sha256 ${hash.slice(0, 12)}…)`);
+      }
+      entry.blobs.push({ label: b.label, field: b.field, storagePath, sha256: hash, bytes: parsed.buffer.length, mime: parsed.mime });
+    }
+    manifest.rows.push(entry);
+  }
+  const manifestFile = path.join(BACKUP_DIR, `experts-base64-copy-${stamp}.json`);
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
+  console.log(`\nVerified files: ${filesOk}, failed: ${filesBad}. Manifest: ${path.relative(ROOT, manifestFile)}`);
+  console.log(filesBad ? 'Fix the failures before applying.' : `Next (after approval): node scripts/migrateBase64ToStorage.js --apply-manifest ${path.relative(ROOT, manifestFile)}`);
+}
+
+async function applyManifest(file) {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(ROOT, file), 'utf8'));
+  console.log(`=== APPLY MANIFEST: ${manifest.rows.length} rows. Undo: --restore ${manifest.backupFile} ===`);
+  let ok = 0;
+  for (const m of manifest.rows) {
+    const { data: row, error } = await supabase.from('experts').select('id, updated_at, documents').eq('id', m.id).maybeSingle();
+    if (error || !row) { console.error(`  ✗ ${m.id}: ${error?.message || 'row not found'}`); continue; }
+    if (row.updated_at !== m.updated_at) { console.warn(`  ! ${m.id}: row changed since the copy, skipped (run --copy-only again)`); continue; }
+    const docs = JSON.parse(JSON.stringify(row.documents));
+    const blobs = findDocumentBlobs(docs);
+    let mismatch = false;
+    for (const b of blobs) {
+      const want = m.blobs.find((x) => x.label === b.label && x.field === b.field);
+      const parsed = parseDataUrl(b.dataUrl);
+      if (!want || !parsed || sha256(parsed.buffer) !== want.sha256) { mismatch = true; break; }
+      delete b.holder[b.field];
+      b.holder.filePath = want.storagePath; // what the document viewer reads
+      b.holder.file_path = want.storagePath;
+      b.holder.storageBucket = manifest.bucket;
+    }
+    if (mismatch) { console.warn(`  ! ${m.id}: a file no longer matches the manifest, skipped`); continue; }
+    let q = supabase.from('experts').update({ documents: docs }).eq('id', m.id);
+    if (row.updated_at) q = q.eq('updated_at', row.updated_at);
+    const { data: upd, error: updErr } = await q.select('id');
+    if (updErr || !upd?.length) { console.error(`  ✗ ${m.id}: ${updErr?.message || 'row changed during update'}`); continue; }
+    ok++;
+    console.log(`  ✓ ${m.id}: ${blobs.length} inline file(s) replaced by storage paths`);
+  }
+  console.log(`Done. Updated ${ok}/${manifest.rows.length} rows.`);
+}
+
 async function main() {
   if (RESTORE_FILE) return restore(RESTORE_FILE);
+  if (COPY_ONLY) return copyOnly();
+  if (MANIFEST_FILE) return applyManifest(MANIFEST_FILE);
 
   console.log(APPLY ? '=== APPLY MODE: backup → upload → update ===' : '=== DRY RUN (nothing will be changed). Use --apply to migrate. ===');
 

@@ -95,6 +95,9 @@ app.use('/api/auth', (req, res, next) => {
 });
 
 app.use('/api/domains', (req, res, next) => {
+  // Express strips the mount path ("/api/domains/x" → "/x"), but the handler matches full paths,
+  // so without this every /api/domains request fell through to a 404 (same fix as /api/auth above).
+  req.url = req.originalUrl;
   handleDomainApiMiddleware(req, res, next);
 });
 
@@ -1959,6 +1962,8 @@ app.get('/api/platform-settings', async (req, res) => {
     const config = settings?.find(s => s.key === 'platform_charge')?.value ||
                   { feeType: 'fixed', feeValue: 200, currency: 'INR' };
 
+    // PERF (F11): public fee config → CDN copy for 30 s; ?fresh=… bypasses it after an admin save.
+    res.setHeader('Cache-Control', req.query.fresh ? 'no-store' : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120');
     res.json({ success: true, config, platformCharge: config });
   } catch (err) {
     try {

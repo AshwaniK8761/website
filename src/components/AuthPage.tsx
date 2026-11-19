@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import type { AuthUser, UserRole, DomainCategory } from '../types';
 import { useDomains } from '../context/DomainsContext';
-import { supabase } from '../supabaseClient';
+import { sendRealtimeBroadcast } from '../lib/realtimeBroadcast';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Sparkles, 
@@ -140,17 +140,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLoginSuccess }) => {
 
         // Live Realtime Broadcast to Admin "Document Audit & KYC" Desk
         try {
-          const kycChannel = supabase.channel('admin-kyc-desk');
-          kycChannel.send({
-            type: 'broadcast',
-            event: 'expert_registered',
-            payload: {
+          void sendRealtimeBroadcast('admin-kyc-desk', 'expert_registered', {
               ...authUser,
+              token: undefined, // never broadcast a session token to other browsers
               status: 'Registered / Documents Pending',
               verificationStatus: 'pending_verification',
               submittedAt: new Date().toISOString()
-            }
-          });
+            });
         } catch {}
 
         window.dispatchEvent(new Event('mongo_db_updated'));

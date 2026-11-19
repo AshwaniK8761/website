@@ -387,6 +387,11 @@ async function registerUser(payload) {
   }
 }
 
+// Columns login needs. Expert: what publicUser() reads from `extras` + `verified`.
+// User: identity, role, profile fields and password_hash (compared on the server, never sent).
+const LOGIN_EXPERT_COLUMNS = 'id, name, phone, title, field, bio, verified';
+const LOGIN_USER_COLUMNS = 'id, email, password_hash, full_name, role, phone, bio, is_verified';
+
 async function loginUser(payload) {
   const email = String(payload.email || '').toLowerCase().trim();
   const password = String(payload.password || '');
@@ -397,16 +402,20 @@ async function loginUser(payload) {
   const { user: localUser, db } = findLocalUser(email);
   const localExpert = (db?.experts || []).find((e) => String(e.email || '').toLowerCase() === email);
 
-  let supaExpert = null;
-  try {
-    const { data: se } = await supabase.from('experts').select('*').eq('email', email).maybeSingle();
-    if (se) supaExpert = se;
-  } catch {}
+  // PERF (F2): both lookups run in parallel (1 round trip instead of 2) and read only the
+  // columns publicUser()/passwordsMatch() use. The expert row used to be select('*'), which
+  // pulled the `documents` JSON (up to 282 KB of base64) just to read `verified`.
+  const [expertRes, userRes] = await Promise.allSettled([
+    supabase.from('experts').select(LOGIN_EXPERT_COLUMNS).eq('email', email).maybeSingle(),
+    supabase.from('users').select(LOGIN_USER_COLUMNS).eq('email', email).maybeSingle()
+  ]);
+  const supaExpert = (expertRes.status === 'fulfilled' && expertRes.value?.data) || null;
 
   const isExpVerified = Boolean(supaExpert?.verified === true || localExpert?.verified === true);
 
   try {
-    const { data: user, error } = await supabase.from('users').select('*').eq('email', email).maybeSingle();
+    if (userRes.status !== 'fulfilled') throw userRes.reason;
+    const { data: user, error } = userRes.value;
     if (!error && user) {
       const valid = await passwordsMatch(password, user);
       if (!valid) {
