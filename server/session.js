@@ -1,0 +1,155 @@
+// server/session.js: who is calling? (verifiable, server-side)
+// ---------------------------------------------------------------------------------------------
+// The app has two login paths:
+//   1. its own /api/auth/login (public.users + bcrypt): we now issue a signed session token
+//      ("mst1.<payload>.<hmac>") that the browser sends back as `Authorization: Bearer …`;
+//   2. Supabase Auth (supabase.auth.signInWithPassword): the browser sends its Supabase
+//      access token, which we verify with the Auth server (cached briefly).
+// resolveCaller(req) turns either into { email, role, ids } or null. `ids` holds every id this
+// person can appear under in storage paths (users.id, experts.id, experts.user_id, auth uid).
+//
+// Nothing here trusts client-supplied headers such as x-user-role / x-admin-token.
+// ---------------------------------------------------------------------------------------------
+import crypto from 'crypto';
+import { supabase } from './supabaseClient.js';
+
+const TOKEN_PREFIX = 'mst1';
+const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const ADMIN_EMAILS = new Set([
+  'kushwahaashwani12@gmail.com',
+  'kushwaahaashwani12@gmail.com',
+  'kushwaashwani12@gmail.com'
+]);
+
+// SESSION_SECRET if set; otherwise derived from the service-role key (server-only secret).
+// Rotating either one signs everybody out, which is the intended effect of a key rotation.
+function secret() {
+  const base = process.env.SESSION_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  if (!base) throw new Error('[session] No SESSION_SECRET or SUPABASE_SERVICE_ROLE_KEY available');
+  return crypto.createHmac('sha256', base).update('mentora-session-v1').digest();
+}
+
+const b64url = (buf) => Buffer.from(buf).toString('base64url');
+const sign = (data) => b64url(crypto.createHmac('sha256', secret()).update(data).digest());
+
+export function isAdminEmail(email = '') {
+  return ADMIN_EMAILS.has(String(email).toLowerCase().trim());
+}
+
+/** Signed session token for a user who just proved their password on the server. */
+export function issueSessionToken({ id, email, role }) {
+  const now = Math.floor(Date.now() / 1000);
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  const payload = {
+    sub: String(id || ''),
+    email: cleanEmail,
+    role: isAdminEmail(cleanEmail) ? 'admin' : String(role || 'client'),
+    iat: now,
+    exp: now + SESSION_TTL_SECONDS
+  };
+  const body = b64url(JSON.stringify(payload));
+  return `${TOKEN_PREFIX}.${body}.${sign(`${TOKEN_PREFIX}.${body}`)}`;
+}
+
+/** Returns the payload of a valid, unexpired session token, else null. */
+export function verifySessionToken(token) {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== TOKEN_PREFIX) return null;
+  const expected = sign(`${parts[0]}.${parts[1]}`);
+  const a = Buffer.from(parts[2]);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+// Small per-instance caches (serverless instances are short-lived; entries expire anyway).
+const supabaseTokenCache = new Map(); // access token -> { value, expiresAt }
+const identityCache = new Map();      // email -> { value, expiresAt }
+const CACHE_MS = 5 * 60 * 1000;
+
+function cacheGet(map, key) {
+  const hit = map.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit.value;
+  map.delete(key);
+  return undefined;
+}
+function cacheSet(map, key, value) {
+  if (map.size > 500) map.clear();
+  map.set(key, { value, expiresAt: Date.now() + CACHE_MS });
+}
+
+/** Every id this email can own storage folders under, plus its role from public.users. */
+async function identityForEmail(email) {
+  const cached = cacheGet(identityCache, email);
+  if (cached) return cached;
+  const [u, e] = await Promise.all([
+    supabase.from('users').select('id, role').eq('email', email).maybeSingle(),
+    supabase.from('experts').select('id, user_id').eq('email', email).maybeSingle()
+  ]);
+  const ids = new Set();
+  if (u.data?.id) ids.add(String(u.data.id));
+  if (e.data?.id) ids.add(String(e.data.id));
+  if (e.data?.user_id) ids.add(String(e.data.user_id));
+  const value = { ids, dbRole: u.data?.role || (e.data ? 'expert' : null) };
+  cacheSet(identityCache, email, value);
+  return value;
+}
+
+/**
+ * Who is calling? Reads `Authorization: Bearer <token>` only.
+ * Returns { email, role, ids: Set<string>, via } or null when there is no valid credential.
+ */
+export async function resolveCaller(req) {
+  const header = String(req.headers?.authorization || '');
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return null;
+
+  let email = '';
+  let role = '';
+  const extraIds = [];
+  let via = '';
+
+  const own = verifySessionToken(token);
+  if (own) {
+    email = own.email;
+    role = own.role;
+    if (own.sub) extraIds.push(own.sub);
+    via = 'session';
+  } else if (/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) {
+    let user = cacheGet(supabaseTokenCache, token);
+    if (user === undefined) {
+      const { data, error } = await supabase.auth.getUser(token);
+      user = error ? null : data?.user || null;
+      cacheSet(supabaseTokenCache, token, user);
+    }
+    if (!user?.email) return null;
+    email = String(user.email).toLowerCase().trim();
+    extraIds.push(String(user.id));
+    via = 'supabase-auth';
+  } else {
+    return null;
+  }
+
+  const identity = await identityForEmail(email);
+  const ids = new Set([...identity.ids, ...extraIds]);
+  const finalRole = isAdminEmail(email) ? 'admin' : (role || identity.dbRole || 'client');
+  return { email, role: finalRole, ids, via };
+}
+
+// Storage paths look like "<owner-id>/<doc-type>/<file>.pdf". Only plain path segments allowed.
+const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,150}$/;
+export function parseOwnedStoragePath(filePath) {
+  const p = String(filePath || '');
+  if (!p || p.length > 400 || p.startsWith('/') || p.includes('\\')) return null;
+  const segments = p.split('/');
+  if (segments.length < 2 || segments.length > 4) return null;
+  if (!segments.every((s) => SEGMENT.test(s) && s !== '.' && s !== '..' && !s.includes('..'))) return null;
+  return { owner: segments[0], path: p };
+}

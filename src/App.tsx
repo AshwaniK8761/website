@@ -17,6 +17,7 @@ import confetti from "canvas-confetti";
 
 import { supabase } from "./supabaseClient";
 import { sendRealtimeBroadcast } from "./lib/realtimeBroadcast";
+import { clearSessionToken } from "./lib/apiAuth";
 import { mongoDB, ExpertDoc, ExpertDocumentsRecord, ExpertDocumentItem, getDocFile } from "./mongoDBService";
 import { DocumentViewerModal, DocumentViewerItem } from "./components/DocumentViewerModal";
 import {
@@ -12225,6 +12226,7 @@ export default function App() {
 
   const handleLogout = () => {
     setUserRole(null);
+    clearSessionToken(); // server session for /api calls (src/lib/apiAuth.ts)
 
     try {
       if (isAdminPortal || userRole === "admin") {

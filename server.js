@@ -28,6 +28,7 @@ import {
   uploadAvatarFromDataUrl
 } from './server/egressHelpers.js';
 import { handleApiMiddleware } from './server/authHandler.js';
+import { resolveCaller, parseOwnedStoragePath } from './server/session.js';
 import { handleDomainApiMiddleware } from './server/domainHandler.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -210,8 +211,12 @@ function isAuthorizedAdmin(req) {
   const adminId = req.headers['x-admin-id'] || req.body?.adminId || '';
   const role = req.headers['x-user-role'] || req.body?.role || req.body?.userRole || '';
   
+  // NOTE (F13): the header checks below are still spoofable and will be replaced by
+  // resolveCaller() (server/session.js). The old "any Bearer header longer than 10 chars = admin"
+  // rule is removed: browsers now send their session as a Bearer token on every /api call,
+  // which would otherwise have made every signed-in user an admin.
+  void authHeader;
   if (adminId === 'admin' || role === 'admin' || adminToken === 'admin-session-token') return true;
-  if (authHeader.startsWith('Bearer ') && authHeader.length > 10) return true;
   if (typeof adminToken === 'string' && adminToken.length > 5) return true;
   return false;
 }
@@ -1127,14 +1132,26 @@ app.post('/api/expert-documents/update-status', async (req, res) => {
 });
 
 // Generate Signed URL for Document Viewing (60 min expiry)
+// SECURITY: this route used to sign ANY path for ANY caller (1-hour links to private KYC files).
+// Now: a verified caller (server session or Supabase Auth token, see server/session.js) must be
+// an admin or own the folder (first path segment = one of their ids); the path must be a plain
+// "<owner>/<type>/<file>" (no traversal); links live 5 minutes (the viewer opens them at once).
+const SIGNED_URL_TTL_SECONDS = 300;
 app.get('/api/documents/signed-url', async (req, res) => {
   try {
-    const { filePath } = req.query;
-    if (!filePath) return res.status(400).json({ success: false, error: 'filePath is required' });
+    const parsed = parseOwnedStoragePath(req.query.filePath);
+    if (!parsed) return res.status(400).json({ success: false, error: 'A valid filePath is required' });
+
+    const caller = await resolveCaller(req);
+    if (!caller) return res.status(401).json({ success: false, error: 'Sign in to view documents' });
+    if (caller.role !== 'admin' && !caller.ids.has(parsed.owner)) {
+      return res.status(403).json({ success: false, error: 'You can only view your own documents' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
 
     const { data, error } = await supabase.storage
       .from('expert-documents')
-      .createSignedUrl(String(filePath), 3600);
+      .createSignedUrl(parsed.path, SIGNED_URL_TTL_SECONDS);
 
     if (error) throw error;
     res.json({ success: true, signedUrl: data.signedUrl });

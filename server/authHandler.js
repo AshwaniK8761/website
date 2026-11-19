@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import bcrypt from 'bcryptjs';
 import { supabase } from './supabaseClient.js';
+import { issueSessionToken } from './session.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -86,11 +87,29 @@ function publicUser(user, extras = {}) {
 
 function loginPayload(user, extras = {}) {
   const mapped = publicUser(user, extras);
+  // Verifiable session (see server/session.js). Only issued after the password was checked.
+  const sessionToken = issueSessionToken({ id: mapped.id, email: mapped.email, role: mapped.role });
+  if (mapped.role === 'admin') mapped.token = sessionToken; // admin_token in the browser = verifiable
   return {
     success: true,
     message: 'Authenticated successfully.',
     user: mapped,
-    token: mapped.token || null
+    token: mapped.token || null,
+    sessionToken
+  };
+}
+
+/** Response body for a brand-new account (password was just set by this request). */
+function registeredPayload(record) {
+  const mapped = publicUser(record, record);
+  const sessionToken = issueSessionToken({ id: mapped.id, email: mapped.email, role: mapped.role });
+  if (mapped.role === 'admin') mapped.token = sessionToken;
+  return {
+    success: true,
+    message: 'Account registered successfully.',
+    user: mapped,
+    token: mapped.token || null,
+    sessionToken
   };
 }
 
@@ -364,26 +383,10 @@ async function registerUser(payload) {
     }
 
     upsertLocalUser(localRecord);
-    return {
-      status: 200,
-      body: {
-        success: true,
-        message: 'Account registered successfully.',
-        user: publicUser(localRecord, localRecord),
-        token: publicUser(localRecord, localRecord).token || null
-      }
-    };
+    return { status: 200, body: registeredPayload(localRecord) };
   } catch (err) {
     upsertLocalUser(localRecord);
-    return {
-      status: 200,
-      body: {
-        success: true,
-        message: 'Account registered successfully.',
-        user: publicUser(localRecord, localRecord),
-        token: publicUser(localRecord, localRecord).token || null
-      }
-    };
+    return { status: 200, body: registeredPayload(localRecord) };
   }
 }
 

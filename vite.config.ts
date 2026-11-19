@@ -3249,16 +3249,24 @@ function sharedDbPlugin(): Plugin {
 
       // 1. GET /api/documents/signed-url or /api/expert-documents/signed-url
       if (req.method === 'GET' && (parsedUrl.pathname === '/api/documents/signed-url' || parsedUrl.pathname === '/api/expert-documents/signed-url')) {
-        const filePath = parsedUrl.searchParams.get('filePath')
-        if (!filePath) {
-          res.statusCode = 400
+        // Same rules as production (server.js): verified caller, owner-or-admin, plain path, 5 min.
+        const session = await import(pathToFileURL(path.resolve(__dirname, 'server/session.js')).href)
+        const parsedPath = session.parseOwnedStoragePath(parsedUrl.searchParams.get('filePath'))
+        const sendJson = (status: number, body: unknown) => {
+          res.statusCode = status
           res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ success: false, error: 'filePath is required' }))
-          return
+          res.end(JSON.stringify(body))
         }
+        if (!parsedPath) return sendJson(400, { success: false, error: 'A valid filePath is required' })
+        const caller = await session.resolveCaller(req)
+        if (!caller) return sendJson(401, { success: false, error: 'Sign in to view documents' })
+        if (caller.role !== 'admin' && !caller.ids.has(parsedPath.owner)) {
+          return sendJson(403, { success: false, error: 'You can only view your own documents' })
+        }
+        const filePath = parsedPath.path
         try {
           const sb = await getSupabaseAdmin()
-          const { data, error } = await sb.storage.from('expert-documents').createSignedUrl(filePath, 3600)
+          const { data, error } = await sb.storage.from('expert-documents').createSignedUrl(filePath, 300)
           if (!error && data?.signedUrl) {
             res.setHeader('Content-Type', 'application/json')
             res.end(JSON.stringify({ success: true, signedUrl: data.signedUrl }))
