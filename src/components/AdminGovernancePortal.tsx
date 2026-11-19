@@ -1690,7 +1690,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     //  - the server/database reload runs every 60 s and only while the tab is visible.
     // New/changed bookings still appear instantly through the realtime feed + BroadcastChannel above.
     const scanTimer = setInterval(scanAllActiveSessions, 2500);
-    const stopBookingsReload = startVisibleInterval(loadAuthoritativeSupabaseBookings, 60_000);
+    const stopBookingsReload = startVisibleInterval(loadAuthoritativeSupabaseBookings, 5 * 60_000); // F16: bookings already arrive live via subscribeToBookingsRealtime above; this is only a safety refresh (filtered realtime gets no DELETE events and can miss events while reconnecting), so 5 min instead of 60 s.
 
     return () => {
       unsubRealtime();

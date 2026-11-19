@@ -5317,7 +5317,7 @@ function ClientPage({
     window.addEventListener("focus", debouncedRefreshUpcoming);
     window.addEventListener("mongo_db_updated", debouncedRefreshUpcoming);
     window.addEventListener("mongo_kv_updated", debouncedRefreshUpcoming);
-    const stopPolling = startVisibleInterval(refreshUpcoming, 60_000);
+    const stopPolling = startVisibleInterval(refreshUpcoming, 5 * 60_000); // F16: bookings already arrive live via subscribeToBookingsRealtime above; this is only a safety refresh (filtered realtime gets no DELETE events and can miss events while reconnecting), so 5 min instead of 60 s.
 
     return () => {
       unsubRealtime();
@@ -7886,7 +7886,7 @@ function ExpertPage({
     window.addEventListener("booking_decision_updated", handleWindowBookingUpdate);
     window.addEventListener("app_platform_sessions_updated", loadSupabaseExpertBookings);
     window.addEventListener("focus", loadSupabaseExpertBookings);
-    const periodicExpertSync = startVisibleInterval(loadSupabaseExpertBookings, 60_000); // EGRESS FIX: was every 10 s; live changes already arrive via the realtime subscription above
+    const periodicExpertSync = startVisibleInterval(loadSupabaseExpertBookings, 5 * 60_000); // F16: bookings already arrive live via subscribeToBookingsRealtime above; this is only a safety refresh (filtered realtime gets no DELETE events and can miss events while reconnecting), so 5 min instead of 60 s.
 
     return () => {
       unsubRealtime();
