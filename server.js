@@ -29,6 +29,7 @@ import {
 } from './server/egressHelpers.js';
 import { handleApiMiddleware } from './server/authHandler.js';
 import { resolveCaller, parseOwnedStoragePath } from './server/session.js';
+import { safeKey, safeEmail, absentOrSafeKey, absentOrSafeEmail } from './server/filterSafe.js';
 import { handleDomainApiMiddleware } from './server/domainHandler.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -391,7 +392,10 @@ function isUuid(val) {
   return typeof val === 'string' && UUID_REGEX.test(val.trim());
 }
 
-function getExpertFilter(expertId, cleanEmail) {
+function getExpertFilter(rawExpertId, rawEmail) {
+  // F14: only plain ids / emails may enter the PostgREST filter string (see server/filterSafe.js).
+  const expertId = safeKey(rawExpertId);
+  const cleanEmail = safeEmail(rawEmail);
   const parts = [];
   if (expertId) {
     parts.push(`id.eq.${expertId}`);
@@ -403,6 +407,15 @@ function getExpertFilter(expertId, cleanEmail) {
     parts.push(`email.ilike.${cleanEmail}`);
   }
   return parts.join(',');
+}
+
+/** F14: reject unsafe expert ids/emails before any admin update/delete builds a filter. */
+function assertSafeExpertKey(expertId, email) {
+  if (!absentOrSafeKey(expertId) || !absentOrSafeEmail(email)) {
+    const err = new Error('Invalid expert id or email');
+    err.status = 400;
+    throw err;
+  }
 }
 
 async function findSupabaseExpert(sbClient, expertId, email) {
@@ -419,6 +432,7 @@ async function findSupabaseExpert(sbClient, expertId, email) {
 
 // Helper: Execute Expert Approval
 async function executeApproveExpert({ expertId, email, adminId = 'admin' }) {
+  assertSafeExpertKey(expertId, email); // F14: no filter injection into updates/deletes
   const cleanEmail = (email || '').toLowerCase().trim();
 
   // 1. Find expert in Supabase safely
@@ -552,6 +566,7 @@ async function executeApproveExpert({ expertId, email, adminId = 'admin' }) {
 
 // Helper: Execute Expert Rejection
 async function executeRejectExpert({ expertId, email, reason, adminId = 'admin' }) {
+  assertSafeExpertKey(expertId, email); // F14: no filter injection into updates/deletes
   const cleanEmail = (email || '').toLowerCase().trim();
   const cleanReason = (reason || '').trim() || 'Your submission has been rejected because the uploaded documents were not valid. Please upload valid documents and re-apply.';
 
@@ -688,6 +703,7 @@ async function executeRejectExpert({ expertId, email, reason, adminId = 'admin' 
 
 // Helper: Execute Expert Permanent Deletion
 async function executePermanentDeleteExpert({ expertId, email }) {
+  assertSafeExpertKey(expertId, email); // F14: no filter injection into updates/deletes
   const cleanEmail = (email || '').toLowerCase().trim();
 
   // 1. Find expert in Supabase safely
@@ -846,7 +862,7 @@ app.post(['/api/admin/approve-document', '/api/admin/approve-expert'], async (re
     const result = await executeApproveExpert({ expertId, email, adminId });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   }
 });
 
@@ -864,7 +880,7 @@ app.post(['/api/admin/reject-document', '/api/admin/reject-expert'], async (req,
     const result = await executeRejectExpert({ expertId, email, reason, adminId });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   }
 });
 
@@ -882,7 +898,7 @@ app.post(['/api/admin/remove-expert', '/api/admin/delete-expert'], async (req, r
     const result = await executePermanentDeleteExpert({ expertId, email });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   }
 });
 
@@ -1480,7 +1496,11 @@ async function getExpertReviewsFromStores(expertId, expertEmail, expertName) {
   try {
     // NOTE: the `reviews` table does not exist in the database yet (404) — see EGRESS_FIX_GUIDE.md.
     let query = supabase.from('reviews').select(COLUMNS.REVIEW);
-    if (expertId) query = query.or(`expert_id.eq.${expertId},expert_email.ilike.${expertEmail || expertId}`);
+    // F14: only plain ids/emails in the filter string.
+    const fId = safeKey(expertId);
+    const fEmail = safeEmail(expertEmail);
+    if (fId) query = query.or(fEmail ? `expert_id.eq.${fId},expert_email.ilike.${fEmail}` : `expert_id.eq.${fId}`);
+    else if (fEmail) query = query.ilike('expert_email', fEmail);
     const { data: sbRevs, error } = await query.order('created_at', { ascending: false }).limit(500);
     if (!error && Array.isArray(sbRevs)) {
       allReviews = sbRevs;
@@ -2158,6 +2178,11 @@ function getBookingsFromDb(dbObj, filters) {
 app.get('/api/bookings', async (req, res) => {
   try {
     const { clientId, clientEmail, expertId, expertEmail, status, role } = req.query;
+
+    // F14: ids/emails go into PostgREST filters below; "%" in an email used to match EVERY booking.
+    if (!absentOrSafeKey(clientId) || !absentOrSafeKey(expertId) || !absentOrSafeEmail(clientEmail) || !absentOrSafeEmail(expertEmail)) {
+      return res.status(400).json({ success: false, error: 'Invalid id or email filter' });
+    }
 
     let bookings = [];
     try {

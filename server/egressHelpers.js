@@ -9,6 +9,7 @@
 // supabase/egress-fix/01_slim_read_functions.sql). If that function is not installed
 // yet, it falls back to the old query, so nothing breaks in either order.
 // ---------------------------------------------------------------------------
+import { safeEmail, safeId } from './filterSafe.js';
 import { supabase } from './supabaseClient.js';
 
 /**
@@ -202,8 +203,10 @@ function sumBalance(rows) {
 }
 
 /** Wallet balance computed in the database (one number) — no full history download. */
-export async function getWalletBalance(userEmail, userId) {
-  const email = String(userEmail || '').toLowerCase().trim();
+export async function getWalletBalance(userEmail, rawUserId) {
+  // F14: only plain emails/ids reach the filter strings below ("%" used to match everyone).
+  const email = safeEmail(userEmail) || safeEmail(rawUserId) || '';
+  const userId = safeId(rawUserId) || '';
   const { data, error } = await supabase.rpc('wallet_balance', { p_email: email || null, p_user_id: userId || null }, { get: true });
   if (!error) return Number(data) || 0;
   if (!isMissingFunction(error)) throw error;
@@ -219,8 +222,9 @@ export async function getWalletBalance(userEmail, userId) {
 }
 
 /** Latest wallet transactions for the history list (newest first, capped). */
-export async function getWalletHistory(userEmail, userId, limit = 50) {
-  const email = String(userEmail || '').toLowerCase().trim();
+export async function getWalletHistory(userEmail, rawUserId, limit = 50) {
+  const email = safeEmail(userEmail) || safeEmail(rawUserId) || ''; // F14
+  const userId = safeId(rawUserId) || '';
   let q = supabase
     .from('wallet_transactions')
     .select('id, user_id, user_email, user_role, amount, type, status, description, related_booking_id, related_project_review_id, created_at');
