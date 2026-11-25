@@ -204,7 +204,10 @@ export const supabaseFetch: typeof fetch = async (input, init) => {
 
   if (key) {
     inFlight.set(key, promise);
-    promise.finally(() => inFlight.delete(key));
+    // .finally() returns a NEW promise that rejects when the request fails; nobody awaits it, so
+    // without the .catch every network error also showed up as "Uncaught (in promise)". The
+    // caller still receives the error through `await promise` below.
+    promise.finally(() => inFlight.delete(key)).catch(() => {});
     const res = await promise;
     return res.clone();
   }

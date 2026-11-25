@@ -70,6 +70,7 @@ import {
   checkAndPromoteVerifiedProfile
 } from '../services/expertDocumentsService';
 import { notificationService } from '../services/notificationService';
+import { notificationEngine } from '../services/notificationEngine';
 import { useDomains } from '../context/DomainsContext';
 import type { DomainItem } from '../types/domain';
 import { NotificationCenter } from './NotificationCenter';
@@ -1305,6 +1306,28 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     return [];
   });
 
+  // Persistent ledger of sessions whose payout was disbursed (key "admin_paid_out_sessions",
+  // synced through the KV store like "admin_deleted_sessions"). The session rows themselves are
+  // rebuilt from bookings and realtime updates, which dropped the payoutTransferred flag and left
+  // the "Disburse Payout" button active after paying.
+  const readPaidOutSessionIds = (): Set<string> => {
+    try {
+      const raw = localStorage.getItem("admin_paid_out_sessions");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+    } catch {
+      return new Set();
+    }
+  };
+  const isSessionPaidOut = (s: any): boolean => Boolean(s?.payoutTransferred) || readPaidOutSessionIds().has(String(s?.id));
+  const markSessionPaidOut = (sessId: string) => {
+    const ids = readPaidOutSessionIds();
+    ids.add(String(sessId));
+    const list = Array.from(ids);
+    try { localStorage.setItem("admin_paid_out_sessions", JSON.stringify(list)); } catch {}
+    mongoDB.syncKv("admin_paid_out_sessions", list);
+  };
+
   const syncPlatformSessions = (updated: any[]) => {
     setPlatformSessions(updated);
     localStorage.setItem("app_platform_sessions", JSON.stringify(updated));
@@ -1884,11 +1907,25 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   const handleDisbursePayout = (sessId: string) => {
     const target = platformSessions.find(s => s.id === sessId);
     if (!target) return;
+    // PDF E7: a session is paid out once. The row flag alone is not enough, because the session
+    // list is rebuilt from bookings every few seconds, so a persistent ledger is checked too.
+    if (isSessionPaidOut(target)) {
+      alert(`Payout for "${target.topic}" has already been disbursed.`);
+      return;
+    }
     const amt = target.payout || 600;
-    if (!confirm(`Release and disburse payout of ₹${amt.toLocaleString("en-IN")} to ${target.expert}'s wallet now?`)) {
+    // PDF section 14 / E7: single payout trigger. When the expert sent the Google Meet link from
+    // the Expert Portal, the session earning was already credited to the expert wallet at that
+    // moment, so this action only settles the session and does not credit the money again.
+    const alreadyCreditedAtMeetLink = Boolean(target.meeting_link_sent_at || target.meet_link_sent_at);
+    const question = alreadyCreditedAtMeetLink
+      ? `The expert's earning for "${target.topic}" was already credited to their wallet when the Google Meet link was sent.\n\nMark this session's payout as settled (no second credit)?`
+      : `Release and disburse payout of ₹${amt.toLocaleString("en-IN")} to ${target.expert}'s wallet now?`;
+    if (!confirm(question)) {
       return;
     }
 
+    markSessionPaidOut(sessId);
     const updated = platformSessions.map(s => {
       if (s.id === sessId) {
         return { ...s, payoutTransferred: true };
@@ -1896,6 +1933,11 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       return s;
     });
     syncPlatformSessions(updated);
+
+    if (alreadyCreditedAtMeetLink) {
+      alert(`✅ Payout settled.\n${target.expert}'s earning was already credited when the Meet link was sent, so nothing was credited twice.`);
+      return;
+    }
 
     // Credit expert wallet in localStorage & mongoDB
     const expEmailKey = (target.expertEmail || target.expert || "").toLowerCase().trim();
@@ -2150,6 +2192,16 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
         }
         return p;
       }));
+
+      // Notification engine event (PDF 10: expert_kyc_rejected on the Admin KYC decision).
+      notificationEngine.trigger('expert_kyc_rejected', {
+        recipientId: rejectModalItem.email || rejectModalItem.name,
+        recipientName: rejectModalItem.name,
+        recipientType: 'expert',
+        expertName: rejectModalItem.name,
+        metadata: { reason: cleanReason },
+        actionLink: 'expert'
+      }).catch(() => {});
 
       // Update parent state so expert is marked unverified/rejected everywhere
       if (onDemoteToAuditQueue) {
@@ -3563,7 +3615,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
             const totalCompleted = completedList.length;
             const reviewedCount = completedList.filter(s => getSessionReviewStatus(s).hasReview).length;
-            const paidCount = completedList.filter(s => s.payoutTransferred).length;
+            const paidCount = completedList.filter(s => isSessionPaidOut(s)).length;
 
             return (
               <div className="space-y-8 animate-fadeIn">
@@ -4237,7 +4289,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                 )}
 
                                 {/* Sub-Box 2: Money Transfer / Payout Status */}
-                                {s.payoutTransferred ? (
+                                {isSessionPaidOut(s) ? (
                                   <div className={`p-3.5 rounded-xl border space-y-2 ${
                                     isLight ? "bg-cyan-50 text-cyan-950 border-cyan-300" : "bg-cyan-950/40 text-cyan-200 border-cyan-700/60"
                                   }`}>

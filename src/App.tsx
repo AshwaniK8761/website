@@ -2329,7 +2329,34 @@ function BookingModal({ expert, onClose, onBookSuccess, walletBalance, theme = "
     loadAvailabilities();
   }, [expert?.id]);
 
-  const dynamicProjectRate = typeof expert?.projectRate === "number" ? Math.min(2000, Math.max(0, expert.projectRate)) : (expert?.rate ? Math.min(2000, expert.rate * 3) : 1000);
+  // Expert list rows carry the price as "project_rate" (snake_case, may arrive as a string);
+  // before, only "projectRate" was read, so the 3 × hourly-rate fallback was shown instead.
+  const rawExpertProjectRate = expert?.projectRate ?? expert?.project_rate;
+  const localProjectRate = rawExpertProjectRate !== undefined && rawExpertProjectRate !== null && rawExpertProjectRate !== "" && Number.isFinite(Number(rawExpertProjectRate))
+    ? Math.min(2000, Math.max(0, Number(rawExpertProjectRate)))
+    : (expert?.rate ? Math.min(2000, expert.rate * 3) : 1500);
+  // PDF 6.5: show the same price the server will charge (GET /api/project-reviews/pricing,
+  // the source the Project Review request modal uses).
+  const [livePricing, setLivePricing] = useState<{ projectRate: number; platformFee: number } | null>(null);
+  useEffect(() => {
+    if (!expert?.id) return;
+    let cancelled = false;
+    const loadPricing = async () => {
+      try {
+        const res = await mongoDB.getProjectReviewPricing(expert.id, false, "client");
+        if (!cancelled && res?.success && typeof res.projectRate === "number" && typeof res.platformFee === "number") {
+          setLivePricing({ projectRate: res.projectRate, platformFee: res.platformFee });
+        }
+      } catch {}
+    };
+    loadPricing();
+    window.addEventListener("platform_fee_updated", loadPricing);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("platform_fee_updated", loadPricing);
+    };
+  }, [expert?.id]);
+  const dynamicProjectRate = livePricing ? livePricing.projectRate : localProjectRate;
   const [dynamicPlatformFee, setDynamicPlatformFee] = useState<number>(() => {
     try {
       const c = typeof window !== "undefined" ? (localStorage.getItem("mongo_platform_charge") || localStorage.getItem("mongo_project_review_config")) : null;
@@ -2363,7 +2390,7 @@ function BookingModal({ expert, onClose, onBookSuccess, walletBalance, theme = "
     };
   }, [dynamicProjectRate]);
 
-  const dynamicProjectTotal = dynamicProjectRate + dynamicPlatformFee;
+  const dynamicProjectTotal = dynamicProjectRate + (livePricing ? livePricing.platformFee : dynamicPlatformFee);
   const price = expert ? (serviceType === "hourly" ? expert.rate : dynamicProjectTotal) : 0;
 
   // Check if a time slot has already passed for today
@@ -4431,7 +4458,7 @@ function AuthPage({
       if (mode === "signup") {
         const cleanRole = normalizeRole(role);
         if (cleanRole === "expert") {
-          if (baseRate < 0 || baseRate > 1000) {
+          if (!Number.isFinite(baseRate) || baseRate < 0 || baseRate > 1000) {
             alert("⚠️ Base Hourly Rate must be between ₹0 and ₹1,000.");
             return;
           }
@@ -4474,6 +4501,20 @@ function AuthPage({
         confetti({ particleCount: 60, spread: 60, origin: { y: 0.5 } });
         
         const assignedRole = normalizeRole(res.user?.role || cleanRole);
+        // Notification engine events (PDF 10): client_registered / expert_registered on sign-up.
+        // Skipped when the server only logged an existing account in.
+        if (!(res as any).alreadyRegistered && (assignedRole === "client" || assignedRole === "expert")) {
+          const regEmail = email.trim().toLowerCase();
+          const regName = res.user?.name || name || regEmail;
+          notificationEngine.trigger(assignedRole === "expert" ? "expert_registered" : "client_registered", {
+            recipientId: regEmail,
+            recipientName: regName,
+            recipientType: assignedRole,
+            clientName: assignedRole === "client" ? regName : undefined,
+            expertName: assignedRole === "expert" ? regName : undefined,
+            actionLink: assignedRole
+          }).catch(() => {});
+        }
         if (assignedRole === "admin") {
           const token = res.token || (res.user as any)?.token;
           if (token) {
@@ -4487,12 +4528,8 @@ function AuthPage({
       } else {
         // 2. SIGN IN FLOW VIA SUPABASE AUTH (WITH BACKEND ADMIN FALLBACK)
         const cleanEmail = email.trim().toLowerCase();
-        const ADMIN_EMAILS = [
-          'kushwahaashwani12@gmail.com',
-          'kushwaahaashwani12@gmail.com',
-          'kushwaashwani12@gmail.com'
-        ];
-        const isAdminTarget = ADMIN_EMAILS.includes(cleanEmail);
+        // PDF 4.4: the admin role is decided by the SERVER (ADMIN_EMAILS env), never by an e-mail
+        // list in the browser. See the server-side check before assigning the role below.
 
         let data: any = null;
         let error: any = null;
@@ -4517,6 +4554,9 @@ function AuthPage({
             if (authRes && authRes.success) {
               error = null;
               userProfile = authRes.user;
+            } else if (authRes && (authRes.message || authRes.error)) {
+              // PDF 4.3 / E2: show the server's answer ("MUST REGISTER FIRST", "Invalid credentials").
+              error = { message: authRes.message || authRes.error };
             }
           } catch (mErr) {
             console.warn("MongoDB fallback auth error:", mErr);
@@ -4582,11 +4622,22 @@ function AuthPage({
         const savedUserRole = userProfile?.role || data?.user?.user_metadata?.role || (data?.user?.app_metadata as any)?.role;
         const normalizedSavedRole = savedUserRole ? normalizeRole(savedUserRole) : null;
         const fallbackRole = normalizeRole(role || "client");
-        const isUserAdmin = isAdminTarget || normalizedSavedRole === "admin" || data?.user?.user_metadata?.role === "admin";
+        // Admin only when the server says so: the backend login returned role "admin" with its
+        // signed token, or the server confirms this Supabase Auth token belongs to an allow-listed
+        // admin (GET /api/auth/verify-admin). A role stored in the browser or in user metadata is
+        // not enough.
+        let isUserAdmin = normalizeRole(userProfile?.role || "") === "admin" && Boolean(userProfile?.token);
+        if (!isUserAdmin && data?.session?.access_token) {
+          try {
+            isUserAdmin = (await mongoDB.verifyAdminSession(data.session.access_token)).authenticated;
+          } catch {
+            isUserAdmin = false;
+          }
+        }
 
         const assignedRole = isUserAdmin
           ? "admin"
-          : (normalizedSavedRole || fallbackRole);
+          : ((normalizedSavedRole && normalizedSavedRole !== "admin" ? normalizedSavedRole : null) || (fallbackRole === "admin" ? "client" : fallbackRole));
 
         // Create profile object if it doesn't exist
         if (!userProfile) {
@@ -4731,7 +4782,6 @@ function AuthPage({
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Full Name</label>
                 <input
                   type="text"
-                  required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder={role === "client" ? "e.g. Vikramaditya Singh" : "e.g. Sunita Rao"}
@@ -4758,7 +4808,6 @@ function AuthPage({
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Company / Organization Name</label>
                 <input
                   type="text"
-                  required
                   value={company}
                   onChange={(e) => setCompany(e.target.value)}
                   placeholder="e.g. Northwind Retail Pvt Ltd"
@@ -4860,19 +4909,12 @@ function AuthPage({
                     <label className="text-[11px] font-semibold text-slate-400">Base Rate (₹/hr)</label>
                     <input
                       type="number"
-                      min={0}
-                      max={1000}
                       value={baseRate}
                       onChange={(e) => {
+                        // PDF 18 / E1: keep what the expert typed; an out-of-range rate is
+                        // reported by the "₹0 – ₹1,000" alert on submit (nothing is sent).
                         const raw = e.target.value;
-                        if (raw === "") {
-                          setBaseRate(0);
-                          return;
-                        }
-                        const num = Number(raw);
-                        if (num > 1000) setBaseRate(1000);
-                        else if (num < 0) setBaseRate(0);
-                        else setBaseRate(num);
+                        setBaseRate(raw === "" ? 0 : Number(raw));
                       }}
                       className="w-full mt-1.5 px-3 py-2 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-amber-400 font-bold font-mono"
                     />
@@ -5086,6 +5128,9 @@ function ClientPage({
               return {
                 ...(prevMatch || {}),
                 ...sbB,
+                // "reviewed" is set by this browser after the client rates the session; the
+                // server copy never sets it, so it must not switch the flag back off.
+                reviewed: Boolean(prevMatch?.reviewed || sbB.reviewed),
                 meetUrl: realMeetUrl,
                 meet_link: realMeetUrl,
                 meetCode: realMeetCode
@@ -5257,6 +5302,9 @@ function ClientPage({
               return {
                 ...(prevMatch || {}),
                 ...sbB,
+                // "reviewed" is set by this browser after the client rates the session; the
+                // server copy never sets it, so it must not switch the flag back off.
+                reviewed: Boolean(prevMatch?.reviewed || sbB.reviewed),
                 meetUrl: realMeetUrl,
                 meet_link: realMeetUrl,
                 meetCode: realMeetCode
@@ -5397,6 +5445,18 @@ function ClientPage({
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState("");
 
+  // PDF E6: one review per booking — the "Rate & Review" prompt disappears once a review for this
+  // session exists, even if the booking list was refreshed from the server in the meantime.
+  const hasStoredReviewForSession = (sessionId?: string): boolean => {
+    if (!sessionId) return false;
+    try {
+      const list = JSON.parse(localStorage.getItem("app_platform_reviews") || "[]");
+      return Array.isArray(list) && list.some((r: any) => r && (r.sessionId === sessionId || r.session_id === sessionId));
+    } catch {
+      return false;
+    }
+  };
+
   const handleSubmittingClientReview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reviewComment.trim()) {
@@ -5418,8 +5478,9 @@ function ClientPage({
       );
 
       // Find completed sessions for this client & expert to link review
-      const completedSessionsForExp = upcoming.filter((b: any) => 
-        (b.status === "Completed" || b.completed === true) &&
+      // Bookings now store the canonical lower-case status ("completed"), older ones "Completed".
+      const completedSessionsForExp = upcoming.filter((b: any) =>
+        (String(b.status || "").toLowerCase().includes("complete") || b.completed === true) &&
         (
           !reviewExpertName || 
           b.expert?.toLowerCase() === reviewExpertName.toLowerCase() ||
@@ -5453,9 +5514,11 @@ function ClientPage({
         rating: reviewRating,
         comment: reviewComment.trim(),
         date: new Date().toISOString().split("T")[0],
-        status: "approved",
-        visibleToExpert: true,
-        featuredOnLanding: true
+        // PDF 6.4 / E6: a new rating is stored hidden from the expert until Admin approves it
+        // in the Client Reviews Moderation desk (which also decides about featuring it).
+        status: "pending",
+        visibleToExpert: false,
+        featuredOnLanding: false
       };
 
       // 1. Submit to server API
@@ -5544,24 +5607,35 @@ function ClientPage({
       notificationService.add({
         target: "admin",
         type: "review",
-        title: "New Client Review Received",
-        message: `${clientProfile?.name || "Client"} submitted a ${reviewRating}★ review for "${reviewExpertName}". Dynamic rating updated to ${newAvgRating.toFixed(1)}★.`,
+        title: "New Client Review Awaiting Moderation",
+        message: `${clientProfile?.name || "Client"} submitted a ${reviewRating}★ review for "${reviewExpertName}". It needs moderation in Client Reviews before the expert can see it.`,
         actionLink: "owner"
       });
       notificationService.add({
         target: "client",
         recipientId: clientProfile?.email,
         type: "review",
-        title: "Review Published Successfully",
-        message: `Your ${reviewRating}★ review for "${reviewExpertName}" is verified and active!`,
+        title: "Review Submitted",
+        message: `Thank you! Your ${reviewRating}★ review for "${reviewExpertName}" has been submitted and will be published after moderation.`,
         actionLink: "client"
+      });
+
+      // Notification engine event (PDF 10: review_submitted). Sent to Admin only: the review is
+      // not visible to the expert until it has been approved.
+      notificationEngine.trigger("review_submitted", {
+        recipientType: "admin",
+        clientName: clientProfile?.name || "Client",
+        expertName: targetExp?.name || reviewExpertName,
+        topic: reviewComment.trim().slice(0, 80),
+        bookingId: effectiveSessionId,
+        actionLink: "owner"
       });
 
       setShowReviewModal(false);
       setReviewComment("");
       setReviewSessionId(null);
       confetti({ particleCount: 50, spread: 50, origin: { y: 0.5 } });
-      alert(`⭐ Review Submitted Successfully!\nYour ${reviewRating}★ rating for "${reviewExpertName}" is recorded. Expert rating updated dynamically to ${newAvgRating.toFixed(1)} / 5.0!`);
+      alert(`⭐ Review Submitted Successfully!\nYour ${reviewRating}★ rating for "${reviewExpertName}" is recorded and will be published after Admin moderation.`);
     } catch (err) {
       console.error(err);
     }
@@ -5819,6 +5893,16 @@ function ClientPage({
     }).then(async res => {
       if (res?.success) {
         setWalletBalance(res.newBalance);
+        // Notification engine event (PDF 10: payment_success) once the top-up is recorded.
+        notificationEngine.trigger("payment_success", {
+          recipientId: clientProfile?.email,
+          recipientName: clientProfile?.name,
+          recipientType: "client",
+          clientName: clientProfile?.name || "Client",
+          amount: `₹${amt.toLocaleString("en-IN")}`,
+          topic: "Wallet top-up",
+          actionLink: "client"
+        }).catch(() => {});
       } else {
         // Undo the optimistic balance and tell the user the top-up was not saved.
         alert(`⚠️ Your top-up could not be saved: ${res?.error || "unknown error"}. Please try again or contact support.`);
@@ -6328,7 +6412,7 @@ function ClientPage({
                           The advisory consultation with {s.expert} has concluded. Please share your rating and experience!
                         </p>
 
-                        {s.reviewed ? (
+                        {(s.reviewed || hasStoredReviewForSession(s.id)) ? (
                           <div className={`py-1.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border ${
                             isLight ? "bg-white text-emerald-800 border-emerald-300" : "bg-emerald-900/50 text-emerald-300 border-emerald-500/40"
                           }`}>
@@ -8183,6 +8267,11 @@ function ExpertPage({
 
   // Placeholder handler for Reject Booking (as specified in requirements)
   const handleRejectBooking = async (bookingId: string) => {
+    // PDF 7.4 / 21: declining an hourly request asks for confirmation first.
+    const pendingReq = requests.find(r => r.id === bookingId);
+    if (!confirm(`Decline the consultation request${pendingReq?.topic ? ` "${pendingReq.topic}"` : ""}${pendingReq?.client ? ` from ${pendingReq.client}` : ""}?`)) {
+      return;
+    }
     try {
       const targetReq = requests.find(r => r.id === bookingId);
       const callerInfo = {
@@ -8780,6 +8869,20 @@ function ExpertPage({
       message: `Consultation with ${s.client} marked complete. Client invited to rate & review.`,
       actionLink: "expert"
     });
+
+    // Notification engine event (PDF 10: session_completed on completion).
+    notificationEngine.trigger("session_completed", {
+      recipientId: s.clientEmail || s.client,
+      recipientName: s.client,
+      recipientType: "client",
+      clientName: s.client,
+      expertName: expertProfile?.name || "Expert",
+      meetingDate: s.when?.split(" ")[0] || "Scheduled Date",
+      meetingTime: s.when?.split(" ")[1] || "Scheduled Time",
+      topic: s.topic,
+      bookingId: s.id,
+      actionLink: "client"
+    }).catch(() => {});
 
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("mongo_kv_updated", { detail: { key: "client_upcoming" } }));
@@ -12258,9 +12361,6 @@ export default function App() {
     if (normalizedRole === "client") {
       setIsAdminPortal(false);
       try {
-        localStorage.removeItem("admin_token");
-        sessionStorage.removeItem("admin_token");
-        localStorage.removeItem("admin_user_role");
         localStorage.setItem("current_user_role", "client");
       } catch {}
 
@@ -12319,9 +12419,6 @@ export default function App() {
     } else if (normalizedRole === "expert") {
       setIsAdminPortal(false);
       try {
-        localStorage.removeItem("admin_token");
-        sessionStorage.removeItem("admin_token");
-        localStorage.removeItem("admin_user_role");
         localStorage.setItem("current_user_role", "expert");
       } catch {}
 
@@ -12532,6 +12629,15 @@ export default function App() {
       message: `Congratulations ${item.name}! Your professional credentials & certificates have been verified. Your profile is now live!`,
       actionLink: "expert"
     });
+
+    // Notification engine event (PDF 10 / E10: expert_kyc_approved on the Admin KYC decision).
+    notificationEngine.trigger("expert_kyc_approved", {
+      recipientId: item.email || item.name,
+      recipientName: item.name,
+      recipientType: "expert",
+      expertName: item.name,
+      actionLink: "expert"
+    }).catch(() => {});
 
     confetti({ particleCount: 70, spread: 60, origin: { y: 0.5 } });
     alert(`✅ Admin Approval Complete!\nExpert "${item.name}" approved. PDF documents verified. Added to MongoDB & live on Client Page.`);
@@ -12859,7 +12965,20 @@ export default function App() {
         <ClientPage
           setPage={navigateTo}
           clientProfile={clientProfile || DEFAULT_CLIENT_FALLBACK}
-          onUpdateClientProfile={(updated) => setClientProfile(updated)}
+          onUpdateClientProfile={(updated) => {
+            // PDF 20 / C4: the edited profile is saved (browser copy + users table), not only
+            // kept in React state, so it survives a reload.
+            setClientProfile(updated);
+            try { localStorage.setItem("current_logged_in_client", JSON.stringify(updated)); } catch {}
+            fetch("/api/auth/profile", {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: updated?.name, phone: updated?.phone, bio: updated?.bio, company: updated?.company })
+            })
+              .then(r => r.json().catch(() => ({})))
+              .then((res: any) => { if (res && res.success === false) alert(`⚠️ Profile saved on this device only: ${res.error || "server error"}`); })
+              .catch(() => {});
+          }}
           experts={experts}
           pendingVerifications={pendingVerifications}
           userRole={userRole || "client"}

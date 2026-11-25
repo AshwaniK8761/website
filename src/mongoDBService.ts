@@ -86,6 +86,100 @@ const mapAvailability = (slot: any): ExpertAvailabilityDoc => ({
   updatedAt: slot.updatedAt ?? slot.updated_at ?? ''
 });
 
+// ---- AI assistant search helpers (PDF 5.3) ----------------------------------------------------
+// Synonym groups for the areas the workflow document names: maths/teaching, civil/construction,
+// banking, tax/CFO, legal, HR, marketing, manufacturing, textile. A word typed by the user that is
+// in a group is expanded to every word of that group.
+const SEARCH_SYNONYM_GROUPS: string[][] = [
+  ['math', 'maths', 'mathematics', 'teaching', 'teacher', 'tutor', 'tutoring', 'education', 'academic', 'professor', 'lecturer'],
+  ['civil', 'construction', 'infrastructure', 'structural', 'building', 'architecture', 'real estate', 'site engineer'],
+  ['bank', 'banking', 'banker', 'loan', 'credit', 'lending', 'treasury', 'nbfc'],
+  ['tax', 'taxes', 'taxation', 'gst', 'income tax', 'cfo', 'finance', 'financial', 'accounting', 'accountant', 'audit', 'ca', 'chartered'],
+  ['legal', 'law', 'lawyer', 'advocate', 'attorney', 'compliance', 'contract', 'litigation', 'corporate law'],
+  ['hr', 'human resources', 'human resource', 'recruitment', 'recruiting', 'hiring', 'talent', 'payroll', 'people'],
+  ['marketing', 'branding', 'brand', 'advertising', 'digital marketing', 'seo', 'sales', 'growth'],
+  ['manufacturing', 'production', 'factory', 'plant', 'operations', 'supply chain', 'lean', 'quality', 'shop floor'],
+  ['textile', 'textiles', 'garment', 'garments', 'apparel', 'fabric', 'weaving', 'spinning', 'fashion']
+];
+
+const SEARCH_STOPWORDS = new Set([
+  'i', 'me', 'my', 'we', 'our', 'a', 'an', 'the', 'and', 'or', 'for', 'with', 'to', 'of', 'in', 'on', 'at', 'by',
+  'is', 'are', 'am', 'be', 'need', 'needs', 'want', 'wants', 'looking', 'find', 'search', 'help', 'about', 'some',
+  'any', 'who', 'can', 'please', 'expert', 'experts', 'advisor', 'advisors', 'adviser', 'consultant', 'consultants',
+  'senior', 'someone', 'person', 'professional', 'good', 'best', 'top', 'advice', 'guidance', 'session', 'book'
+]);
+
+function expandSearchTerms(query: string): string[] {
+  const text = String(query || '').toLowerCase();
+  const tokens = text.split(/[^a-z0-9&]+/).filter(Boolean);
+  const terms = new Set<string>();
+  for (const token of tokens) {
+    if (SEARCH_STOPWORDS.has(token)) continue;
+    const group = SEARCH_SYNONYM_GROUPS.find(g => g.includes(token));
+    if (group) {
+      group.forEach(w => terms.add(w));
+    } else if (token.length >= 3) {
+      terms.add(token);
+    }
+  }
+  // Multi-word synonyms typed as a phrase (e.g. "supply chain", "human resources").
+  for (const group of SEARCH_SYNONYM_GROUPS) {
+    if (group.some(w => w.includes(' ') && text.includes(w))) group.forEach(w => terms.add(w));
+  }
+  return Array.from(terms);
+}
+
+/** Same visibility rule as the client directory: verified and not rejected. */
+function isVerifiedListedExpert(e: any): boolean {
+  if (!e || e.verified !== true) return false;
+  if (e.rejected === true) return false;
+  const status = String(e.verificationStatus || '').toLowerCase();
+  return status !== 'rejected' && status !== 'pending';
+}
+
+function expertSearchText(e: any): string {
+  const parts = [
+    e.name, e.field, e.title, e.bio, e.company, e.education,
+    Array.isArray(e.skills) ? e.skills.join(' ') : e.skills,
+    Array.isArray(e.experience) ? e.experience.map((x: any) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ') : ''
+  ];
+  return parts.filter(Boolean).join(' ').toLowerCase();
+}
+
+/** Short terms (≤ 3 letters, e.g. "hr", "ca", "gst") must match a whole word, longer ones any part. */
+function searchTermMatches(haystack: string, term: string): boolean {
+  if (term.length > 3) return haystack.includes(term);
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`).test(haystack);
+}
+
+function expertPrice(e: any): number {
+  const rate = Number(e.rate);
+  if (Number.isFinite(rate) && rate > 0) return rate;
+  const base = Number(e.baseRate ?? e.base_rate) || 0;
+  const markup = Number(e.adminMarkup ?? e.admin_markup ?? 150) || 0;
+  return base + markup;
+}
+
+/** Calls a blog API route; returns the JSON body, or null when the route is not available. */
+async function callBlogApi(url: string, init?: RequestInit): Promise<any | null> {
+  try {
+    const sep = url.includes('?') ? '&' : '?';
+    const response = await fetch(`${url}${sep}role=admin`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin', ...(init?.headers || {}) }
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (response.status === 404 && !contentType.includes('application/json')) return null; // route missing (older backend)
+    if (!contentType.includes('application/json')) return null;
+    const body = await response.json();
+    if (response.status === 404 && body?.error === undefined) return null;
+    return body;
+  } catch {
+    return null;
+  }
+}
+
 // Stub implementation to maintain API compatibility
 export const mongoDB = {
   // Slim + cached list (see supabaseExpertiseService). { force: true } skips the cache.
@@ -230,10 +324,25 @@ export const mongoDB = {
     return readStored(`audit_status_${id}`, { success: true, status: null });
   },
 
+  // PDF 3 / E13 admin guard: the SERVER decides (GET /api/auth/verify-admin) whether the stored
+  // admin token is valid. A network error throws, so the caller keeps the current session
+  // (same as before). Only if the endpoint does not exist on an older backend (HTTP 404) the
+  // previous local check is used, so an admin is never locked out by a partial deploy.
   async verifyAdminSession(token: string): Promise<{ success: boolean; authenticated: boolean }> {
-    const adminToken = localStorage.getItem('admin_token') || sessionStorage.getItem('admin_token') || localStorage.getItem('admin_session_token');
-    const valid = Boolean(token && (token === adminToken || token === localStorage.getItem('admin_session_token') || token.length > 5));
-    return { success: valid, authenticated: valid };
+    if (!token) return { success: false, authenticated: false };
+    const response = await fetch('/api/auth/verify-admin', {
+      headers: { 'x-admin-token': token },
+      cache: 'no-store'
+    });
+    if (response.status === 404) {
+      const adminToken = localStorage.getItem('admin_token') || sessionStorage.getItem('admin_token') || localStorage.getItem('admin_session_token');
+      const valid = Boolean(token && (token === adminToken || token === localStorage.getItem('admin_session_token') || token.length > 5));
+      return { success: valid, authenticated: valid };
+    }
+    if (!response.ok) throw new Error(`verify-admin HTTP ${response.status}`);
+    const data = await response.json();
+    const authenticated = Boolean(data?.authenticated);
+    return { success: authenticated, authenticated };
   },
 
   subscribe(listener: () => void) {
@@ -382,16 +491,24 @@ export const mongoDB = {
   },
 
   // Experts
+  // AI assistant search (PDF 5.3): keywords are expanded with built-in synonym groups, matched
+  // against name, field, title, bio, company, education and skills of VERIFIED experts only, and
+  // sorted by rating (highest first) then price (lowest first).
   async searchAndRankExperts(query: string) {
     const experts = await expertiseService.getExperts();
-    // Simple ranking based on rating and rate
-    return experts
-      .filter(e => 
-        e.name?.toLowerCase().includes(query.toLowerCase()) ||
-        e.field?.toLowerCase().includes(query.toLowerCase()) ||
-        e.skills?.some(s => s.toLowerCase().includes(query.toLowerCase()))
-      )
-      .sort((a, b) => (b.rating || 0) - (a.rating || 0));
+    const terms = expandSearchTerms(query);
+    if (terms.length === 0) return [];
+    return (experts as any[])
+      .filter(isVerifiedListedExpert)
+      .filter(e => {
+        const haystack = expertSearchText(e);
+        return terms.some(t => searchTermMatches(haystack, t));
+      })
+      .sort((a, b) => {
+        const byRating = (Number(b.rating) || 0) - (Number(a.rating) || 0);
+        if (byRating !== 0) return byRating;
+        return expertPrice(a) - expertPrice(b);
+      });
   },
 
   getExpertDocuments(_idOrEmailOrName: string): ExpertDocumentsRecord | null {
@@ -486,6 +603,17 @@ export const mongoDB = {
   },
 
   async getProjectReviewPricing(expertId: string | undefined, all: boolean, _role: string): Promise<any> {
+    // PDF 6.5 / 23: the request modal shows expert charge + platform fee = total "live from
+    // /api/project-reviews/pricing", i.e. the same numbers the server will charge.
+    if (expertId && !all) {
+      try {
+        const response = await fetch(`/api/project-reviews/pricing?expertId=${encodeURIComponent(expertId)}`, { cache: 'no-store' });
+        if (response.ok && (response.headers.get('content-type') || '').includes('application/json')) {
+          const data = await response.json();
+          if (data?.success && typeof data.projectRate === 'number') return data;
+        }
+      } catch {}
+    }
     const experts = await expertiseService.getExperts();
     const selectedExperts = expertId ? experts.filter(expert => expert.id === expertId) : experts;
     const platformFeeConfig = readStored('project_review_platform_fee', { feeType: 'fixed', feeValue: 200 });
@@ -615,41 +743,45 @@ export const mongoDB = {
     return await response.json();
   },
 
+  // Workspace actions use the endpoint names of the workflow document (PDF 8 / 12):
+  // submit-project, propose-time, respond-time, send-meet-link, complete-meeting, complete-review.
   async submitProjectMaterials(reviewId: string, materials: any): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/materials`, {
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/submit-project`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(materials)
     });
     return await response.json();
   },
 
   async proposeProjectReviewTime(reviewId: string, time: any): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/times`, {
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/propose-time`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(time)
     });
     return await response.json();
   },
 
   async respondProjectReviewTime(reviewId: string, proposedTimeId: string, action: string, responderRole: string): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/times/${proposedTimeId}/respond`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, responderRole })
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/respond-time`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proposedTimeId, action, responderRole })
     });
     return await response.json();
   },
 
   async sendProjectReviewMeetLink(reviewId: string, meetingId: string, link: string): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/meet-link`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meetingId, link })
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/send-meet-link`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meetingId, googleMeetLink: link })
     });
     return await response.json();
   },
 
   async completeProjectReviewMeeting(reviewId: string, meetingId: string): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/meetings/${meetingId}/complete`, { method: 'POST' });
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/complete-meeting`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meetingId })
+    });
     return await response.json();
   },
 
   async completeProjectReview(reviewId: string, feedback: any): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/complete`, {
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/complete-review`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(feedback)
     });
     return await response.json();
@@ -679,12 +811,33 @@ export const mongoDB = {
     return { success: true, articles, categories };
   },
 
+  // PDF 5.4 / 17: GET /api/blogs/:slug first, then the local copy.
   async getPublicBlogBySlug(slug: string): Promise<any> {
+    try {
+      const response = await fetch(`/api/blogs/${encodeURIComponent(slug)}`);
+      if (response.ok && (response.headers.get('content-type') || '').includes('application/json')) {
+        const data = await response.json();
+        if (data?.success && data.article) return data;
+      }
+    } catch {}
     const article = readStored<any[]>('admin_blogs', []).find(item => item.slug === slug && item.status === 'published') || null;
     return { success: Boolean(article), article };
   },
 
+  // Admin blog desk (PDF 9.12 / E12): every write goes to /api/admin/blogs so the article is
+  // stored on the server and visible on the public /blogs page. When that API is not available
+  // (older backend) the previous browser-only behaviour below is used unchanged.
   async getAdminBlogs(_role: string, filters: Record<string, any> = {}): Promise<any> {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters || {})) {
+      if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+    }
+    const remote = await callBlogApi(`/api/admin/blogs${params.toString() ? `?${params}` : ''}`);
+    if (remote?.success && Array.isArray(remote.articles)) return remote;
+    return this.getLocalAdminBlogs(filters);
+  },
+
+  getLocalAdminBlogs(filters: Record<string, any> = {}): any {
     const allArticles = readStored<any[]>('admin_blogs', []);
     let articles = allArticles;
     if (filters.status && filters.status !== 'all') articles = articles.filter(item => item.status === filters.status);
@@ -702,6 +855,11 @@ export const mongoDB = {
   },
 
   async createAdminBlog(payload: any, _role: string): Promise<any> {
+    const remote = await callBlogApi('/api/admin/blogs', { method: 'POST', body: JSON.stringify({ ...payload, role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
     const articles = readStored<any[]>('admin_blogs', []);
     const article = { ...payload, id: payload.id || `blog-${Date.now()}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     writeStored('admin_blogs', [...articles, article]);
@@ -710,6 +868,15 @@ export const mongoDB = {
   },
 
   async updateAdminBlog(id: string, payload: any, _role: string): Promise<any> {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ ...payload, role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
+    return this.updateLocalAdminBlog(id, payload);
+  },
+
+  updateLocalAdminBlog(id: string, payload: any): any {
     const articles = readStored<any[]>('admin_blogs', []).map(article => article.id === id
       ? { ...article, ...payload, updatedAt: new Date().toISOString() }
       : article);
@@ -718,25 +885,50 @@ export const mongoDB = {
     return { success: true, article: articles.find(article => article.id === id), message: 'Article updated.' };
   },
 
-  async publishAdminBlog(id: string, role: string) {
-    return this.updateAdminBlog(id, { status: 'published' }, role);
+  async publishAdminBlog(id: string, _role: string) {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}/publish`, { method: 'POST', body: JSON.stringify({ role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
+    return this.updateLocalAdminBlog(id, { status: 'published' });
   },
 
-  async unpublishAdminBlog(id: string, role: string) {
-    return this.updateAdminBlog(id, { status: 'draft' }, role);
+  async unpublishAdminBlog(id: string, _role: string) {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}/unpublish`, { method: 'POST', body: JSON.stringify({ role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
+    return this.updateLocalAdminBlog(id, { status: 'draft' });
   },
 
-  async toggleFeatureAdminBlog(id: string, featured: boolean, role: string) {
-    return this.updateAdminBlog(id, { featured }, role);
+  async toggleFeatureAdminBlog(id: string, featured: boolean, _role: string) {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}/feature`, { method: 'POST', body: JSON.stringify({ featured, role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
+    return this.updateLocalAdminBlog(id, { featured });
   },
 
   async deleteAdminBlog(id: string, _role: string): Promise<any> {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
     writeStored('admin_blogs', readStored<any[]>('admin_blogs', []).filter(article => article.id !== id));
     window.dispatchEvent(new Event('blogs_updated'));
     return { success: true };
   },
 
   async createBlogCategory(category: any, _role: string): Promise<any> {
+    const remote = await callBlogApi('/api/admin/blogs/categories', { method: 'POST', body: JSON.stringify({ ...category, role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
     const categories = readStored<any[]>('admin_blog_categories', []);
     const created = { ...category, id: category.id || `category-${Date.now()}` };
     writeStored('admin_blog_categories', [...categories, created]);
@@ -745,6 +937,11 @@ export const mongoDB = {
   },
 
   async deleteBlogCategory(id: string, force: boolean, _role: string): Promise<any> {
+    const remote = await callBlogApi(`/api/admin/blogs/categories/${encodeURIComponent(id)}${force ? '?force=true' : ''}`, { method: 'DELETE' });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
     const categories = readStored<any[]>('admin_blog_categories', []);
     const category = categories.find(item => item.id === id);
     const articles = readStored<any[]>('admin_blogs', []);

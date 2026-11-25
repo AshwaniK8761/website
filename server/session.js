@@ -15,11 +15,26 @@ import { supabase } from './supabaseClient.js';
 
 const TOKEN_PREFIX = 'mst1';
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
-const ADMIN_EMAILS = new Set([
+// Admin allow-list (PDF 4.4 / E13): read from the ADMIN_EMAILS environment variable
+// (comma-separated). When the variable is not set, the three addresses that were hard-coded
+// here before are used, so existing admin sign-ins keep working.
+const DEFAULT_ADMIN_EMAILS = [
   'kushwahaashwani12@gmail.com',
   'kushwaahaashwani12@gmail.com',
   'kushwaashwani12@gmail.com'
-]);
+];
+// Read lazily: ES-module imports run before server.js calls dotenv.config(), so the variable
+// may not be loaded yet when this file is first evaluated.
+let adminEmailsCache = null;
+let adminEmailsSource = null;
+function adminEmails() {
+  const raw = process.env.ADMIN_EMAILS || '';
+  if (adminEmailsCache && adminEmailsSource === raw) return adminEmailsCache;
+  const list = raw.trim() ? raw.split(',') : DEFAULT_ADMIN_EMAILS;
+  adminEmailsCache = new Set(list.map((e) => String(e).toLowerCase().trim()).filter(Boolean));
+  adminEmailsSource = raw;
+  return adminEmailsCache;
+}
 
 // SESSION_SECRET if set; otherwise derived from the service-role key (server-only secret).
 // Rotating either one signs everybody out, which is the intended effect of a key rotation.
@@ -33,7 +48,7 @@ const b64url = (buf) => Buffer.from(buf).toString('base64url');
 const sign = (data) => b64url(crypto.createHmac('sha256', secret()).update(data).digest());
 
 export function isAdminEmail(email = '') {
-  return ADMIN_EMAILS.has(String(email).toLowerCase().trim());
+  return adminEmails().has(String(email).toLowerCase().trim());
 }
 
 /** Signed session token for a user who just proved their password on the server. */

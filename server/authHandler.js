@@ -4,19 +4,29 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import bcrypt from 'bcryptjs';
 import { supabase } from './supabaseClient.js';
-import { issueSessionToken } from './session.js';
+import { issueSessionToken, verifySessionToken, isAdminEmail, resolveCaller } from './session.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DB_PATH = path.resolve(__dirname, '../db.json');
 
-const ADMIN_EMAILS = [
-  'kushwahaashwani12@gmail.com',
-  'kushwaahaashwani12@gmail.com'
-];
+// Admin allow-list: one source of truth in server/session.js (ADMIN_EMAILS env variable,
+// PDF 4.4 / E13). Role "admin" is only ever granted by the server comparing the e-mail.
 
-function isAdminEmail(email = '') {
-  return ADMIN_EMAILS.includes(String(email).toLowerCase().trim());
+/** PDF 4.2: an expert's base rate is clamped to 0–1000 on the server (600 when not given). */
+function clampBaseRate(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return 600;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 600;
+  return Math.min(1000, Math.max(0, Math.round(n)));
+}
+
+/** PDF 4.2 / 7.5: project review price is 0–2000, default 1500. */
+function clampProjectRate(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return 1500;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 1500;
+  return Math.min(2000, Math.max(0, Math.round(n)));
 }
 
 function sendJson(res, status, payload) {
@@ -77,7 +87,7 @@ function publicUser(user, extras = {}) {
     bio: user.bio || extras.bio || '',
     years: extras.years ?? user.years ?? 0,
     baseRate: extras.baseRate ?? user.baseRate ?? 600,
-    projectRate: extras.projectRate ?? user.projectRate ?? 1000,
+    projectRate: extras.projectRate ?? user.projectRate ?? 1500,
     verified: isVerified,
     is_verified: isVerified,
     verificationStatus: status,
@@ -175,6 +185,10 @@ async function registerUser(payload) {
   const phone = String(payload.phone || '').trim();
   let role = String(payload.role || 'client').toLowerCase();
   if (isAdminEmail(email)) role = 'admin';
+  // PDF 4.4: normal accounts cannot register as admin — a requested 'admin' role is downgraded.
+  else if (role === 'admin') role = 'client';
+  const baseRate = clampBaseRate(payload.baseRate);
+  const projectRate = clampProjectRate(payload.projectRate);
 
   if (!email || !password) {
     return { status: 400, body: { success: false, error: 'Email and password are required', message: 'Email and password are required.' } };
@@ -203,8 +217,8 @@ async function registerUser(payload) {
     field: payload.field || (role === 'expert' ? 'Finance & Taxation' : ''),
     bio: payload.bio || '',
     years: Number(payload.years) || 0,
-    baseRate: Number(payload.baseRate) || 600,
-    projectRate: Number(payload.projectRate) || 1000,
+    baseRate: baseRate,
+    projectRate: projectRate,
     verified: false,
     is_verified: false,
     verificationStatus: 'pending',
@@ -331,13 +345,13 @@ async function registerUser(payload) {
         years_of_experience: Number(payload.years) || 0,
         years: Number(payload.years) || 0,
         company: payload.company || '',
-        base_rate: Number(payload.baseRate) || 600,
-        baseRate: Number(payload.baseRate) || 600,
+        base_rate: baseRate,
+        baseRate: baseRate,
         admin_markup: 150,
         adminMarkup: 150,
-        rate: (Number(payload.baseRate) || 600) + 150,
-        project_rate: Number(payload.projectRate) || 1000,
-        projectRate: Number(payload.projectRate) || 1000,
+        rate: baseRate + 150,
+        project_rate: projectRate,
+        projectRate: projectRate,
         rating: 0,
         total_sessions: 0,
         sessions: 0,
@@ -369,8 +383,8 @@ async function registerUser(payload) {
         company: payload.company || '',
         title: payload.title || 'Senior Executive Advisor',
         years: Number(payload.years) || 0,
-        baseRate: Number(payload.baseRate) || 600,
-        projectRate: Number(payload.projectRate) || 1000,
+        baseRate: baseRate,
+        projectRate: projectRate,
         bio: payload.bio || '',
         status: 'Pending Audit',
         verificationStatus: 'pending',
@@ -393,10 +407,10 @@ async function registerUser(payload) {
           name: fullName,
           field: payload.field || 'Finance & Taxation',
           years_of_experience: Number(payload.years) || 0,
-          base_rate: Number(payload.baseRate) || 600,
+          base_rate: baseRate,
           admin_markup: 150,
-          rate: (Number(payload.baseRate) || 600) + 150,
-          project_rate: Number(payload.projectRate) || 1000,
+          rate: baseRate + 150,
+          project_rate: projectRate,
           rating: 0,
           total_sessions: 0,
           verified: false,
@@ -434,6 +448,26 @@ async function registerUser(payload) {
 // User: identity, role, profile fields and password_hash (compared on the server, never sent).
 const LOGIN_EXPERT_COLUMNS = 'id, name, phone, title, field, bio, verified';
 const LOGIN_USER_COLUMNS = 'id, email, password_hash, full_name, role, phone, bio, is_verified';
+
+/**
+ * PDF 4.3 step 4: "lastLogin saved". Fire-and-forget, so it never delays or fails the login.
+ * Column users.last_login is added by supabase/workflow-fixes/01_users_last_login.sql; until that
+ * SQL is run the update just returns an error that is ignored. (db.json is deliberately not
+ * rewritten here: it is ~3 MB and would slow every login.)
+ */
+function recordLastLogin(email) {
+  supabase.from('users').update({ last_login: new Date().toISOString() }).eq('email', email).then(() => {}, () => {});
+}
+
+/** PDF 4.3 step 3: a legacy plain-text password is upgraded to a bcrypt hash after a correct login. */
+async function upgradeLegacyPassword(localUser, password) {
+  if (!localUser || localUser.password_hash) return;
+  if (!localUser.password || String(localUser.password).startsWith('$2')) return;
+  try {
+    const password_hash = await bcrypt.hash(password, 10);
+    upsertLocalUser({ ...localUser, password_hash, password: undefined });
+  } catch { /* read-only filesystem (Vercel) — login still succeeds */ }
+}
 
 async function loginUser(payload) {
   const email = String(payload.email || '').toLowerCase().trim();
@@ -474,17 +508,21 @@ async function loginUser(payload) {
         extras.verificationStatus = 'approved';
       }
       const mappedRole = isAdminEmail(email) ? 'admin' : (user.role || extras.role);
+      recordLastLogin(email);
       return { status: 200, body: loginPayload({ ...user, role: mappedRole }, extras) };
     }
   } catch {}
 
   if (!localUser) {
-    return { status: 401, body: { success: false, error: 'MUST REGISTER FIRST', message: 'Account not found. MUST REGISTER FIRST.' } };
+    // PDF 4.3 / E2: unknown e-mail → HTTP 404 asking the user to register first.
+    return { status: 404, body: { success: false, error: 'MUST REGISTER FIRST', message: 'Account not found. MUST REGISTER FIRST.' } };
   }
   const valid = await passwordsMatch(password, localUser);
   if (!valid) {
     return { status: 401, body: { success: false, error: 'Invalid credentials', message: 'Invalid credentials' } };
   }
+  await upgradeLegacyPassword(localUser, password);
+  recordLastLogin(email);
   const mappedRole = isAdminEmail(email) ? 'admin' : localUser.role;
   const extras = { ...(localExpert || {}), ...(localUser || {}), ...(supaExpert || {}) };
   if (isExpVerified) {
@@ -517,6 +555,75 @@ export async function handleApiMiddleware(req, res, next) {
       const payload = await readBody(req);
       const result = await loginUser(payload);
       sendJson(res, result.status, result.body);
+      return;
+    }
+
+    // PDF 4.5: PUT|PATCH /api/auth/profile — profile auto-save. The caller is identified from
+    // their signed session (never from the body), and only their own users row is updated.
+    if ((req.method === 'PUT' || req.method === 'PATCH') && pathname === '/api/auth/profile') {
+      const caller = await resolveCaller(req);
+      if (!caller?.email) {
+        sendJson(res, 401, { success: false, error: 'Sign in again to save your profile.' });
+        return;
+      }
+      const payload = await readBody(req);
+      const patch = {};
+      const fullName = String(payload.name ?? payload.full_name ?? '').trim();
+      if (fullName) patch.full_name = fullName.slice(0, 200);
+      if (payload.phone !== undefined) {
+        const phone = String(payload.phone || '').trim();
+        if (phone && phone.replace(/\D/g, '').length < 8) {
+          sendJson(res, 400, { success: false, error: 'Please enter a valid phone number (at least 8 digits).' });
+          return;
+        }
+        patch.phone = phone || null;
+      }
+      if (payload.bio !== undefined) patch.bio = String(payload.bio || '').slice(0, 2000);
+      if (Object.keys(patch).length === 0) {
+        sendJson(res, 400, { success: false, error: 'Nothing to update' });
+        return;
+      }
+      patch.updated_at = new Date().toISOString();
+      const { error } = await supabase.from('users').update(patch).eq('email', caller.email);
+      if (error) {
+        sendJson(res, 500, { success: false, error: error.message });
+        return;
+      }
+      try {
+        const { user: local } = findLocalUser(caller.email);
+        if (local) upsertLocalUser({ ...local, name: patch.full_name || local.name, full_name: patch.full_name || local.full_name, phone: patch.phone ?? local.phone, bio: patch.bio ?? local.bio, company: payload.company ?? local.company });
+      } catch { /* read-only filesystem (Vercel) */ }
+      sendJson(res, 200, { success: true, message: 'Profile saved.' });
+      return;
+    }
+
+    // PDF 3 / E13: GET /api/auth/verify-admin — the admin guard asks the SERVER on every load
+    // whether the stored admin token is valid. Valid = either
+    //  - a signed, unexpired app session token (server/session.js, "mst1."), or
+    //  - a Supabase Auth access token (admins who signed in through Supabase Auth store that
+    //    token as admin_token, App.tsx sign-in flow), checked with Supabase,
+    // and in both cases the e-mail must be on the admin allow-list.
+    if (req.method === 'GET' && pathname === '/api/auth/verify-admin') {
+      const authHeader = String(req.headers['authorization'] || '');
+      const bearer = /^bearer\s+/i.test(authHeader) ? authHeader.replace(/^bearer\s+/i, '').trim() : '';
+      const headerToken = String(req.headers['x-admin-token'] || '').trim();
+      let authenticated = false;
+      for (const token of [headerToken, bearer]) {
+        if (!token || authenticated) continue;
+        const own = verifySessionToken(token);
+        if (own) {
+          authenticated = own.role === 'admin' && isAdminEmail(own.email);
+          continue;
+        }
+        try {
+          const caller = await resolveCaller({ headers: { authorization: `Bearer ${token}` } });
+          authenticated = Boolean(caller && caller.via === 'supabase-auth' && isAdminEmail(caller.email));
+        } catch {
+          // Supabase unreachable: treat as not verified for this token.
+        }
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, { success: true, authenticated });
       return;
     }
 

@@ -112,6 +112,14 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+
+    // PDF 20 / E8: the wallet is the escrow source — a balance below the total is refused here
+    // (the server checks again before it deducts anything).
+    if (typeof walletBalance === 'number' && walletBalance < totalAmount) {
+      setErrorMessage(`Insufficient wallet balance (₹${walletBalance.toLocaleString('en-IN')}). Required: ₹${totalAmount.toLocaleString('en-IN')}. Please top up your wallet first.`);
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {

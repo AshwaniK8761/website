@@ -119,6 +119,17 @@ async function findSupabaseExpert(sbClient: any, expertId?: string | null, email
 const getEgressHelpers = async (): Promise<any> =>
   await import(pathToFileURL(path.resolve(__dirname, "server/egressHelpers.js")).href)
 
+/** Dev API: record a wallet movement in wallet_transactions (same as production). Never throws. */
+const recordDevWalletTx = async (tx: any): Promise<any | null> => {
+  try {
+    if (!tx || !(Number(tx.amount) > 0) || !(tx.user_email || tx.user_id)) return null
+    return await (await getEgressHelpers()).applyWalletTransaction(tx)
+  } catch (err: any) {
+    console.warn('[dev wallet] could not record transaction:', err?.message || err)
+    return null
+  }
+}
+
 const getSharedSupabase = async (): Promise<any> =>
   (await import(pathToFileURL(path.resolve(__dirname, "server/supabaseClient.js")).href)).supabase
 
@@ -2500,6 +2511,18 @@ function sharedDbPlugin(): Plugin {
               if (isNaN(currentWalletBal) || current.kv[clientWalletKey] === undefined) {
                 currentWalletBal = typeof payload.clientWalletBalance === 'number' ? payload.clientWalletBalance : 10000
               }
+              // PDF E8: a wallet below the total is refused (nothing is created or deducted).
+              // The balance shown to the client (sent as clientWalletBalance) is preferred here.
+              const availableForCheck = typeof payload.clientWalletBalance === 'number' ? payload.clientWalletBalance : currentWalletBal
+              if (availableForCheck < finalClientPrice) {
+                res.statusCode = 400
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({
+                  success: false,
+                  error: `Insufficient wallet balance (₹${availableForCheck.toLocaleString('en-IN')}). Required: ₹${finalClientPrice.toLocaleString('en-IN')}. Please top up your wallet.`
+                }))
+                return
+              }
               const newWalletBal = Math.max(0, currentWalletBal - finalClientPrice)
               current.kv[clientWalletKey] = String(newWalletBal)
 
@@ -2580,8 +2603,17 @@ function sharedDbPlugin(): Plugin {
               current.projectReviews.unshift(newReview)
               writeDb(current)
 
+              // Same wallet as production and as the balance the client portal shows
+              // (wallet_transactions). The db.json value above is only a legacy mirror.
+              const escrowTx = await recordDevWalletTx({
+                id: clientWalletTxId, user_id: clientId, user_email: normClientEmail, user_role: 'client',
+                amount: finalClientPrice, type: 'DEBIT', status: 'SUCCESS',
+                description: `Project Review escrow: ${authoritativeExpertName}`,
+                related_booking_id: null, related_project_review_id: projectReviewId
+              })
+
               res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: true, projectReview: newReview, clientWalletBalance: newWalletBal }))
+              res.end(JSON.stringify({ success: true, projectReview: newReview, clientWalletBalance: escrowTx ? escrowTx.balance : newWalletBal }))
               return
             }
 
@@ -2622,6 +2654,15 @@ function sharedDbPlugin(): Plugin {
               if (!Array.isArray(review.chat)) review.chat = []
               if (!Array.isArray(review.auditLog)) review.auditLog = []
 
+              // PDF 8: accept / decline only answers a request that is still waiting for the
+              // expert (a declined review cannot be revived; a refund can never follow a payout).
+              if (review.status !== 'PendingExpertAcceptance') {
+                res.statusCode = 409
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ success: false, error: `This Project Review was already answered (status: ${review.status}).`, projectReview: review }))
+                return
+              }
+
               if (action === 'decline') {
                 review.status = 'Declined'
 
@@ -2636,6 +2677,12 @@ function sharedDbPlugin(): Plugin {
                   current.kv[clientWalletKey] = String(clientRefundBal)
                   review.paymentStatus = 'Refunded'
                   review.refundTxId = `ref-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`
+                  await recordDevWalletTx({
+                    id: review.refundTxId, user_id: review.clientId, user_email: (review.clientEmail || '').toLowerCase().trim(), user_role: 'client',
+                    amount: refundAmount, type: 'CREDIT', status: 'SUCCESS',
+                    description: `Project Review refund (declined by ${review.expertName || 'expert'})`,
+                    related_booking_id: null, related_project_review_id: review.projectReviewId
+                  })
 
                   review.activityTimeline.push({
                     activityId: `act-${Date.now()}-ref`,
@@ -2713,6 +2760,12 @@ function sharedDbPlugin(): Plugin {
               if (review.paymentStatus === 'PaymentSuccessful') {
                 res.setHeader('Content-Type', 'application/json')
                 res.end(JSON.stringify({ success: true, message: 'Already paid', projectReview: review }))
+                return
+              }
+              if (review.status === 'Declined') {
+                res.statusCode = 409
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ success: false, error: 'A declined Project Review cannot be paid. Please create a new request.' }))
                 return
               }
 
@@ -3006,6 +3059,13 @@ function sharedDbPlugin(): Plugin {
                 res.end(JSON.stringify({ success: false, error: 'A valid Google Meet link is required' }))
                 return
               }
+              // PDF 8 / E8: must be a Google Meet URL (same rule as the production API).
+              if (!/^(https?:\/\/)?meet\.google\.com\/[a-z0-9][a-z0-9_-]*(\?.*)?$/i.test(googleMeetLink.trim())) {
+                res.statusCode = 400
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ success: false, error: 'Please enter a valid Google Meet URL (https://meet.google.com/xxx-yyyy-zzz)' }))
+                return
+              }
 
               if (!Array.isArray(review.meetings)) review.meetings = []
               const meeting = review.meetings.find((m: any) => m.meetingId === meetingId)
@@ -3110,6 +3170,13 @@ function sharedDbPlugin(): Plugin {
             if (subAction === 'complete-review') {
               const { summary, recommendations, strengths, issues } = payload
 
+              if (review.status === 'Declined') {
+                res.statusCode = 409
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ success: false, error: 'A declined Project Review cannot be completed.' }))
+                return
+              }
+
               review.status = 'Completed'
               review.reviewFeedback = {
                 summary: summary || 'Comprehensive Project Review successfully finalized.',
@@ -3127,6 +3194,12 @@ function sharedDbPlugin(): Plugin {
                 current.kv[expWalletKey] = String(currentExpBal + review.expertEarning)
                 review.expertEarningStatus = 'EarningReleased'
                 review.expertWalletTxId = `payout-${Date.now()}`
+                await recordDevWalletTx({
+                  id: review.expertWalletTxId, user_id: review.expertId, user_email: (review.expertEmail || '').toLowerCase(), user_role: 'expert',
+                  amount: review.expertEarning, type: 'CREDIT', status: 'SUCCESS',
+                  description: `Project Review earning released (${review.projectReviewId})`,
+                  related_booking_id: null, related_project_review_id: review.projectReviewId
+                })
 
                 review.activityTimeline.push({
                   activityId: `act-${Date.now()}-payout`,
@@ -4054,749 +4127,12 @@ function sharedDbPlugin(): Plugin {
     // BLOGS & ARTICLES CMS REST APIS (PUBLIC & ADMIN)
     // ==============================================================
     if (url.startsWith('/api/blogs') || url.startsWith('/api/admin/blogs')) {
-      const parsedUrl = new URL(url, 'http://localhost')
-      const pathname = parsedUrl.pathname
-      const queryRole = parsedUrl.searchParams.get('role')
-
-      const checkAdminAuth = (bodyRole?: string): boolean => {
-        const headerRole = req.headers['x-admin-role'] || req.headers['x-user-role']
-        const authHeader = req.headers['authorization'] || ''
-        if (queryRole === 'admin' || bodyRole === 'admin' || headerRole === 'admin') return true
-        if (typeof authHeader === 'string' && authHeader.toLowerCase().includes('admin')) return true
-        return false
-      }
-
-      // Public: GET /api/blogs/categories
-      if (pathname === '/api/blogs/categories' && req.method === 'GET') {
-        const db = readDb()
-        const categories = Array.isArray(db.blogCategories) ? db.blogCategories : []
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ success: true, categories }))
-        return
-      }
-
-      // Public: GET /api/blogs (List published articles with filtering)
-      if (pathname === '/api/blogs' && req.method === 'GET') {
-        const db = readDb()
-        const all = Array.isArray(db.blogs) ? db.blogs : []
-        const categoryFilter = parsedUrl.searchParams.get('category')
-        const searchQuery = (parsedUrl.searchParams.get('search') || '').toLowerCase().trim()
-        const typeFilter = parsedUrl.searchParams.get('type')
-        const limit = parseInt(parsedUrl.searchParams.get('limit') || '0', 10)
-
-        // Strict: only published articles publicly
-        let published = all.filter((a: any) => a.status === 'published')
-
-        if (categoryFilter && categoryFilter.toLowerCase() !== 'all') {
-          published = published.filter((a: any) =>
-            (a.category || '').toLowerCase() === categoryFilter.toLowerCase()
-          )
-        }
-
-        if (typeFilter && (typeFilter === 'blog' || typeFilter === 'article')) {
-          published = published.filter((a: any) => (a.type || 'article') === typeFilter)
-        }
-
-        if (searchQuery) {
-          published = published.filter((a: any) => {
-            const inTitle = (a.title || '').toLowerCase().includes(searchQuery)
-            const inSummary = (a.excerpt || a.summary || '').toLowerCase().includes(searchQuery)
-            const inAuthor = (a.author?.name || a.authorName || '').toLowerCase().includes(searchQuery)
-            const inSlug = (a.slug || '').toLowerCase().includes(searchQuery)
-            const inKeywords = Array.isArray(a.keywords) && a.keywords.some((k: string) => k.toLowerCase().includes(searchQuery))
-            return inTitle || inSummary || inAuthor || inSlug || inKeywords
-          })
-        }
-
-        // Sort: featured first, then displayOrder ascending, then publishedAt/createdAt descending
-        published.sort((x: any, y: any) => {
-          if (x.featured && !y.featured) return -1
-          if (!x.featured && y.featured) return 1
-          if (typeof x.displayOrder === 'number' && typeof y.displayOrder === 'number') {
-            if (x.displayOrder !== y.displayOrder) return x.displayOrder - y.displayOrder
-          }
-          const dateX = new Date(x.publishedAt || x.createdAt || 0).getTime()
-          const dateY = new Date(y.publishedAt || y.createdAt || 0).getTime()
-          return dateY - dateX
-        })
-
-        const total = published.length
-        const results = limit > 0 ? published.slice(0, limit) : published
-
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({
-          success: true,
-          articles: results,
-          total,
-          categories: db.blogCategories || []
-        }))
-        return
-      }
-
-      // Public: GET /api/blogs/:slug (Single published article with related items)
-      if (pathname.startsWith('/api/blogs/') && !pathname.startsWith('/api/blogs/categories') && req.method === 'GET') {
-        const slug = pathname.replace('/api/blogs/', '').replace(/\/+$/, '').toLowerCase().trim()
-        const db = readDb()
-        const all = Array.isArray(db.blogs) ? db.blogs : []
-        const isPreview = parsedUrl.searchParams.get('preview') === 'true' && checkAdminAuth()
-
-        const article = all.find((a: any) => (a.slug || '').toLowerCase().trim() === slug)
-
-        if (!article || (!isPreview && article.status !== 'published')) {
-          res.statusCode = 404
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ success: false, error: 'Article not found' }))
-          return
-        }
-
-        // Related articles calculation
-        const publishedOthers = all.filter((a: any) => a.status === 'published' && a.id !== article.id)
-        const sameCategory = publishedOthers.filter((a: any) => (a.category || '').toLowerCase() === (article.category || '').toLowerCase())
-        let relatedArticles: any[] = []
-        if (sameCategory.length >= 3) {
-          relatedArticles = sameCategory.slice(0, 3)
-        } else {
-          const diffCategory = publishedOthers.filter((a: any) => (a.category || '').toLowerCase() !== (article.category || '').toLowerCase())
-          relatedArticles = [...sameCategory, ...diffCategory].slice(0, 3)
-        }
-
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ success: true, article, relatedArticles }))
-        return
-      }
-
-      // Admin: GET /api/admin/blogs/stats
-      if (pathname === '/api/admin/blogs/stats' && req.method === 'GET') {
-        if (!checkAdminAuth()) {
-          res.statusCode = 403
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-          return
-        }
-        const db = readDb()
-        const blogs = Array.isArray(db.blogs) ? db.blogs : []
-        const categories = Array.isArray(db.blogCategories) ? db.blogCategories : []
-
-        const stats = {
-          total: blogs.length,
-          published: blogs.filter((b: any) => b.status === 'published').length,
-          drafts: blogs.filter((b: any) => b.status === 'draft').length,
-          featured: blogs.filter((b: any) => b.featured).length,
-          categories: categories.length
-        }
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ success: true, stats }))
-        return
-      }
-
-      // Admin: Categories Management GET /api/admin/blogs/categories
-      if (pathname === '/api/admin/blogs/categories' && req.method === 'GET') {
-        if (!checkAdminAuth()) {
-          res.statusCode = 403
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-          return
-        }
-        const db = readDb()
-        const categories = (db.blogCategories || []).map((cat: any) => {
-          const count = (db.blogs || []).filter((b: any) => (b.category || '').toLowerCase() === (cat.name || '').toLowerCase()).length
-          return { ...cat, articleCount: count }
-        })
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ success: true, categories }))
-        return
-      }
-
-      // Admin: Categories Management POST /api/admin/blogs/categories
-      if (pathname === '/api/admin/blogs/categories' && req.method === 'POST') {
-        let body = ''
-        req.on('data', (chunk: any) => { body += chunk })
-        req.on('end', () => {
-          try {
-            const payload = JSON.parse(body || '{}')
-            if (!checkAdminAuth(payload.role)) {
-              res.statusCode = 403
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-              return
-            }
-
-            const name = (payload.name || '').trim()
-            if (!name) {
-              res.statusCode = 400
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Category name is required' }))
-              return
-            }
-
-            const db = readDb()
-            if (!Array.isArray(db.blogCategories)) db.blogCategories = []
-
-            const existing = db.blogCategories.find((c: any) => c.name.toLowerCase() === name.toLowerCase())
-            if (existing) {
-              res.statusCode = 400
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Category with this name already exists' }))
-              return
-            }
-
-            const slug = (payload.slug || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''))
-            const newCategory = {
-              id: payload.id || `cat-${Date.now()}`,
-              name,
-              slug,
-              description: payload.description || `${name} insights and articles`,
-              articleCount: 0,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString()
-            }
-
-            db.blogCategories.push(newCategory)
-            writeDb(db)
-
-            res.statusCode = 201
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: true, category: newCategory, message: 'Category created successfully.' }))
-          } catch (err: any) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: false, error: err.message }))
-          }
-        })
-        return
-      }
-
-      // Admin: Categories Management DELETE /api/admin/blogs/categories/:id
-      if (pathname.startsWith('/api/admin/blogs/categories/') && req.method === 'DELETE') {
-        const catIdOrSlug = pathname.replace('/api/admin/blogs/categories/', '').trim()
-        if (!checkAdminAuth()) {
-          res.statusCode = 403
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-          return
-        }
-
-        const db = readDb()
-        const cat = (db.blogCategories || []).find((c: any) => c.id === catIdOrSlug || c.slug === catIdOrSlug)
-        if (!cat) {
-          res.statusCode = 404
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ success: false, error: 'Category not found' }))
-          return
-        }
-
-        const force = parsedUrl.searchParams.get('force') === 'true'
-        const inUse = (db.blogs || []).filter((b: any) => (b.category || '').toLowerCase() === cat.name.toLowerCase())
-        if (inUse.length > 0 && !force) {
-          res.statusCode = 400
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({
-            success: false,
-            error: `Cannot delete category: "${cat.name}" is used by ${inUse.length} article(s). Please reassign or delete those articles first.`
-          }))
-          return
-        }
-
-        db.blogCategories = db.blogCategories.filter((c: any) => c.id !== cat.id)
-        writeDb(db)
-
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ success: true, message: 'Category deleted successfully.' }))
-        return
-      }
-
-      // Admin: GET /api/admin/blogs (All articles including drafts, search & stats)
-      if (pathname === '/api/admin/blogs' && req.method === 'GET') {
-        if (!checkAdminAuth()) {
-          res.statusCode = 403
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-          return
-        }
-
-        const db = readDb()
-        let articles = Array.isArray(db.blogs) ? [...db.blogs] : []
-        const categories = Array.isArray(db.blogCategories) ? db.blogCategories : []
-
-        const stats = {
-          total: articles.length,
-          published: articles.filter((b: any) => b.status === 'published').length,
-          drafts: articles.filter((b: any) => b.status === 'draft').length,
-          featured: articles.filter((b: any) => b.featured).length,
-          categories: categories.length
-        }
-
-        const statusFilter = parsedUrl.searchParams.get('status')
-        const categoryFilter = parsedUrl.searchParams.get('category')
-        const typeFilter = parsedUrl.searchParams.get('type')
-        const featuredFilter = parsedUrl.searchParams.get('featured')
-        const searchQuery = (parsedUrl.searchParams.get('search') || '').toLowerCase().trim()
-
-        if (statusFilter && statusFilter !== 'all') {
-          articles = articles.filter((a: any) => a.status === statusFilter)
-        }
-        if (categoryFilter && categoryFilter.toLowerCase() !== 'all') {
-          articles = articles.filter((a: any) => (a.category || '').toLowerCase() === categoryFilter.toLowerCase())
-        }
-        if (typeFilter && (typeFilter === 'blog' || typeFilter === 'article')) {
-          articles = articles.filter((a: any) => (a.type || 'article') === typeFilter)
-        }
-        if (featuredFilter === 'true') {
-          articles = articles.filter((a: any) => !!a.featured)
-        } else if (featuredFilter === 'false') {
-          articles = articles.filter((a: any) => !a.featured)
-        }
-        if (searchQuery) {
-          articles = articles.filter((a: any) => {
-            const inTitle = (a.title || '').toLowerCase().includes(searchQuery)
-            const inSummary = (a.excerpt || a.summary || '').toLowerCase().includes(searchQuery)
-            const inAuthor = (a.author?.name || a.authorName || '').toLowerCase().includes(searchQuery)
-            const inSlug = (a.slug || '').toLowerCase().includes(searchQuery)
-            return inTitle || inSummary || inAuthor || inSlug
-          })
-        }
-
-        // Sort: featured first, then displayOrder ascending, then updatedAt/createdAt descending
-        articles.sort((x: any, y: any) => {
-          if (x.featured && !y.featured) return -1
-          if (!x.featured && y.featured) return 1
-          if (typeof x.displayOrder === 'number' && typeof y.displayOrder === 'number') {
-            if (x.displayOrder !== y.displayOrder) return x.displayOrder - y.displayOrder
-          }
-          const dateX = new Date(x.updatedAt || x.createdAt || 0).getTime()
-          const dateY = new Date(y.updatedAt || y.createdAt || 0).getTime()
-          return dateY - dateX
-        })
-
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ success: true, articles, stats, categories }))
-        return
-      }
-
-      // Admin: POST /api/admin/blogs/reorder
-      if (pathname === '/api/admin/blogs/reorder' && req.method === 'POST') {
-        let body = ''
-        req.on('data', (chunk: any) => { body += chunk })
-        req.on('end', () => {
-          try {
-            const payload = JSON.parse(body || '{}')
-            if (!checkAdminAuth(payload.role)) {
-              res.statusCode = 403
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-              return
-            }
-
-            const { order } = payload
-            if (!Array.isArray(order)) {
-              res.statusCode = 400
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Order array required' }))
-              return
-            }
-
-            const db = readDb()
-            if (!Array.isArray(db.blogs)) db.blogs = []
-
-            order.forEach((item: { id: string; displayOrder: number }) => {
-              const art = db.blogs.find((b: any) => b.id === item.id)
-              if (art) {
-                art.displayOrder = item.displayOrder
-                art.updatedAt = new Date().toISOString()
-              }
-            })
-
-            writeDb(db)
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: true, message: 'Article order updated successfully.' }))
-          } catch (err: any) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: false, error: err.message }))
-          }
-        })
-        return
-      }
-
-      // Admin: POST /api/admin/blogs (Create new article)
-      if (pathname === '/api/admin/blogs' && req.method === 'POST') {
-        let body = ''
-        req.on('data', (chunk: any) => { body += chunk })
-        req.on('end', () => {
-          try {
-            const payload = JSON.parse(body || '{}')
-            if (!checkAdminAuth(payload.role)) {
-              res.statusCode = 403
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-              return
-            }
-
-            const title = (payload.title || '').trim()
-            if (!title) {
-              res.statusCode = 400
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Title is required.' }))
-              return
-            }
-
-            let slug = (payload.slug || title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')).trim()
-            if (!slug) {
-              res.statusCode = 400
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Valid slug is required.' }))
-              return
-            }
-
-            const category = (payload.category || '').trim()
-            if (!category) {
-              res.statusCode = 400
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Category is required.' }))
-              return
-            }
-
-            const content = (payload.content || '').trim()
-            const sections = Array.isArray(payload.sections) ? payload.sections : []
-            const excerpt = (payload.excerpt || payload.summary || '').trim()
-            if (!content && sections.length === 0 && !excerpt) {
-              res.statusCode = 400
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Article content cannot be empty.' }))
-              return
-            }
-
-            const db = readDb()
-            if (!Array.isArray(db.blogs)) db.blogs = []
-
-            // Validate slug uniqueness
-            const existingSlug = db.blogs.find((b: any) => (b.slug || '').toLowerCase() === slug.toLowerCase())
-            if (existingSlug) {
-              res.statusCode = 400
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Slug already exists. Please choose a unique slug.' }))
-              return
-            }
-
-            const isFeatured = !!payload.featured
-            if (isFeatured) {
-              // Enforce: only ONE primary featured article active at a time
-              db.blogs.forEach((b: any) => { b.featured = false })
-            }
-
-            const nowIso = new Date().toISOString()
-            const status = payload.status === 'published' ? 'published' : 'draft'
-            const publishedAt = status === 'published' ? (payload.publishedAt || nowIso) : (payload.publishedAt || undefined)
-
-            const authorObj = payload.author && typeof payload.author === 'object' ? payload.author : {
-              name: payload.authorName || 'Mentora Editorial Team',
-              role: payload.authorRole || 'Knowledge Exchange Council',
-              avatar: payload.authorAvatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80'
-            }
-
-            const newArticle = {
-              id: payload.id || `blog-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-              type: payload.type === 'blog' ? 'blog' : 'article',
-              title,
-              slug,
-              excerpt: excerpt || content.slice(0, 180),
-              summary: excerpt || content.slice(0, 180),
-              content: content || (sections.map((s: any) => s.text || '').join('\n\n')),
-              sections: sections.length > 0 ? sections : [{ type: 'paragraph', text: content }],
-              category,
-              author: authorObj,
-              authorName: authorObj.name,
-              authorRole: authorObj.role,
-              coverImage: payload.coverImage || payload.image || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1600&q=80',
-              image: payload.coverImage || payload.image || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1600&q=80',
-              readTime: payload.readTime || '5 min read',
-              status,
-              featured: isFeatured,
-              displayOrder: typeof payload.displayOrder === 'number' ? payload.displayOrder : (db.blogs.length + 1),
-              publishedAt,
-              date: payload.date || new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
-              createdAt: nowIso,
-              updatedAt: nowIso,
-              keywords: Array.isArray(payload.keywords) ? payload.keywords : [],
-              keyTakeaways: Array.isArray(payload.keyTakeaways) ? payload.keyTakeaways : []
-            }
-
-            db.blogs.unshift(newArticle)
-            if (!db.kv) db.kv = {}
-            db.kv['app_blogs'] = db.blogs
-            writeDb(db)
-
-            res.statusCode = 201
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({
-              success: true,
-              article: newArticle,
-              message: status === 'published' ? 'Article published successfully.' : 'Draft saved successfully.'
-            }))
-          } catch (err: any) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: false, error: err.message }))
-          }
-        })
-        return
-      }
-
-      // Admin: Actions on specific blog: Publish, Unpublish, Feature
-      // POST /api/admin/blogs/:id/publish
-      if (pathname.includes('/publish') && req.method === 'POST') {
-        const id = pathname.replace('/api/admin/blogs/', '').replace('/publish', '').trim()
-        let body = ''
-        req.on('data', (chunk: any) => { body += chunk })
-        req.on('end', () => {
-          try {
-            const payload = JSON.parse(body || '{}')
-            if (!checkAdminAuth(payload.role)) {
-              res.statusCode = 403
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-              return
-            }
-
-            const db = readDb()
-            const article = (db.blogs || []).find((b: any) => b.id === id)
-            if (!article) {
-              res.statusCode = 404
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Article not found' }))
-              return
-            }
-
-            article.status = 'published'
-            if (!article.publishedAt) article.publishedAt = new Date().toISOString()
-            article.updatedAt = new Date().toISOString()
-
-            writeDb(db)
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: true, article, message: 'Article published successfully.' }))
-          } catch (err: any) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: false, error: err.message }))
-          }
-        })
-        return
-      }
-
-      // POST /api/admin/blogs/:id/unpublish
-      if (pathname.includes('/unpublish') && req.method === 'POST') {
-        const id = pathname.replace('/api/admin/blogs/', '').replace('/unpublish', '').trim()
-        let body = ''
-        req.on('data', (chunk: any) => { body += chunk })
-        req.on('end', () => {
-          try {
-            const payload = JSON.parse(body || '{}')
-            if (!checkAdminAuth(payload.role)) {
-              res.statusCode = 403
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-              return
-            }
-
-            const db = readDb()
-            const article = (db.blogs || []).find((b: any) => b.id === id)
-            if (!article) {
-              res.statusCode = 404
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Article not found' }))
-              return
-            }
-
-            article.status = 'draft'
-            article.updatedAt = new Date().toISOString()
-
-            writeDb(db)
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: true, article, message: 'Article unpublished successfully.' }))
-          } catch (err: any) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: false, error: err.message }))
-          }
-        })
-        return
-      }
-
-      // POST /api/admin/blogs/:id/feature
-      if (pathname.includes('/feature') && req.method === 'POST') {
-        const id = pathname.replace('/api/admin/blogs/', '').replace('/feature', '').trim()
-        let body = ''
-        req.on('data', (chunk: any) => { body += chunk })
-        req.on('end', () => {
-          try {
-            const payload = JSON.parse(body || '{}')
-            if (!checkAdminAuth(payload.role)) {
-              res.statusCode = 403
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-              return
-            }
-
-            const db = readDb()
-            const article = (db.blogs || []).find((b: any) => b.id === id)
-            if (!article) {
-              res.statusCode = 404
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Article not found' }))
-              return
-            }
-
-            const targetFeatured = payload.featured !== undefined ? !!payload.featured : !article.featured
-
-            if (targetFeatured) {
-              // Unset featured on all other articles
-              db.blogs.forEach((b: any) => { b.featured = false })
-              article.featured = true
-            } else {
-              article.featured = false
-            }
-
-            article.updatedAt = new Date().toISOString()
-            writeDb(db)
-
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({
-              success: true,
-              article,
-              message: targetFeatured ? 'Article set as primary featured.' : 'Article removed from featured.'
-            }))
-          } catch (err: any) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: false, error: err.message }))
-          }
-        })
-        return
-      }
-
-      // Admin: PUT /api/admin/blogs/:id (Update existing article)
-      if (pathname.startsWith('/api/admin/blogs/') && (req.method === 'PUT' || req.method === 'PATCH')) {
-        const id = pathname.replace('/api/admin/blogs/', '').trim()
-        let body = ''
-        req.on('data', (chunk: any) => { body += chunk })
-        req.on('end', () => {
-          try {
-            const payload = JSON.parse(body || '{}')
-            if (!checkAdminAuth(payload.role)) {
-              res.statusCode = 403
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-              return
-            }
-
-            const db = readDb()
-            if (!Array.isArray(db.blogs)) db.blogs = []
-
-            const articleIdx = db.blogs.findIndex((b: any) => b.id === id)
-            if (articleIdx === -1) {
-              res.statusCode = 404
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ success: false, error: 'Article not found' }))
-              return
-            }
-
-            const existing = db.blogs[articleIdx]
-
-            // Slug uniqueness check if changed
-            if (payload.slug && payload.slug.toLowerCase().trim() !== existing.slug.toLowerCase().trim()) {
-              const duplicate = db.blogs.find((b: any) => b.id !== id && b.slug.toLowerCase().trim() === payload.slug.toLowerCase().trim())
-              if (duplicate) {
-                res.statusCode = 400
-                res.setHeader('Content-Type', 'application/json')
-                res.end(JSON.stringify({ success: false, error: 'Slug already exists. Please choose a unique slug.' }))
-                return
-              }
-            }
-
-            // Featured synchronization
-            if (payload.featured === true && !existing.featured) {
-              db.blogs.forEach((b: any) => { b.featured = false })
-            }
-
-            const nowIso = new Date().toISOString()
-            const updatedAuthor = payload.author || (payload.authorName ? {
-              name: payload.authorName,
-              role: payload.authorRole || existing.author?.role || '',
-              avatar: payload.authorAvatar || existing.author?.avatar
-            } : existing.author)
-
-            const updatedStatus = payload.status || existing.status
-            const publishedAt = updatedStatus === 'published'
-              ? (payload.publishedAt || existing.publishedAt || nowIso)
-              : (payload.publishedAt !== undefined ? payload.publishedAt : existing.publishedAt)
-
-            const updatedArticle = {
-              ...existing,
-              ...payload,
-              id: existing.id,
-              title: payload.title !== undefined ? payload.title.trim() : existing.title,
-              slug: payload.slug !== undefined ? payload.slug.trim() : existing.slug,
-              category: payload.category !== undefined ? payload.category.trim() : existing.category,
-              type: payload.type || existing.type || 'article',
-              excerpt: payload.excerpt !== undefined ? payload.excerpt : (payload.summary !== undefined ? payload.summary : existing.excerpt),
-              summary: payload.summary !== undefined ? payload.summary : (payload.excerpt !== undefined ? payload.excerpt : existing.summary),
-              content: payload.content !== undefined ? payload.content : existing.content,
-              sections: payload.sections !== undefined ? payload.sections : existing.sections,
-              author: updatedAuthor,
-              authorName: updatedAuthor.name,
-              authorRole: updatedAuthor.role,
-              coverImage: payload.coverImage || payload.image || existing.coverImage,
-              image: payload.coverImage || payload.image || existing.image,
-              readTime: payload.readTime !== undefined ? payload.readTime : existing.readTime,
-              status: updatedStatus,
-              featured: payload.featured !== undefined ? !!payload.featured : existing.featured,
-              displayOrder: typeof payload.displayOrder === 'number' ? payload.displayOrder : existing.displayOrder,
-              publishedAt,
-              updatedAt: nowIso
-            }
-
-            db.blogs[articleIdx] = updatedArticle
-            writeDb(db)
-
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: true, article: updatedArticle, message: 'Article updated successfully.' }))
-          } catch (err: any) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ success: false, error: err.message }))
-          }
-        })
-        return
-      }
-
-      // Admin: DELETE /api/admin/blogs/:id (Delete article)
-      if (pathname.startsWith('/api/admin/blogs/') && req.method === 'DELETE') {
-        const id = pathname.replace('/api/admin/blogs/', '').trim()
-        if (!checkAdminAuth()) {
-          res.statusCode = 403
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required' }))
-          return
-        }
-
-        const db = readDb()
-        if (!Array.isArray(db.blogs)) db.blogs = []
-
-        const article = db.blogs.find((b: any) => b.id === id)
-        if (!article) {
-          res.statusCode = 404
-          res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ success: false, error: 'Article not found' }))
-          return
-        }
-
-        db.blogs = db.blogs.filter((b: any) => b.id !== id)
-        writeDb(db)
-
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ success: true, message: 'Article deleted successfully.' }))
-        return
-      }
+      // Same Supabase-backed implementation as production (server/blogHandler.js), so dev and
+      // production read and write the same blogs table (PDF 5.4 / 9.12 / E12).
+      const blogHandlerUrl = pathToFileURL(path.resolve(__dirname, 'server/blogHandler.js')).href
+      const blogMod = await import(blogHandlerUrl)
+      await blogMod.handleBlogApiMiddleware(req, res, next)
+      return
     }
 
     next()

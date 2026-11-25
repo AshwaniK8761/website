@@ -32,6 +32,7 @@ import { resolveCaller, parseOwnedStoragePath } from './server/session.js';
 import { safeKey, safeEmail, absentOrSafeKey, absentOrSafeEmail } from './server/filterSafe.js';
 import { normalizeBookingStatus } from './server/bookingStatus.js';
 import { handleDomainApiMiddleware } from './server/domainHandler.js';
+import { handleBlogApiMiddleware } from './server/blogHandler.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -102,6 +103,12 @@ app.use('/api/domains', (req, res, next) => {
   // so without this every /api/domains request fell through to a 404 (same fix as /api/auth above).
   req.url = req.originalUrl;
   handleDomainApiMiddleware(req, res, next);
+});
+
+// Blogs & Articles on Supabase (PDF 5.4 / 9.12 / E12) — same handler as the dev server.
+app.use(['/api/blogs', '/api/admin/blogs'], (req, res, next) => {
+  req.url = req.originalUrl;
+  handleBlogApiMiddleware(req, res, next);
 });
 
 app.get('/api/db', (req, res) => {
@@ -1283,10 +1290,92 @@ app.get('/api/availability', async (req, res) => {
   }
 });
 
+// ---- availability rules (PDF 7.3, 24 and E9) — same checks as the dev API in vite.config.ts ----
+function parseSlotTimeToMinutes(timeStr) {
+  if (!timeStr) return null;
+  const clean = String(timeStr).trim();
+  const m12 = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m12) {
+    let h = parseInt(m12[1], 10);
+    const min = parseInt(m12[2], 10);
+    const ampm = m12[3].toUpperCase();
+    if (ampm === 'PM' && h < 12) h += 12;
+    if (ampm === 'AM' && h === 12) h = 0;
+    return h * 60 + min;
+  }
+  const m24 = clean.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (m24) return parseInt(m24[1], 10) * 60 + parseInt(m24[2], 10);
+  return null;
+}
+
+function todayDateString() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function isSlotStartInPast(dateStr, startTime) {
+  const today = todayDateString();
+  if (dateStr < today) return true;
+  if (dateStr > today) return false;
+  const startMin = parseSlotTimeToMinutes(startTime);
+  if (startMin === null) return false;
+  const now = new Date();
+  return startMin <= now.getHours() * 60 + now.getMinutes();
+}
+
+/** 403 checks of PDF E9: clients may not manage slots; an expert only their own. Returns an error text or null. */
+function availabilityPermissionError(body, ownerExpertId) {
+  const role = String(body?.requesterRole || '').toLowerCase();
+  const requesterId = body?.requesterId;
+  if (role === 'client') return 'Clients are not permitted to manage availability';
+  if (role === 'expert' && requesterId && ownerExpertId && String(requesterId) !== String(ownerExpertId)) {
+    return 'Experts can only manage their own availability';
+  }
+  return null;
+}
+
 // Create Availability Slot
 app.post('/api/availability', async (req, res) => {
   try {
-    const slotData = req.body;
+    const slotData = req.body || {};
+    // PDF E9: 400 missing fields, 403 client / other expert, 400 past date or time, 400 order, 400 duplicate.
+    const vExpertId = slotData.expert_id || slotData.expertId;
+    const vDate = slotData.availability_date || slotData.availabilityDate;
+    const vStart = slotData.start_time || slotData.startTime;
+    const vEnd = slotData.end_time || slotData.endTime;
+    if (!vExpertId || !vDate || !vStart || !vEnd) {
+      return res.status(400).json({ success: false, error: 'expertId, availabilityDate, startTime, and endTime are required' });
+    }
+    const permError = availabilityPermissionError(slotData, vExpertId);
+    if (permError) return res.status(403).json({ success: false, error: permError });
+    if (String(vDate) < todayDateString()) {
+      return res.status(400).json({ success: false, error: 'Cannot configure availability for past dates' });
+    }
+    const vStartMin = parseSlotTimeToMinutes(vStart);
+    const vEndMin = parseSlotTimeToMinutes(vEnd);
+    if (vStartMin === null || vEndMin === null) {
+      return res.status(400).json({ success: false, error: 'Invalid time format' });
+    }
+    if (vStartMin >= vEndMin) {
+      return res.status(400).json({ success: false, error: 'Start time must be strictly before end time' });
+    }
+    if (isSlotStartInPast(String(vDate), vStart)) {
+      return res.status(400).json({ success: false, error: 'Cannot create time slot that has already passed today' });
+    }
+    {
+      const { data: same, error: dupErr } = await supabase
+        .from('expert_availability')
+        .select('id')
+        .eq('expert_id', String(vExpertId))
+        .eq('availability_date', String(vDate))
+        .eq('start_time', String(vStart))
+        .eq('end_time', String(vEnd))
+        .limit(1);
+      if (!dupErr && Array.isArray(same) && same.some((s) => s.id !== slotData.id)) {
+        return res.status(400).json({ success: false, error: 'Duplicate time slot already exists for this expert and date' });
+      }
+    }
+
     const dbPayload = {
       id: slotData.id || `avail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       expert_id: slotData.expert_id || slotData.expertId,
@@ -1340,7 +1429,32 @@ app.post('/api/availability', async (req, res) => {
 app.put('/api/availability/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
+    const updateData = req.body || {};
+
+    // PDF E9 (same checks as the dev API): role/ownership, start before end, no past date.
+    {
+      const { data: existingSlot } = await supabase
+        .from('expert_availability')
+        .select('id, expert_id, availability_date, start_time, end_time, status')
+        .eq('id', id)
+        .maybeSingle();
+      if (existingSlot) {
+        const permError = availabilityPermissionError(updateData, existingSlot.expert_id);
+        if (permError) return res.status(403).json({ success: false, error: permError });
+        const newStart = updateData.startTime || updateData.start_time || existingSlot.start_time;
+        const newEnd = updateData.endTime || updateData.end_time || existingSlot.end_time;
+        const newDate = String(updateData.availabilityDate || updateData.availability_date || existingSlot.availability_date || '');
+        const sMin = parseSlotTimeToMinutes(newStart);
+        const eMin = parseSlotTimeToMinutes(newEnd);
+        if (sMin !== null && eMin !== null && sMin >= eMin) {
+          return res.status(400).json({ success: false, error: 'Start time must be strictly before end time' });
+        }
+        if (newDate && newDate < todayDateString()) {
+          return res.status(400).json({ success: false, error: 'Cannot set availability date to a past date' });
+        }
+      }
+    }
+
     const dbPayload = {
       updated_at: new Date().toISOString()
     };
@@ -1411,7 +1525,32 @@ app.delete('/api/availability/:id', async (req, res) => {
 // Book Availability Slot
 app.post('/api/availability/book', async (req, res) => {
   try {
-    const { slotId, bookingId, clientId, clientName } = req.body;
+    const { slotId, bookingId, clientId, clientName, expertId, date } = req.body || {};
+
+    // PDF E4 order of checks: 400 slotId missing; 404 not found; 400 expert / date mismatch;
+    // 409 not AVAILABLE; otherwise the atomic AVAILABLE -> BOOKED update below.
+    if (!slotId) {
+      return res.status(400).json({ success: false, error: 'slotId is required for booking' });
+    }
+    const { data: currentSlot, error: lookupErr } = await supabase
+      .from('expert_availability')
+      .select('id, expert_id, availability_date, status')
+      .eq('id', String(slotId))
+      .maybeSingle();
+    if (!lookupErr) {
+      if (!currentSlot) {
+        return res.status(404).json({ success: false, error: 'Availability slot not found' });
+      }
+      if (expertId && String(currentSlot.expert_id) !== String(expertId)) {
+        return res.status(400).json({ success: false, error: 'Availability slot does not belong to the specified expert' });
+      }
+      if (date && String(currentSlot.availability_date) !== String(date)) {
+        return res.status(400).json({ success: false, error: 'Availability slot date does not match the booking date' });
+      }
+      if (currentSlot.status !== 'AVAILABLE') {
+        return res.status(409).json({ success: false, error: `Availability slot is no longer available (current status: ${currentSlot.status})` });
+      }
+    }
 
     const { data: slot, error } = await supabase
       .from('expert_availability')
@@ -1715,8 +1854,9 @@ app.post('/api/reviews', async (req, res) => {
       comment: (comment || '').trim(),
       created_at: new Date().toISOString(),
       date: new Date().toISOString().split('T')[0],
-      status: 'approved',
-      visibleToExpert: true,
+      // PDF 6.4 / E6: hidden from the expert until Admin approves it in Reviews Moderation.
+      status: 'pending',
+      visibleToExpert: false,
       featuredOnLanding: false
     };
 
@@ -1830,7 +1970,8 @@ app.get('/api/project-reviews/activity', async (req, res) => {
 
 app.get('/api/project-reviews', async (req, res) => {
   try {
-    const { id, clientId, expertId, status } = req.query;
+    const { id, clientId, expertId, status, role } = req.query;
+    const includeArchived = req.query.includeArchived === 'true';
 
     // One opened review → full row.
     if (id) {
@@ -1841,17 +1982,35 @@ app.get('/api/project-reviews', async (req, res) => {
         .maybeSingle();
       if (error) throw error;
       if (!data) return res.status(404).json({ success: false, error: 'Project Review not found' });
-      return res.json({ success: true, projectReview: withCamelAliases(data) });
+      return res.json({ success: true, projectReview: toClientReview(data) });
     }
+
+    // Match the client / expert by id OR e-mail (same as the dev API), so a review is found even
+    // when the stored id differs from the profile id. Only validated values enter the .or() string.
+    const clientIdSafe = safeKey(clientId);
+    const clientEmailSafe = safeEmail(req.query.clientEmail);
+    const expertIdSafe = safeKey(expertId);
+    const expertEmailSafe = safeEmail(req.query.expertEmail);
 
     // List → slim summary page.
     const limit = clampInt(req.query.limit, PROJECT_REVIEW_PAGE_SIZE, 1, PROJECT_REVIEW_PAGE_SIZE);
     const offset = clampInt(req.query.offset, 0, 0, 100000);
     const runList = async (columns) => {
       let query = supabase.from('project_reviews').select(columns);
-      if (clientId) query = query.eq('client_id', clientId);
-      if (expertId) query = query.eq('expert_id', expertId);
+      let usedOr = false;
+      if (clientIdSafe && clientEmailSafe) {
+        query = query.or(`client_id.eq.${clientIdSafe},client_email.eq.${clientEmailSafe}`);
+        usedOr = true;
+      } else if (clientId) query = query.eq('client_id', clientId);
+      else if (clientEmailSafe) query = query.eq('client_email', clientEmailSafe);
+      if (expertIdSafe && expertEmailSafe && !usedOr) {
+        query = query.or(`expert_id.eq.${expertIdSafe},expert_email.eq.${expertEmailSafe}`);
+      } else if (expertId) query = query.eq('expert_id', expertId);
+      else if (expertEmailSafe) query = query.eq('expert_email', expertEmailSafe);
       if (status) query = query.eq('status', status);
+      // PDF 8 (archive): an archived review disappears from that user's own history list.
+      if (!includeArchived && role === 'client') query = query.eq('client_archived', false);
+      if (!includeArchived && role === 'expert') query = query.eq('expert_archived', false);
       // Stable order (updated_at, then id) so pages never skip or repeat rows.
       // We ask for one extra row to know whether another page exists.
       return query
@@ -1876,115 +2035,1020 @@ app.get('/api/project-reviews', async (req, res) => {
   }
 });
 
-// Create Project Review Request
-app.post('/api/project-reviews/request', async (req, res) => {
+// ============================================================
+// PROJECT REVIEWS — write routes (Workflow B: PDF sections 8, 12 and E8)
+// ------------------------------------------------------------
+// Same behaviour as the dev API in vite.config.ts, stored in Supabase:
+//  - one row per review in project_reviews; chat / proposed_times / meetings / submission /
+//    activity_timeline are jsonb with camelCase entries (same shape as the live rows),
+//  - money goes through the wallet (wallet_transactions via applyWalletTransaction), which is
+//    idempotent per user + type + project review, so a retry never charges, refunds or pays twice:
+//      request          → client DEBIT  (escrow = expert charge + platform fee)
+//      respond decline  → client CREDIT (full refund)
+//      complete-review  → expert CREDIT (expert charge), once
+//  - requests are serialised per server instance (PDF: projectReviewLock).
+// ============================================================
+const PR_ACTIVE_STATUSES = ['PendingExpertAcceptance', 'Accepted', 'ProjectSubmitted', 'InReview', 'MeetingRequested', 'MeetingScheduled'];
+const PR_GOOGLE_MEET_URL = /^https:\/\/meet\.google\.com\/[a-z0-9][a-z0-9_-]*(\?.*)?$/i;
+const PR_DEFAULT_FEE = { feeType: 'fixed', feeValue: 200, currency: 'INR' };
+
+let projectReviewQueue = Promise.resolve();
+function withProjectReviewLock(handler) {
+  return (req, res) => {
+    const run = projectReviewQueue.then(() => handler(req, res));
+    projectReviewQueue = run.catch(() => {});
+    return run;
+  };
+}
+
+const prNow = () => new Date().toISOString();
+const prUid = (prefix) => `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+const prMoney = (n) => `₹${(Number(n) || 0).toLocaleString('en-IN')}`;
+
+async function getPlatformFeeConfig() {
+  const { data } = await supabase.from('platform_settings').select('value').eq('key', 'platform_charge').maybeSingle();
+  return data?.value || PR_DEFAULT_FEE;
+}
+
+function computePlatformFee(expertCharge, feeConfig) {
+  if ((feeConfig?.feeType || 'fixed') === 'fixed') {
+    return Math.max(0, Math.round(Number(feeConfig?.feeValue ?? 200) || 0));
+  }
+  const pct = Number(feeConfig?.feeValue) || 15;
+  return Math.round(expertCharge * (pct / 100));
+}
+
+/** Expert charge: projectRate (0–2,000); without one, 3 × hourly rate (capped); default 1,500. */
+function projectChargeFor(expert) {
+  const pr = expert?.project_rate ?? expert?.projectRate;
+  if (pr !== null && pr !== undefined && String(pr).trim() !== '' && Number.isFinite(Number(pr))) {
+    return Math.min(2000, Math.max(0, Math.round(Number(pr))));
+  }
+  const rate = Number(expert?.rate);
+  if (Number.isFinite(rate) && rate > 0) return Math.min(2000, Math.max(0, Math.round(rate * 3)));
+  return 1500;
+}
+
+async function findExpertForReview(expertId, expertEmail) {
+  const cols = 'id, name, email, field, rate, base_rate, project_rate, updated_at';
+  const id = String(expertId || '').trim();
+  if (id) {
+    const { data } = await supabase.from('experts').select(cols).eq('id', id).maybeSingle();
+    if (data) return data;
+  }
+  const email = safeEmail(expertEmail) || safeEmail(expertId);
+  if (email) {
+    const { data } = await supabase.from('experts').select(cols).eq('email', email).limit(1);
+    if (Array.isArray(data) && data[0]) return data[0];
+  }
+  return null;
+}
+
+/** Same balance the client portal shows (GET /api/wallet): database, or the legacy KV value. */
+async function resolveWalletBalance(email, userId) {
+  const [balance, history] = await Promise.all([
+    getWalletBalance(email, userId),
+    getWalletHistory(email, userId, 1)
+  ]);
+  if (history.length === 0) {
+    try {
+      const kvBal = Number((readDb().kv || {})[`client_wallet_${email}`]);
+      if (!isNaN(kvBal) && kvBal > 0) return kvBal;
+    } catch {}
+  }
+  return balance;
+}
+
+function mirrorExpertWalletToDbJson(expertEmail, amount) {
   try {
-    const payload = req.body;
+    const key = `expert_wallet_${String(expertEmail || '').toLowerCase().trim()}`;
+    const db = readDb();
+    if (!db.kv) db.kv = {};
+    db.kv[key] = String((Number(db.kv[key]) || 0) + (Number(amount) || 0));
+    writeDb(db);
+  } catch {
+    /* read-only filesystem (Vercel) — wallet_transactions is the source of truth */
+  }
+}
 
-    // Get platform settings
-    const { data: settings } = await supabase
-      .from('platform_settings')
-      .select('value')
-      .eq('key', 'platform_charge')
-      .single();
+/** API shape: snake_case columns + camelCase copies (+ the dev field names expertCharge / platformCharge). */
+function toClientReview(row) {
+  if (!row) return row;
+  const r = withCamelAliases(row);
+  return {
+    ...r,
+    expertCharge: r.expertCharge ?? r.expertEarning,
+    platformCharge: r.platformCharge ?? r.platformFee
+  };
+}
 
-    const feeConfig = settings?.value || { feeType: 'fixed', feeValue: 200, currency: 'INR' };
+async function loadProjectReviewRow(id) {
+  const { data, error } = await supabase
+    .from('project_reviews')
+    .select(COLUMNS.PROJECT_REVIEW_FULL)
+    .eq('project_review_id', String(id || ''))
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
 
-    // Get expert rate
-    const { data: expert } = await supabase
-      .from('experts')
-      .select('project_rate, rate')
-      .eq('id', payload.expertId)
-      .single();
+async function saveProjectReview(id, patch) {
+  const { data, error } = await supabase
+    .from('project_reviews')
+    .update({ ...patch, updated_at: prNow() })
+    .eq('project_review_id', id)
+    .select(COLUMNS.PROJECT_REVIEW_FULL)
+    .single();
+  if (error) throw error;
+  return toClientReview(data);
+}
 
-    const rawPrice = expert?.project_rate || (expert?.rate ? expert.rate * 3 : 1000);
-    const expertCharge = Math.min(2000, Math.max(0, Math.round(rawPrice)));
+const prList = (value) => (Array.isArray(value) ? [...value] : []);
 
-    let platformFee = 0;
-    if (feeConfig.feeType === 'fixed') {
-      platformFee = Math.max(0, Number(feeConfig.feeValue) ?? 200);
-    } else {
-      platformFee = Math.round(expertCharge * ((Number(feeConfig.feeValue) || 15) / 100));
+/** Loads the review named in :id, or answers 404 and returns null. */
+async function loadReviewOr404(req, res) {
+  const row = await loadProjectReviewRow(req.params.id);
+  if (!row) {
+    res.status(404).json({ success: false, error: 'Project Review not found' });
+    return null;
+  }
+  return row;
+}
+
+// GET /api/project-reviews/pricing — live expert charge + platform fee = client price (PDF 6.5 / 23).
+app.get('/api/project-reviews/pricing', async (req, res) => {
+  try {
+    const { expertId, all, role } = req.query;
+    const feeConfig = await getPlatformFeeConfig();
+    res.setHeader('Cache-Control', 'no-store');
+
+    if (expertId) {
+      const exp = await findExpertForReview(expertId, null);
+      if (!exp) return res.status(404).json({ success: false, error: 'Expert not found' });
+      const projectRate = projectChargeFor(exp);
+      const platformFee = computePlatformFee(projectRate, feeConfig);
+      return res.json({
+        success: true,
+        expertId: exp.id,
+        expertName: exp.name,
+        projectRate,
+        platformFee,
+        platformCharge: platformFee,
+        platformFeeConfig: feeConfig,
+        platformChargeConfig: feeConfig,
+        clientPrice: projectRate + platformFee,
+        minPrice: 0,
+        maxPrice: 2000
+      });
     }
 
+    if (all === 'true' || role === 'admin') {
+      const { data, error } = await supabase
+        .from('experts')
+        .select('id, name, field, rate, base_rate, project_rate, updated_at')
+        .order('name', { ascending: true })
+        .limit(500);
+      if (error) throw error;
+      const experts = (data || []).map((e) => {
+        const projectRate = projectChargeFor(e);
+        const platformFee = computePlatformFee(projectRate, feeConfig);
+        return {
+          id: e.id,
+          name: e.name,
+          field: e.field,
+          rate: e.rate,
+          baseRate: e.base_rate,
+          projectRate,
+          platformFee,
+          platformCharge: platformFee,
+          clientPrice: projectRate + platformFee,
+          updatedAt: e.updated_at
+        };
+      });
+      return res.json({ success: true, experts, platformFeeConfig: feeConfig, platformCharge: feeConfig, minPrice: 0, maxPrice: 2000 });
+    }
+
+    res.status(400).json({ success: false, error: 'expertId or all=true query parameter is required' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/project-reviews/pricing — expert (or admin) sets the project price, 0–2,000 (PDF 7.5).
+app.post('/api/project-reviews/pricing', async (req, res) => {
+  try {
+    const { expertId, projectRate, price, role } = req.body || {};
+    const target = projectRate !== undefined ? projectRate : price;
+    if (role === 'client') {
+      return res.status(403).json({ success: false, error: 'Unauthorized: Clients cannot modify Project Review prices' });
+    }
+    if (typeof target !== 'number' || !Number.isFinite(target)) {
+      return res.status(400).json({ success: false, error: 'Project Review price must be a valid number' });
+    }
+    if (target < 0 || target > 2000) {
+      return res.status(400).json({ success: false, error: 'Project Review price must be between ₹0 and ₹2,000.' });
+    }
+    if (!expertId) return res.status(400).json({ success: false, error: 'expertId is required' });
+
+    const { data, error } = await supabase
+      .from('experts')
+      .update({ project_rate: Math.round(target), updated_at: prNow() })
+      .eq('id', String(expertId))
+      .select('id, project_rate');
+    if (error) throw error;
+    if (!data || data.length === 0) return res.status(404).json({ success: false, error: 'Expert not found' });
+    res.json({ success: true, expertId: data[0].id, projectRate: Number(data[0].project_rate) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 1. POST /api/project-reviews/request — client requests and pays into escrow.
+app.post('/api/project-reviews/request', withProjectReviewLock(async (req, res) => {
+  try {
+    const p = req.body || {};
+    const clientId = String(p.clientId || '').trim();
+    const clientEmail = String(p.clientEmail || '').toLowerCase().trim();
+    const expertIdIn = String(p.expertId || '').trim();
+    if (!clientId || !clientEmail || !expertIdIn) {
+      return res.status(400).json({ success: false, error: 'clientId, clientEmail, and expertId are required' });
+    }
+    if (!safeEmail(clientEmail)) {
+      return res.status(400).json({ success: false, error: 'A valid clientEmail is required' });
+    }
+
+    const expert = await findExpertForReview(expertIdIn, p.expertEmail);
+    const expertId = expert?.id || expertIdIn;
+    const expertName = expert?.name || p.expertName || 'Expert';
+    const expertEmail = String(expert?.email || p.expertEmail || '').toLowerCase().trim();
+
+    // Duplicate prevention: one active review per client + expert (HTTP 409).
+    const safeClientId = safeKey(clientId);
+    let dupQuery = supabase
+      .from('project_reviews')
+      .select(COLUMNS.PROJECT_REVIEW_SUMMARY)
+      .eq('expert_id', expertId)
+      .in('status', PR_ACTIVE_STATUSES)
+      .limit(1);
+    dupQuery = safeClientId
+      ? dupQuery.or(`client_email.eq.${clientEmail},client_id.eq.${safeClientId}`)
+      : dupQuery.eq('client_email', clientEmail);
+    const { data: dup, error: dupErr } = await dupQuery;
+    if (dupErr) throw dupErr;
+    if (Array.isArray(dup) && dup.length > 0) {
+      return res.status(409).json({
+        success: false,
+        error: 'An active or pending Project Review already exists with this expert',
+        projectReview: toClientReview(dup[0])
+      });
+    }
+
+    // Authoritative price.
+    const feeConfig = await getPlatformFeeConfig();
+    const expertCharge = projectChargeFor(expert);
+    const platformFee = computePlatformFee(expertCharge, feeConfig);
     const price = expertCharge + platformFee;
+
+    // Wallet must cover the total (PDF E8 validation).
+    const balance = await resolveWalletBalance(clientEmail, clientId);
+    if (balance < price) {
+      return res.status(400).json({
+        success: false,
+        error: `Insufficient wallet balance (${prMoney(balance)}). Required: ${prMoney(price)}. Please top up your wallet.`,
+        clientWalletBalance: balance
+      });
+    }
+
+    const nowIso = prNow();
     const projectReviewId = `pr-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const clientWalletTxId = `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    const nowIso = new Date().toISOString();
+    const clientName = p.clientName || 'Client';
 
-    const { data: review, error } = await supabase
-      .from('project_reviews')
-      .insert({
-        ...payload,
-        project_review_id: projectReviewId,
-        price,
-        expert_earning: expertCharge,
-        platform_fee: platformFee,
-        platform_charge_type: feeConfig.feeType,
-        client_wallet_tx_id: clientWalletTxId,
-        status: 'PendingExpertAcceptance',
-        payment_status: 'PaymentSuccessful',
-        expert_earning_status: 'EarningPending',
-        chat: [{
-          id: `msg-${Date.now()}-sys`,
-          project_review_id: projectReviewId,
-          sender_id: 'system',
-          sender_role: 'system',
-          sender_name: 'System',
-          content: `Project Review request initiated for ₹${price.toLocaleString('en-IN')}. Escrow payment confirmed (Tx: ${clientWalletTxId}). Awaiting Expert decision.`,
-          timestamp: nowIso,
-          read: true
-        }],
-        activity_timeline: [{
-          activity_id: `act-${Date.now()}`,
-          project_review_id: projectReviewId,
-          user_id: payload.clientId,
-          user_name: payload.clientName || 'Client',
+    const row = {
+      project_review_id: projectReviewId,
+      client_id: clientId,
+      client_name: clientName,
+      client_email: clientEmail,
+      expert_id: expertId,
+      expert_name: expertName,
+      expert_email: expertEmail,
+      package_id: 'project_review',
+      package_name: 'Dedicated Project Review',
+      price,
+      expert_earning: expertCharge,
+      platform_fee: platformFee,
+      platform_charge_type: feeConfig.feeType || 'fixed',
+      status: 'PendingExpertAcceptance',
+      payment_status: 'PaymentSuccessful',
+      expert_earning_status: 'EarningPending',
+      request_notes: p.requestNotes || '',
+      expected_scope: p.expectedScope || 'Comprehensive Project Audit & 2 Strategic Calls',
+      review_type: p.reviewType || 'Technical & Architecture Review',
+      submission: null,
+      chat: [{
+        id: `msg-${Date.now()}-sys`,
+        projectReviewId,
+        senderId: 'system',
+        senderRole: 'system',
+        senderName: 'System',
+        content: `Project Review request initiated for ${prMoney(price)}. Escrow payment of ${prMoney(price)} confirmed from Client Wallet (Tx: ${clientWalletTxId}). Awaiting Expert decision.`,
+        timestamp: nowIso,
+        read: true
+      }],
+      proposed_times: [],
+      meetings: [],
+      completed_meeting_count: 0,
+      client_wallet_tx_id: clientWalletTxId,
+      client_archived: false,
+      expert_archived: false,
+      activity_timeline: [
+        {
+          activityId: `act-${Date.now()}`,
+          projectReviewId,
+          userId: clientId,
+          userName: clientName,
           role: 'client',
-          event_type: 'request_created',
-          description: `Client requested Project Review (₹${price.toLocaleString('en-IN')})`,
-          new_status: 'PendingExpertAcceptance',
+          eventType: 'request_created',
+          description: `Client requested Project Review with ${expertName} (${prMoney(price)})`,
+          newStatus: 'PendingExpertAcceptance',
           timestamp: nowIso
-        }]
-      })
-      .select()
-      .single();
-
-    if (error) throw error;
-    res.json({ success: true, projectReview: review });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// Respond to Project Review
-app.post('/api/project-reviews/:id/respond', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { action, reason, responderId, responderRole } = req.body;
-
-    const updateData = {
-      status: action === 'accept' ? 'ExpertAccepted' : 'ExpertRejected',
-      updated_at: new Date().toISOString()
+        },
+        {
+          activityId: `act-${Date.now()}-pay`,
+          projectReviewId,
+          userId: clientId,
+          userName: clientName,
+          role: 'client',
+          eventType: 'payment_confirmed',
+          description: `Payment of ${prMoney(price)} deducted from Client Wallet and held in escrow (Tx: ${clientWalletTxId}).`,
+          newStatus: 'PaymentSuccessful',
+          timestamp: nowIso
+        }
+      ],
+      created_at: nowIso,
+      updated_at: nowIso
     };
 
-    if (reason) {
-      updateData.request_notes = reason;
+    const { data: inserted, error: insErr } = await supabase
+      .from('project_reviews')
+      .insert(row)
+      .select(COLUMNS.PROJECT_REVIEW_FULL)
+      .single();
+    if (insErr) throw insErr;
+
+    // Escrow debit. If it fails, the request is removed again so no unpaid review remains.
+    let wallet;
+    try {
+      wallet = await applyWalletTransaction({
+        id: clientWalletTxId,
+        user_id: clientId,
+        user_email: clientEmail,
+        user_role: 'client',
+        amount: price,
+        type: 'DEBIT',
+        status: 'SUCCESS',
+        description: `Project Review escrow: ${expertName}`,
+        related_booking_id: null,
+        related_project_review_id: projectReviewId
+      });
+    } catch (walletErr) {
+      await supabase.from('project_reviews').delete().eq('project_review_id', projectReviewId);
+      throw walletErr;
+    }
+    mirrorWalletBalanceToDbJson(clientEmail, wallet.balance);
+
+    res.json({ success: true, projectReview: toClientReview(inserted), clientWalletBalance: wallet.balance });
+  } catch (err) {
+    console.error('[project-reviews] request failed:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 2. POST /api/project-reviews/:id/respond {action} — expert accepts, or declines with a full refund.
+app.post('/api/project-reviews/:id/respond', withProjectReviewLock(async (req, res) => {
+  try {
+    const { action, reason, responderId, responderRole } = req.body || {};
+    if (action !== 'accept' && action !== 'decline') {
+      return res.status(400).json({ success: false, error: 'action must be "accept" or "decline"' });
+    }
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    if (row.status !== 'PendingExpertAcceptance') {
+      return res.status(409).json({
+        success: false,
+        error: `This Project Review was already answered (status: ${row.status}).`,
+        projectReview: toClientReview(row)
+      });
     }
 
-    const { data: review, error } = await supabase
-      .from('project_reviews')
-      .update(updateData)
-      .eq('project_review_id', id)
-      .select()
-      .single();
+    const nowIso = prNow();
+    const chat = prList(row.chat);
+    const timeline = prList(row.activity_timeline);
+    const patch = {};
+    let clientWalletBalance;
 
-    if (error) throw error;
-    res.json({ success: true, projectReview: review });
+    if (action === 'decline') {
+      patch.status = 'Declined';
+      let refundAmount = 0;
+      if (row.payment_status === 'PaymentSuccessful') {
+        refundAmount = Number(row.price) || 0;
+        const refundTxId = prUid('ref');
+        if (refundAmount > 0) {
+          const refund = await applyWalletTransaction({
+            id: refundTxId,
+            user_id: row.client_id,
+            user_email: row.client_email,
+            user_role: 'client',
+            amount: refundAmount,
+            type: 'CREDIT',
+            status: 'SUCCESS',
+            description: `Project Review refund (declined by ${row.expert_name || 'expert'})`,
+            related_booking_id: null,
+            related_project_review_id: row.project_review_id
+          });
+          clientWalletBalance = refund.balance;
+          mirrorWalletBalanceToDbJson(row.client_email, refund.balance);
+        }
+        patch.payment_status = 'Refunded';
+        timeline.push({
+          activityId: `act-${Date.now()}-ref`,
+          projectReviewId: row.project_review_id,
+          userId: 'system',
+          userName: 'Financial Escrow',
+          role: 'system',
+          eventType: 'refund_processed',
+          description: `Escrow refund of ${prMoney(refundAmount)} credited back to Client Wallet (Tx: ${refundTxId}) following expert decline.`,
+          previousStatus: 'PaymentSuccessful',
+          newStatus: 'Refunded',
+          refundTxId,
+          timestamp: nowIso
+        });
+      }
+      timeline.push({
+        activityId: `act-${Date.now()}`,
+        projectReviewId: row.project_review_id,
+        userId: responderId || row.expert_id,
+        userName: row.expert_name,
+        role: responderRole || 'expert',
+        eventType: 'request_declined',
+        description: `Expert declined the Project Review request${reason ? ': ' + reason : ''}.`,
+        previousStatus: 'PendingExpertAcceptance',
+        newStatus: 'Declined',
+        timestamp: nowIso
+      });
+      chat.push({
+        id: `msg-${Date.now()}-declined`,
+        projectReviewId: row.project_review_id,
+        senderId: 'system',
+        senderRole: 'system',
+        senderName: 'System',
+        content: `Expert declined this Project Review request${reason ? ' (' + reason + ')' : ''}.${refundAmount > 0 ? ` Full escrow refund of ${prMoney(refundAmount)} has been returned to your wallet.` : ''}`,
+        timestamp: nowIso,
+        read: true
+      });
+    } else {
+      patch.status = 'Accepted';
+      timeline.push({
+        activityId: `act-${Date.now()}`,
+        projectReviewId: row.project_review_id,
+        userId: responderId || row.expert_id,
+        userName: row.expert_name,
+        role: responderRole || 'expert',
+        eventType: 'request_accepted',
+        description: 'Expert accepted the Project Review request. Dedicated Workspace activated.',
+        previousStatus: 'PendingExpertAcceptance',
+        newStatus: 'Accepted',
+        timestamp: nowIso
+      });
+      chat.push({
+        id: `msg-${Date.now()}-accepted`,
+        projectReviewId: row.project_review_id,
+        senderId: 'system',
+        senderRole: 'system',
+        senderName: 'System',
+        content: 'Project Review accepted! The dedicated workspace, document submission, and private chat are now live.',
+        timestamp: nowIso,
+        read: true
+      });
+    }
+
+    patch.chat = chat;
+    patch.activity_timeline = timeline;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview, ...(clientWalletBalance !== undefined ? { clientWalletBalance } : {}) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
-});
+}));
+
+// 3. POST /api/project-reviews/:id/pay — idempotent payment confirmation.
+app.post('/api/project-reviews/:id/pay', withProjectReviewLock(async (req, res) => {
+  try {
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    if (row.payment_status === 'PaymentSuccessful') {
+      return res.json({ success: true, message: 'Already paid', projectReview: toClientReview(row) });
+    }
+    if (row.status === 'Declined') {
+      return res.status(409).json({ success: false, error: 'A declined Project Review cannot be paid. Please create a new request.' });
+    }
+
+    const price = Number(row.price) || 0;
+    const method = (req.body || {}).paymentMethod;
+    const txId = (req.body || {}).transactionId || prUid('tx');
+    let clientWalletBalance;
+    if (method === 'wallet') {
+      const balance = await resolveWalletBalance(row.client_email, row.client_id);
+      if (balance < price) {
+        return res.status(400).json({ success: false, error: `Insufficient wallet balance (${prMoney(balance)}). Required: ${prMoney(price)}` });
+      }
+      const debit = await applyWalletTransaction({
+        id: txId,
+        user_id: row.client_id,
+        user_email: row.client_email,
+        user_role: 'client',
+        amount: price,
+        type: 'DEBIT',
+        status: 'SUCCESS',
+        description: `Project Review payment: ${row.expert_name || 'expert'}`,
+        related_booking_id: null,
+        related_project_review_id: row.project_review_id
+      });
+      clientWalletBalance = debit.balance;
+      mirrorWalletBalanceToDbJson(row.client_email, debit.balance);
+    }
+
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}-paid`,
+      projectReviewId: row.project_review_id,
+      userId: row.client_id,
+      userName: row.client_name,
+      role: 'client',
+      eventType: 'payment_confirmed',
+      description: `Payment of ${prMoney(price)} confirmed via ${method || 'Wallet'}.`,
+      previousStatus: 'PaymentPending',
+      newStatus: 'PaymentSuccessful',
+      timestamp: prNow()
+    });
+    const projectReview = await saveProjectReview(row.project_review_id, {
+      payment_status: 'PaymentSuccessful',
+      client_wallet_tx_id: txId,
+      activity_timeline: timeline
+    });
+    res.json({ success: true, projectReview, ...(clientWalletBalance !== undefined ? { clientWalletBalance } : {}) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 4. POST /api/project-reviews/:id/submit-project — client submits project material (versioned).
+app.post('/api/project-reviews/:id/submit-project', withProjectReviewLock(async (req, res) => {
+  try {
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const { description, questions, repositoryUrl, demoUrl, files } = req.body || {};
+    const nowIso = prNow();
+    const version = (Number(row.submission?.version) || 0) + 1;
+    const submission = {
+      submissionId: `sub-${Date.now()}`,
+      files: Array.isArray(files) ? files : (row.submission?.files || []),
+      repositoryUrl: repositoryUrl || '',
+      demoUrl: demoUrl || '',
+      description: description || '',
+      questions: questions || '',
+      submittedAt: nowIso,
+      version
+    };
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: row.client_id,
+      userName: row.client_name,
+      role: 'client',
+      eventType: 'submission_received',
+      description: `Client submitted project materials (v${version}): ${String(description || '').slice(0, 60) || 'Project uploaded'}`,
+      previousStatus: row.status,
+      newStatus: 'ProjectSubmitted',
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-submission`,
+      projectReviewId: row.project_review_id,
+      senderId: row.client_id,
+      senderRole: 'client',
+      senderName: row.client_name,
+      content: `📁 New Project Submission (v${version}) uploaded for review.${repositoryUrl ? ' Repository: ' + repositoryUrl : ''}`,
+      timestamp: nowIso,
+      read: false
+    });
+    const projectReview = await saveProjectReview(row.project_review_id, {
+      submission,
+      status: 'ProjectSubmitted',
+      activity_timeline: timeline,
+      chat
+    });
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 5. POST /api/project-reviews/:id/chat — message from client, expert or admin.
+app.post('/api/project-reviews/:id/chat', withProjectReviewLock(async (req, res) => {
+  try {
+    const { senderId, senderRole, senderName, content, attachmentUrl, attachmentName } = req.body || {};
+    if (!content && !attachmentUrl) {
+      return res.status(400).json({ success: false, error: 'Message content or attachment is required' });
+    }
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const message = {
+      id: prUid('msg'),
+      projectReviewId: row.project_review_id,
+      senderId: senderId || 'user',
+      senderRole: senderRole || 'client',
+      senderName: senderName || 'User',
+      content: content || '',
+      ...(attachmentUrl ? { attachmentUrl } : {}),
+      ...(attachmentName ? { attachmentName } : {}),
+      timestamp: prNow(),
+      read: false
+    };
+    const chat = prList(row.chat);
+    chat.push(message);
+    const projectReview = await saveProjectReview(row.project_review_id, { chat });
+    res.json({ success: true, message, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 6. POST /api/project-reviews/:id/propose-time — either side proposes a meeting time.
+app.post('/api/project-reviews/:id/propose-time', withProjectReviewLock(async (req, res) => {
+  try {
+    const { proposedBy, date, startTime, endTime, durationMinutes, reason } = req.body || {};
+    if (!date || !startTime || !endTime) {
+      return res.status(400).json({ success: false, error: 'date, startTime, and endTime are required' });
+    }
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const nowIso = prNow();
+    const byExpert = proposedBy === 'expert';
+    const proposedTimes = prList(row.proposed_times);
+    proposedTimes.push({
+      id: prUid('prop'),
+      proposedBy: proposedBy || 'client',
+      date,
+      startTime,
+      endTime,
+      durationMinutes: durationMinutes || 60,
+      reason: reason || '',
+      status: 'pending',
+      createdAt: nowIso
+    });
+    const patch = { proposed_times: proposedTimes };
+    if (row.status === 'ProjectSubmitted' || row.status === 'Accepted') patch.status = 'MeetingRequested';
+
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: byExpert ? row.expert_id : row.client_id,
+      userName: byExpert ? row.expert_name : row.client_name,
+      role: proposedBy || 'client',
+      eventType: 'meeting_proposed',
+      description: `${byExpert ? 'Expert' : 'Client'} proposed meeting on ${date} (${startTime} - ${endTime})`,
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-prop`,
+      projectReviewId: row.project_review_id,
+      senderId: byExpert ? row.expert_id : row.client_id,
+      senderRole: proposedBy || 'client',
+      senderName: byExpert ? row.expert_name : row.client_name,
+      content: `📅 Meeting Proposed: ${date} at ${startTime} - ${endTime}${reason ? ' (' + reason + ')' : ''}. Awaiting confirmation.`,
+      timestamp: nowIso,
+      read: false
+    });
+    patch.activity_timeline = timeline;
+    patch.chat = chat;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 7. POST /api/project-reviews/:id/respond-time — the other side accepts (creates a meeting,
+//    refused once 2 meetings are completed) or declines a proposal.
+app.post('/api/project-reviews/:id/respond-time', withProjectReviewLock(async (req, res) => {
+  try {
+    const { proposedTimeId, action, responderRole } = req.body || {};
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const proposedTimes = prList(row.proposed_times).map((p) => ({ ...p }));
+    const prop = proposedTimes.find((p) => p.id === proposedTimeId);
+    if (!prop) return res.status(404).json({ success: false, error: 'Proposed time slot not found' });
+
+    const nowIso = prNow();
+    const byExpert = responderRole === 'expert';
+    const timeline = prList(row.activity_timeline);
+    const chat = prList(row.chat);
+    const patch = {};
+
+    if (action === 'accept') {
+      if ((Number(row.completed_meeting_count) || 0) >= 2) {
+        return res.status(400).json({ success: false, error: 'Maximum 2 completed meetings limit already reached for this Project Review' });
+      }
+      prop.status = 'accepted';
+      const meetings = prList(row.meetings);
+      const meetingNumber = meetings.filter((m) => m.meetingStatus !== 'Cancelled').length + 1;
+      meetings.push({
+        meetingId: prUid('prm'),
+        projectReviewId: row.project_review_id,
+        meetingNumber,
+        clientId: row.client_id,
+        clientName: row.client_name,
+        expertId: row.expert_id,
+        expertName: row.expert_name,
+        date: prop.date,
+        startTime: prop.startTime,
+        endTime: prop.endTime,
+        googleMeetLink: '',
+        meetingStatus: 'Scheduled',
+        createdAt: nowIso
+      });
+      patch.meetings = meetings;
+      patch.status = 'MeetingScheduled';
+      timeline.push({
+        activityId: `act-${Date.now()}`,
+        projectReviewId: row.project_review_id,
+        userId: byExpert ? row.expert_id : row.client_id,
+        userName: byExpert ? row.expert_name : row.client_name,
+        role: responderRole || 'expert',
+        eventType: 'meeting_scheduled',
+        description: `Meeting #${meetingNumber} scheduled for ${prop.date} (${prop.startTime} - ${prop.endTime})`,
+        previousStatus: row.status,
+        newStatus: 'MeetingScheduled',
+        timestamp: nowIso
+      });
+      chat.push({
+        id: `msg-${Date.now()}-sched`,
+        projectReviewId: row.project_review_id,
+        senderId: 'system',
+        senderRole: 'system',
+        senderName: 'System',
+        content: `✅ Meeting #${meetingNumber} confirmed for ${prop.date} at ${prop.startTime} - ${prop.endTime}. Awaiting Google Meet link generation.`,
+        timestamp: nowIso,
+        read: true
+      });
+    } else if (action === 'decline') {
+      prop.status = 'declined';
+      timeline.push({
+        activityId: `act-${Date.now()}`,
+        projectReviewId: row.project_review_id,
+        userId: byExpert ? row.expert_id : row.client_id,
+        userName: byExpert ? row.expert_name : row.client_name,
+        role: responderRole || 'expert',
+        eventType: 'meeting_proposal_declined',
+        description: `Proposed time for ${prop.date} was declined`,
+        timestamp: nowIso
+      });
+    } else {
+      return res.status(400).json({ success: false, error: 'action must be "accept" or "decline"' });
+    }
+
+    patch.proposed_times = proposedTimes;
+    patch.activity_timeline = timeline;
+    patch.chat = chat;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 8. POST /api/project-reviews/:id/send-meet-link — expert attaches a valid Google Meet URL.
+app.post('/api/project-reviews/:id/send-meet-link', withProjectReviewLock(async (req, res) => {
+  try {
+    const { meetingId } = req.body || {};
+    const rawLink = String((req.body || {}).googleMeetLink || (req.body || {}).link || '').trim();
+    if (!rawLink) return res.status(400).json({ success: false, error: 'A valid Google Meet link is required' });
+    const link = /^https?:\/\//i.test(rawLink) ? rawLink.replace(/^http:\/\//i, 'https://') : `https://${rawLink}`;
+    if (!PR_GOOGLE_MEET_URL.test(link)) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid Google Meet URL (https://meet.google.com/xxx-yyyy-zzz)' });
+    }
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const meetings = prList(row.meetings).map((m) => ({ ...m }));
+    const meeting = meetings.find((m) => m.meetingId === meetingId);
+    if (!meeting) return res.status(404).json({ success: false, error: 'Meeting not found' });
+
+    const nowIso = prNow();
+    meeting.googleMeetLink = link;
+    meeting.meetingStatus = 'Upcoming';
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: row.expert_id,
+      userName: row.expert_name,
+      role: 'expert',
+      eventType: 'meet_link_sent',
+      description: `Google Meet link added for Meeting #${meeting.meetingNumber}: ${link}`,
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-meet`,
+      projectReviewId: row.project_review_id,
+      senderId: row.expert_id,
+      senderRole: 'expert',
+      senderName: row.expert_name,
+      content: `📹 Google Meet link ready for Meeting #${meeting.meetingNumber}: ${link}\nJoin on ${meeting.date} at ${meeting.startTime}.`,
+      timestamp: nowIso,
+      read: false
+    });
+    const projectReview = await saveProjectReview(row.project_review_id, { meetings, activity_timeline: timeline, chat });
+    res.json({ success: true, projectReview, meeting });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 9. POST /api/project-reviews/:id/complete-meeting — completedMeetingCount = min(2, completed).
+app.post('/api/project-reviews/:id/complete-meeting', withProjectReviewLock(async (req, res) => {
+  try {
+    const { meetingId } = req.body || {};
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const meetings = prList(row.meetings).map((m) => ({ ...m }));
+    const meeting = meetings.find((m) => m.meetingId === meetingId);
+    if (!meeting) return res.status(404).json({ success: false, error: 'Meeting not found' });
+
+    if (meeting.meetingStatus === 'Completed') {
+      return res.json({ success: true, projectReview: toClientReview(row), meeting });
+    }
+    const nowIso = prNow();
+    meeting.meetingStatus = 'Completed';
+    meeting.completedAt = nowIso;
+    const completedMeetingCount = Math.min(2, meetings.filter((m) => m.meetingStatus === 'Completed').length);
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: row.expert_id,
+      userName: row.expert_name,
+      role: 'expert',
+      eventType: 'meeting_completed',
+      description: `Meeting #${meeting.meetingNumber} completed. Meetings used: ${completedMeetingCount} / 2`,
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-completed`,
+      projectReviewId: row.project_review_id,
+      senderId: 'system',
+      senderRole: 'system',
+      senderName: 'System',
+      content: `🏁 Meeting #${meeting.meetingNumber} marked Completed. Total Completed Meetings: ${completedMeetingCount} of 2.`,
+      timestamp: nowIso,
+      read: true
+    });
+    const projectReview = await saveProjectReview(row.project_review_id, {
+      meetings,
+      completed_meeting_count: completedMeetingCount,
+      activity_timeline: timeline,
+      chat
+    });
+    res.json({ success: true, projectReview, meeting });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 10. POST /api/project-reviews/:id/complete-review — findings stored, status Completed, expert
+//     earning released to the expert wallet exactly once.
+app.post('/api/project-reviews/:id/complete-review', withProjectReviewLock(async (req, res) => {
+  try {
+    const { summary, recommendations, strengths, issues } = req.body || {};
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    if (row.status === 'Declined') {
+      return res.status(409).json({ success: false, error: 'A declined Project Review cannot be completed.' });
+    }
+
+    const nowIso = prNow();
+    const previousStatus = row.status;
+    const timeline = prList(row.activity_timeline);
+    const patch = {
+      status: 'Completed',
+      review_feedback: {
+        summary: summary || 'Comprehensive Project Review successfully finalized.',
+        recommendations: Array.isArray(recommendations) ? recommendations : (recommendations ? [recommendations] : []),
+        strengths: strengths || '',
+        issues: issues || '',
+        completedAt: nowIso
+      }
+    };
+
+    if (row.expert_earning_status !== 'EarningReleased') {
+      const earning = Number(row.expert_earning) || 0;
+      const payoutTxId = `payout-${Date.now()}`;
+      if (earning > 0) {
+        await applyWalletTransaction({
+          id: payoutTxId,
+          user_id: row.expert_id,
+          user_email: row.expert_email || '',
+          user_role: 'expert',
+          amount: earning,
+          type: 'CREDIT',
+          status: 'SUCCESS',
+          description: `Project Review earning released (${row.project_review_id})`,
+          related_booking_id: null,
+          related_project_review_id: row.project_review_id
+        });
+        mirrorExpertWalletToDbJson(row.expert_email, earning);
+      }
+      patch.expert_earning_status = 'EarningReleased';
+      patch.expert_wallet_tx_id = payoutTxId;
+      timeline.push({
+        activityId: `act-${Date.now()}-payout`,
+        projectReviewId: row.project_review_id,
+        userId: row.expert_id,
+        userName: row.expert_name,
+        role: 'system',
+        eventType: 'earning_released',
+        description: `Project Review Completed. Expert Earning of ${prMoney(earning)} released to Expert Wallet.`,
+        previousStatus: 'EarningPending',
+        newStatus: 'EarningReleased',
+        timestamp: nowIso
+      });
+    }
+
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: row.expert_id,
+      userName: row.expert_name,
+      role: 'expert',
+      eventType: 'review_completed',
+      description: 'Expert submitted final review findings and marked Project Review completed.',
+      previousStatus,
+      newStatus: 'Completed',
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-final`,
+      projectReviewId: row.project_review_id,
+      senderId: 'system',
+      senderRole: 'system',
+      senderName: 'System',
+      content: '🏆 Project Review Completed! Final review audit report and recommendations have been published.',
+      timestamp: nowIso,
+      read: true
+    });
+    patch.activity_timeline = timeline;
+    patch.chat = chat;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 11. POST /api/project-reviews/:id/archive — soft delete from the client's or expert's history.
+app.post('/api/project-reviews/:id/archive', withProjectReviewLock(async (req, res) => {
+  try {
+    const { role } = req.body || {};
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const patch = {};
+    if (role === 'client') patch.client_archived = true;
+    else if (role === 'expert') patch.expert_archived = true;
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: role === 'expert' ? row.expert_id : row.client_id,
+      userName: role === 'expert' ? row.expert_name : row.client_name,
+      role: role || 'client',
+      eventType: 'history_archived',
+      description: `Project Review archived from ${role || 'user'} history view. Financial and audit records preserved.`,
+      timestamp: prNow()
+    });
+    patch.activity_timeline = timeline;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
 
 // ============================================================
 // PLATFORM SETTINGS ENDPOINTS
