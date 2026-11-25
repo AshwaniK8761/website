@@ -2091,9 +2091,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       const res = await fetch('/api/admin/approve-expert', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'x-admin-id': 'admin',
-          'x-admin-token': 'admin-session-token'
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ expertId: id, email: item?.email, adminId: 'admin' })
       });
@@ -2150,9 +2148,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       const res = await fetch('/api/admin/reject-expert', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'x-admin-id': 'admin',
-          'x-admin-token': 'admin-session-token'
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           expertId: rejectModalItem.id,
@@ -2227,9 +2223,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       const res = await fetch('/api/admin/delete-expert', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'x-admin-id': 'admin',
-          'x-admin-token': 'admin-session-token'
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ expertId: id, adminId: 'admin' })
       });

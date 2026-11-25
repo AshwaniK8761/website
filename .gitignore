@@ -30,3 +30,13 @@ dist-ssr
 
 # Local data backups created by scripts (contain personal data — never commit)
 backups/
+
+# Uploaded documents and local working files (personal data / binaries) — never commit.
+# Documents live in the private Supabase Storage bucket "expert-documents".
+public/uploaded_docs/
+server_docs/
+scratch/
+archive/
+db.json.backup
+error.md
+*.exe

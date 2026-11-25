@@ -119,6 +119,21 @@ async function findSupabaseExpert(sbClient: any, expertId?: string | null, email
 const getEgressHelpers = async (): Promise<any> =>
   await import(pathToFileURL(path.resolve(__dirname, "server/egressHelpers.js")).href)
 
+/**
+ * F13: admin = the caller's SIGNED session (app session token or Supabase Auth token) resolves
+ * to an allow-listed admin e-mail — same rule as production (server.js isAuthorizedAdmin).
+ * Headers such as x-admin-id / x-user-role / x-admin-token are not trusted.
+ */
+const isAdminRequest = async (req: any): Promise<boolean> => {
+  try {
+    const mod: any = await import(pathToFileURL(path.resolve(__dirname, 'server/session.js')).href)
+    const caller = await mod.resolveCaller(req)
+    return Boolean(caller && caller.role === 'admin')
+  } catch {
+    return false
+  }
+}
+
 /** Dev API: record a wallet movement in wallet_transactions (same as production). Never throws. */
 const recordDevWalletTx = async (tx: any): Promise<any | null> => {
   try {
@@ -288,11 +303,7 @@ function sharedDbPlugin(): Plugin {
 
     // Endpoint: /api/admin/pending-verifications (Only Unverified Experts Waiting for Audit)
     if (url.startsWith('/api/admin/pending-verifications') && req.method === 'GET') {
-      const authHeader = req.headers['authorization'] || ''
-      const adminToken = (req.headers['x-admin-token'] || req.headers['admin_token'] || '') as string
-      const adminId = (req.headers['x-admin-id'] || '') as string
-      const role = (req.headers['x-user-role'] || '') as string
-      const isAuthAdmin = adminId === 'admin' || role === 'admin' || adminToken === 'admin-session-token' || (typeof adminToken === 'string' && adminToken.length > 5) || (authHeader.startsWith('Bearer ') && authHeader.length > 10)
+      const isAuthAdmin = await isAdminRequest(req) // F13: signed admin session only (headers not trusted)
 
       if (!isAuthAdmin) {
         res.statusCode = 403
@@ -413,11 +424,7 @@ function sharedDbPlugin(): Plugin {
       req.on('data', (chunk: any) => { body += chunk })
       req.on('end', async () => {
         try {
-          const authHeader = req.headers['authorization'] || ''
-          const adminToken = (req.headers['x-admin-token'] || req.headers['admin_token'] || '') as string
-          const adminId = (req.headers['x-admin-id'] || '') as string
-          const role = (req.headers['x-user-role'] || '') as string
-          const isAuthAdmin = adminId === 'admin' || role === 'admin' || adminToken === 'admin-session-token' || (typeof adminToken === 'string' && adminToken.length > 5) || (authHeader.startsWith('Bearer ') && authHeader.length > 10)
+          const isAuthAdmin = await isAdminRequest(req) // F13: signed admin session only (headers not trusted)
 
           if (!isAuthAdmin) {
             res.statusCode = 403
@@ -583,11 +590,7 @@ function sharedDbPlugin(): Plugin {
       req.on('data', (chunk: any) => { body += chunk })
       req.on('end', async () => {
         try {
-          const authHeader = req.headers['authorization'] || ''
-          const adminToken = (req.headers['x-admin-token'] || req.headers['admin_token'] || '') as string
-          const adminId = (req.headers['x-admin-id'] || '') as string
-          const role = (req.headers['x-user-role'] || '') as string
-          const isAuthAdmin = adminId === 'admin' || role === 'admin' || adminToken === 'admin-session-token' || (typeof adminToken === 'string' && adminToken.length > 5) || (authHeader.startsWith('Bearer ') && authHeader.length > 10)
+          const isAuthAdmin = await isAdminRequest(req) // F13: signed admin session only (headers not trusted)
 
           if (!isAuthAdmin) {
             res.statusCode = 403
@@ -754,11 +757,7 @@ function sharedDbPlugin(): Plugin {
       req.on('data', (chunk: any) => { body += chunk })
       req.on('end', async () => {
         try {
-          const authHeader = req.headers['authorization'] || ''
-          const adminToken = (req.headers['x-admin-token'] || req.headers['admin_token'] || '') as string
-          const adminId = (req.headers['x-admin-id'] || '') as string
-          const role = (req.headers['x-user-role'] || '') as string
-          const isAuthAdmin = adminId === 'admin' || role === 'admin' || adminToken === 'admin-session-token' || (typeof adminToken === 'string' && adminToken.length > 5) || (authHeader.startsWith('Bearer ') && authHeader.length > 10)
+          const isAuthAdmin = await isAdminRequest(req) // F13: signed admin session only (headers not trusted)
 
           if (!isAuthAdmin) {
             res.statusCode = 403
@@ -1609,10 +1608,7 @@ function sharedDbPlugin(): Plugin {
           try {
             const bookingData = JSON.parse(body || '{}')
             const userId = req.headers['x-user-id'] || bookingData.callerId || bookingData.clientId || bookingData.client_id || ''
-            const userRole = (req.headers['x-user-role'] || bookingData.callerRole || bookingData.role || '').toLowerCase().trim()
-            const authHeader = req.headers['authorization'] || ''
-            const adminToken = req.headers['x-admin-token'] || req.headers['admin_token'] || ''
-            const isAdmin = userRole === 'admin' || (typeof authHeader === 'string' && authHeader.length > 10) || (typeof adminToken === 'string' && adminToken.length > 5)
+            const isAdmin = await isAdminRequest(req) // F13: signed admin session only
 
             // Security Check 1: User identity required
             if (!isAdmin && !userId) {
@@ -1719,9 +1715,7 @@ function sharedDbPlugin(): Plugin {
             const userId = req.headers['x-user-id'] || updatePayload.callerId || ''
             const userEmail = (req.headers['x-user-email'] || updatePayload.callerEmail || '').toLowerCase().trim()
             const userRole = (req.headers['x-user-role'] || updatePayload.callerRole || updatePayload.role || '').toLowerCase().trim()
-            const authHeader = req.headers['authorization'] || ''
-            const adminToken = req.headers['x-admin-token'] || req.headers['admin_token'] || ''
-            const isAdmin = userRole === 'admin' || (typeof authHeader === 'string' && authHeader.length > 10) || (typeof adminToken === 'string' && adminToken.length > 5) || (!userId && !userEmail)
+            const isAdmin = await isAdminRequest(req) // F13: was also true when no identity was sent at all
 
             const db = readDb()
             if (!Array.isArray(db.bookings)) {
@@ -1896,12 +1890,8 @@ function sharedDbPlugin(): Plugin {
       // DELETE /api/bookings/:id
       if (req.method === 'DELETE' && pathname.startsWith('/api/bookings/')) {
         const id = pathname.replace('/api/bookings/', '').trim()
-        const userId = req.headers['x-user-id'] || ''
-        const userEmail = (req.headers['x-user-email'] || '').toLowerCase().trim()
         const userRole = (req.headers['x-user-role'] || '').toLowerCase().trim()
-        const authHeader = req.headers['authorization'] || ''
-        const adminToken = req.headers['x-admin-token'] || req.headers['admin_token'] || ''
-        const isAdmin = userRole === 'admin' || (typeof authHeader === 'string' && authHeader.length > 10) || (typeof adminToken === 'string' && adminToken.length > 5) || (!userId && !userEmail)
+        const isAdmin = await isAdminRequest(req) // F13: was also true when no identity was sent at all
 
         const db = readDb()
         if (!db.bookingSoftDeletes) db.bookingSoftDeletes = {}
@@ -2116,7 +2106,7 @@ function sharedDbPlugin(): Plugin {
         // GET /api/project-reviews/platform-fee (Admin Only)
         if (pathname === '/api/project-reviews/platform-fee') {
           const role = parsedUrl.searchParams.get('role')
-          if (role !== 'admin') {
+          if (!(await isAdminRequest(req))) { void role
             res.statusCode = 403
             res.setHeader('Content-Type', 'application/json')
             res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required for platform fee configuration' }))
@@ -2365,7 +2355,7 @@ function sharedDbPlugin(): Plugin {
             // 0b. POST or PUT /api/project-reviews/platform-fee or /api/platform-settings
             if (pathname === '/api/project-reviews/platform-fee' || pathname === '/api/platform-settings') {
               const { feeType, feeValue, role, userId } = payload
-              if (role !== 'admin') {
+              if (!(await isAdminRequest(req))) { void role
                 res.statusCode = 403
                 res.setHeader('Content-Type', 'application/json')
                 res.end(JSON.stringify({ success: false, error: 'Unauthorized: Admin access required for platform fee configuration' }))

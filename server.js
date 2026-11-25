@@ -194,40 +194,65 @@ app.post('/api/experts', async (req, res) => {
 });
 
 // Update Expert Markup
+// Two callers use this route:
+//  - Admin "Expert Rates & Markups" desk: { expertId, baseRate, markup } (PDF 9.3 / E11) — admin only.
+//  - supabaseExpertiseService.updateExpert() fallback: { id, ...profile fields } — the expert
+//    themself (signed session owning that expert id) or an admin.
+// Before, it read { id, adminMarkup }, so the admin desk's save wrote NaN, and nobody was checked.
+const EXPERT_SELF_EDIT_FIELDS = new Set(['name', 'title', 'bio', 'phone', 'skills', 'field', 'domain_id', 'img', 'years_of_experience', 'project_rate', 'initials']);
+const EXPERT_ADMIN_EDIT_FIELDS = new Set([...EXPERT_SELF_EDIT_FIELDS, 'verified', 'featured_on_landing', 'hero_spotlight', 'hero_position', 'base_rate', 'admin_markup', 'rate']);
 app.post('/api/experts/markup', async (req, res) => {
   try {
-    const { id, baseRate, adminMarkup } = req.body;
-    const rate = baseRate + adminMarkup;
+    const body = req.body || {};
+    const expertId = String(body.expertId || body.id || '').trim();
+    if (!expertId) return res.status(400).json({ success: false, error: 'expertId is required' });
+    const caller = await getSessionCaller(req);
+    const isAdmin = Boolean(caller && caller.role === 'admin');
+    const ownsExpert = Boolean(caller && caller.ids && caller.ids.has(expertId));
+    if (!isAdmin && !ownsExpert) return res.status(403).json({ success: false, error: 'Unauthorized' });
+
+    const update = {};
+    const pricing = body.markup !== undefined || body.adminMarkup !== undefined || body.baseRate !== undefined;
+    if (pricing) {
+      if (!isAdmin) return res.status(403).json({ success: false, error: 'Only an admin can change rates or markup' });
+      const baseRate = Number(body.baseRate);
+      const markup = Number(body.markup ?? body.adminMarkup);
+      if (!Number.isFinite(baseRate) || !Number.isFinite(markup) || baseRate < 0 || markup < 0) {
+        return res.status(400).json({ success: false, error: 'baseRate and markup must be numbers ≥ 0' });
+      }
+      Object.assign(update, { base_rate: baseRate, admin_markup: markup, rate: baseRate + markup });
+    }
+    const allowed = isAdmin ? EXPERT_ADMIN_EDIT_FIELDS : EXPERT_SELF_EDIT_FIELDS;
+    for (const [k, v] of Object.entries(body)) {
+      if (allowed.has(k) && !(k in update)) update[k] = v;
+    }
+    if (Object.keys(update).length === 0) return res.status(400).json({ success: false, error: 'Nothing to update' });
+    update.updated_at = new Date().toISOString();
 
     const { data: expert, error } = await supabase
       .from('experts')
-      .update({ base_rate: baseRate, admin_markup: adminMarkup, rate })
-      .eq('id', id)
-      .select()
+      .update(update)
+      .eq('id', expertId)
+      .select(COLUMNS.EXPERT_LIST)
       .single();
 
     if (error) throw error;
-    res.json({ success: true, expert });
+    res.json({ success: true, expert: withCamelAliases(expert) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// Helper: Check admin authorization for admin endpoints
-function isAuthorizedAdmin(req) {
-  const authHeader = req.headers['authorization'] || '';
-  const adminToken = req.headers['x-admin-token'] || req.headers['admin_token'] || req.body?.adminToken || '';
-  const adminId = req.headers['x-admin-id'] || req.body?.adminId || '';
-  const role = req.headers['x-user-role'] || req.body?.role || req.body?.userRole || '';
-  
-  // NOTE (F13): the header checks below are still spoofable and will be replaced by
-  // resolveCaller() (server/session.js). The old "any Bearer header longer than 10 chars = admin"
-  // rule is removed: browsers now send their session as a Bearer token on every /api call,
-  // which would otherwise have made every signed-in user an admin.
-  void authHeader;
-  if (adminId === 'admin' || role === 'admin' || adminToken === 'admin-session-token') return true;
-  if (typeof adminToken === 'string' && adminToken.length > 5) return true;
-  return false;
+// Helper: Check admin authorization for admin endpoints (F13).
+// Admin = the caller's SIGNED session (app session token or Supabase Auth token, verified in
+// server/session.js) belongs to an e-mail on the ADMIN_EMAILS allow-list. Request headers or
+// body fields such as x-admin-id, x-user-role, role or adminToken are no longer trusted.
+async function getSessionCaller(req) {
+  try { return await resolveCaller(req); } catch { return null; }
+}
+async function isAuthorizedAdmin(req) {
+  const caller = await getSessionCaller(req);
+  return Boolean(caller && caller.role === 'admin');
 }
 
 // Helper: Normalize & Resolve Documents for an Expert
@@ -286,7 +311,7 @@ function determineKycStatus(exp, docCount) {
 // Get Pending Verifications (for Admin Dashboard)
 app.get('/api/admin/pending-verifications', async (req, res) => {
   try {
-    if (!isAuthorizedAdmin(req)) {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
     }
 
@@ -859,7 +884,7 @@ async function executePermanentDeleteExpert({ expertId, email }) {
 // Admin Action: Approve Document / Approve Expert
 app.post(['/api/admin/approve-document', '/api/admin/approve-expert'], async (req, res) => {
   try {
-    if (!isAuthorizedAdmin(req)) {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
     }
     const { expertId, email, adminId = 'admin' } = req.body;
@@ -877,7 +902,7 @@ app.post(['/api/admin/approve-document', '/api/admin/approve-expert'], async (re
 // Admin Action: Reject Document / Reject Expert
 app.post(['/api/admin/reject-document', '/api/admin/reject-expert'], async (req, res) => {
   try {
-    if (!isAuthorizedAdmin(req)) {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
     }
     const { expertId, email, reason, adminId = 'admin' } = req.body;
@@ -895,7 +920,7 @@ app.post(['/api/admin/reject-document', '/api/admin/reject-expert'], async (req,
 // Admin Action: Permanently Delete Expert
 app.post(['/api/admin/remove-expert', '/api/admin/delete-expert'], async (req, res) => {
   try {
-    if (!isAuthorizedAdmin(req)) {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
     }
     const { expertId, email } = req.body;
@@ -1233,6 +1258,9 @@ app.post('/api/expert/profile-change', async (req, res) => {
 // Admin Action: Start Review
 app.post('/api/admin/start-review', async (req, res) => {
   try {
+    if (!(await isAuthorizedAdmin(req))) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
+    }
     const { expertId, adminId } = req.body;
 
     const { data, error } = await supabase
@@ -2239,8 +2267,12 @@ app.post('/api/project-reviews/pricing', async (req, res) => {
   try {
     const { expertId, projectRate, price, role } = req.body || {};
     const target = projectRate !== undefined ? projectRate : price;
-    if (role === 'client') {
-      return res.status(403).json({ success: false, error: 'Unauthorized: Clients cannot modify Project Review prices' });
+    // Only a signed admin, or the expert who owns this expert id, may change the price.
+    void role;
+    const priceCaller = await getSessionCaller(req);
+    const mayEditPrice = Boolean(priceCaller && (priceCaller.role === 'admin' || (expertId && priceCaller.ids?.has(String(expertId)))));
+    if (!mayEditPrice) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: only the expert or an admin can change this price' });
     }
     if (typeof target !== 'number' || !Number.isFinite(target)) {
       return res.status(400).json({ success: false, error: 'Project Review price must be a valid number' });
@@ -3082,9 +3114,9 @@ app.get('/api/platform-settings', async (req, res) => {
 // Update Platform Settings
 app.post('/api/platform-settings', async (req, res) => {
   try {
-    const { feeType, feeValue, role } = req.body;
+    const { feeType, feeValue } = req.body;
 
-    if (role !== 'admin') {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
     }
 
@@ -3298,18 +3330,20 @@ app.get('/api/bookings', async (req, res) => {
 });
 
 // Helper: Extract caller identity from request headers/body
-function getCallerIdentity(req) {
+async function getCallerIdentity(req) {
   const userId = req.headers['x-user-id'] || req.body?.callerId || req.body?.clientId || '';
   const userEmail = (req.headers['x-user-email'] || req.body?.callerEmail || req.body?.clientEmail || '').toLowerCase().trim();
-  const userRole = (req.headers['x-user-role'] || req.body?.callerRole || req.body?.role || '').toLowerCase().trim();
-  const isAdmin = isAuthorizedAdmin(req);
-  return { userId, userEmail, userRole: isAdmin ? 'admin' : userRole, isAdmin };
+  const claimedRole = (req.headers['x-user-role'] || req.body?.callerRole || req.body?.role || '').toLowerCase().trim();
+  const isAdmin = await isAuthorizedAdmin(req);
+  // A claimed "admin" role without a signed admin session is treated as a normal client.
+  const userRole = isAdmin ? 'admin' : (claimedRole === 'admin' ? 'client' : claimedRole);
+  return { userId, userEmail, userRole, isAdmin };
 }
 
 // Create Booking (Backend Protected Endpoint using Service Role Key)
 app.post('/api/bookings', async (req, res) => {
   try {
-    const caller = getCallerIdentity(req);
+    const caller = await getCallerIdentity(req);
     const bookingData = req.body;
 
     // Security Check 1: User identity required
@@ -3396,7 +3430,7 @@ app.post('/api/bookings', async (req, res) => {
 app.patch('/api/bookings/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const caller = getCallerIdentity(req);
+    const caller = await getCallerIdentity(req);
 
     const db = readDb();
     if (!Array.isArray(db.bookings)) {
@@ -3546,7 +3580,7 @@ app.patch('/api/bookings/:id', async (req, res) => {
 app.delete('/api/bookings/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const caller = getCallerIdentity(req);
+    const caller = await getCallerIdentity(req);
     const role = (caller.isAdmin ? 'admin' : (caller.userRole || req.body?.role || req.query?.role || 'client')).toLowerCase().trim();
 
     const db = readDb();
