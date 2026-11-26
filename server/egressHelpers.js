@@ -130,6 +130,9 @@ export function clearMemo(prefix = '') {
 // ---- experts (slim = without base64 file data) ---------------------------------
 
 /** All experts, newest first, without heavy base64 blobs. Cached 10 s. */
+/** Landing Spotlight + KYC flags (migration 20261126_01). */
+export const EXPERT_LIST_EXTRA = 'featured_on_landing, hero_spotlight, hero_position, img, rejected';
+
 export async function fetchExpertsSlim({ force = false } = {}) {
   if (force) clearMemo('experts:');
   return memo('experts:all', 10_000, async () => {
@@ -137,7 +140,9 @@ export async function fetchExpertsSlim({ force = false } = {}) {
     if (!error) return Array.isArray(data) ? data : [];
     if (!isMissingFunction(error)) throw error;
     // Fallback until the SQL is installed: list columns only — never the heavy documents JSON.
-    const res = await supabase.from('experts').select(COLUMNS.EXPERT_LIST).order('created_at', { ascending: false }).limit(500);
+    // Spotlight/KYC columns come from migration 20261126_01; before it, the base list is used.
+    let res = await supabase.from('experts').select(COLUMNS.EXPERT_LIST + ', ' + EXPERT_LIST_EXTRA).order('created_at', { ascending: false }).limit(500);
+    if (res.error) res = await supabase.from('experts').select(COLUMNS.EXPERT_LIST).order('created_at', { ascending: false }).limit(500);
     if (res.error) throw res.error;
     return res.data || [];
   });

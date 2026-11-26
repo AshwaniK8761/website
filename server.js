@@ -249,7 +249,16 @@ app.post('/api/experts/markup', async (req, res) => {
       if (allowed.has(k) && !(k in update)) update[k] = v;
     }
     if (Object.keys(update).length === 0) return res.status(400).json({ success: false, error: 'Nothing to update' });
+    if (update.hero_position !== undefined && update.hero_position !== null && !['top', 'bottom'].includes(String(update.hero_position))) {
+      return res.status(400).json({ success: false, error: 'hero_position must be top or bottom' });
+    }
     update.updated_at = new Date().toISOString();
+
+    // PDF 9.4 / E11: a Hero Spotlight slot has ONE holder — clear the previous holder first.
+    if (isAdmin && update.hero_spotlight === true && update.hero_position) {
+      await supabase.from('experts').update({ hero_spotlight: false, hero_position: null })
+        .eq('hero_spotlight', true).eq('hero_position', String(update.hero_position)).neq('id', expertId);
+    }
 
     const { data: expert, error } = await supabase
       .from('experts')
@@ -258,10 +267,15 @@ app.post('/api/experts/markup', async (req, res) => {
       .select(COLUMNS.EXPERT_LIST)
       .single();
 
-    if (error) throw error;
+    if (error) {
+      if (error.code === 'PGRST204') return res.status(503).json({ success: false, code: 'migration_missing', error: 'This setting needs database migration 20261126_01.' });
+      throw error;
+    }
+    clearMemo('experts'); // server cache; the CDN copy refreshes within its 60 s window
     res.json({ success: true, expert: withCamelAliases(expert) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[experts] update failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the change.' });
   }
 });
 
