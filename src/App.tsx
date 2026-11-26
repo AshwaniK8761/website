@@ -7766,16 +7766,8 @@ function ExpertPage({
         const idKey = (expertProfile?.id || "").toLowerCase().trim();
         const keysToCheck = [emailKey, nameKey, idKey].filter(Boolean);
 
-        for (const k of keysToCheck) {
-          const srvReqs = await mongoDB.getKv(`expert_requests_${k}`);
-          if (Array.isArray(srvReqs)) {
-            localStorage.setItem(`expert_requests_${k}`, JSON.stringify(srvReqs));
-          }
-          const srvAccepted = await mongoDB.getKv(`expert_accepted_sessions_${k}`);
-          if (Array.isArray(srvAccepted)) {
-            localStorage.setItem(`expert_accepted_sessions_${k}`, JSON.stringify(srvAccepted));
-          }
-        }
+        // ONE batched request for all request/accepted queues (was 6 sequential requests per refresh).
+        await mongoDB.getKvMany(keysToCheck.flatMap(k => [`expert_requests_${k}`, `expert_accepted_sessions_${k}`]));
         const refreshedLocal = getExpertSessionRequests();
         setRequests(prev => {
           const map = new Map<string, any>();

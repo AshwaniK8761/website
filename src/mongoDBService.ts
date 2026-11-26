@@ -682,6 +682,28 @@ export const mongoDB = {
     return null;
   },
 
+  /** Several KV keys in ONE request (GET /api/kv?keys=…); also refreshes the local cache. */
+  async getKvMany(keys: string[]): Promise<Record<string, any>> {
+    const unique = Array.from(new Set(keys.filter(Boolean))).slice(0, 25);
+    if (!unique.length || typeof window === 'undefined') return {};
+    try {
+      const res = await fetch(`/api/kv?keys=${unique.map(encodeURIComponent).join(',')}`);
+      if (res.ok) {
+        const data = await res.json();
+        const values = (data && data.values) || {};
+        for (const [k, v] of Object.entries(values)) {
+          if (v !== null && v !== undefined) {
+            try { localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)); } catch {}
+          }
+        }
+        return values;
+      }
+    } catch {}
+    const out: Record<string, any> = {};
+    for (const k of unique) { const s = localStorage.getItem(k); if (s !== null) { try { out[k] = JSON.parse(s); } catch { out[k] = s; } } }
+    return out;
+  },
+
   async syncKv(key: string, value: any) {
     if (typeof window !== 'undefined') {
       try {

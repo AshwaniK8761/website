@@ -3756,36 +3756,82 @@ app.get('/api/payment/status/:orderId', async (req, res) => {
 // ============================================================
 // WALLET & KV ENDPOINTS
 // ============================================================
-app.get('/api/kv', (req, res) => {
+// KV store (PDF 2): table public.kv_settings (migration 20261126_01). Nothing is written to disk,
+// so it works on Vercel's read-only filesystem and is shared by every server instance.
+//  - a session is required (anonymous visitors cannot read or write anyone's queues/wallet keys)
+//  - keys starting with "admin_" are admin-only; values are capped at 256 KB
+//  - GET ?key=k or ?keys=k1,k2,… (max 25) → one round trip for a whole screen
+const KV_MAX_BYTES = 256 * 1024;
+const KV_KEY_RE = /^[\w@.+:-]{1,200}$/;
+function kvOwnerOf(key) {
+  const m = String(key).match(/[\w.+-]+@[\w-]+\.[\w.-]+/);
+  return m ? m[0].toLowerCase() : null;
+}
+function kvAllowed(caller, key) {
+  if (!KV_KEY_RE.test(key)) return false;
+  if (key.startsWith('admin_')) return caller.role === 'admin';
+  return true;
+}
+let kvTableMissing = false;
+async function kvRead(keys) {
+  if (!kvTableMissing) {
+    const { data, error } = await supabase.from('kv_settings').select('key, value, updated_at').in('key', keys);
+    if (!error) return Object.fromEntries((data || []).map((r) => [r.key, r.value]));
+    if (error.code !== 'PGRST205' && error.code !== '42P01') throw error;
+    kvTableMissing = true;
+    console.warn('[kv] table kv_settings missing — run supabase/migrations/20261126_01; using db.json (dev only)');
+  }
+  const kv = readDb().kv || {};
+  return Object.fromEntries(keys.map((k) => [k, kv[k] ?? null]));
+}
+async function kvWrite(entries) {
+  if (!kvTableMissing) {
+    const rows = entries.map(([key, value]) => ({ key, value: value === undefined ? null : value, owner: kvOwnerOf(key), updated_at: new Date().toISOString() }));
+    const { error } = await supabase.from('kv_settings').upsert(rows, { onConflict: 'key' });
+    if (!error) return;
+    if (error.code !== 'PGRST205' && error.code !== '42P01') throw error;
+    kvTableMissing = true;
+  }
+  const db = readDb(); db.kv = db.kv || {};
+  for (const [k, v] of entries) db.kv[k] = v;
+  writeDb(db); // dev fallback only — fails on a read-only disk, which is why the table exists
+}
+
+app.get('/api/kv', async (req, res) => {
   try {
-    const key = req.query.key;
-    // SECURITY: listing ALL keys exposes every user's local session data — dev only.
-    if (!key && (process.env.VERCEL || process.env.NODE_ENV === 'production')) {
-      return res.status(400).json({ success: false, error: 'key is required' });
-    }
-    const db = readDb();
-    const kv = db.kv || {};
-    if (key) {
-      res.json({ success: true, key, value: kv[key] ?? null });
-    } else {
-      res.json({ success: true, kv });
-    }
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const keys = (req.query.keys ? String(req.query.keys).split(',') : [String(req.query.key || '')]).map((k) => k.trim()).filter(Boolean).slice(0, 25);
+    if (!keys.length) return res.status(400).json({ success: false, error: 'key or keys is required' });
+    if (!keys.every((k) => kvAllowed(caller, k))) return res.status(403).json({ success: false, code: 'forbidden', error: 'Not allowed to read this key' });
+    const values = await kvRead(keys);
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (req.query.keys) return res.json({ success: true, values });
+    res.json({ success: true, key: keys[0], value: values[keys[0]] ?? null });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[kv] read failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not read data. Please try again.' });
   }
 });
 
-app.post('/api/kv', (req, res) => {
+app.post('/api/kv', rateLimit('kv', 120, 60_000), async (req, res) => {
   try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
     const { key, value, updates } = req.body || {};
-    const db = readDb();
-    if (!db.kv) db.kv = {};
-    if (key) db.kv[key] = value;
-    if (updates && typeof updates === 'object') Object.assign(db.kv, updates);
-    writeDb(db);
-    res.json({ success: true, kv: db.kv });
+    const entries = [];
+    if (key) entries.push([String(key), value]);
+    if (updates && typeof updates === 'object') for (const [k, v] of Object.entries(updates).slice(0, 25)) entries.push([k, v]);
+    if (!entries.length) return res.status(400).json({ success: false, error: 'key or updates is required' });
+    for (const [k, v] of entries) {
+      if (!kvAllowed(caller, k)) return res.status(403).json({ success: false, code: 'forbidden', error: `Not allowed to write ${k}` });
+      if (Buffer.byteLength(JSON.stringify(v ?? null)) > KV_MAX_BYTES) return res.status(413).json({ success: false, code: 'too_large', error: `Value for ${k} is larger than 256 KB` });
+    }
+    await kvWrite(entries);
+    res.json({ success: true, keys: entries.map(([k]) => k) }); // (used to echo the WHOLE store back)
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[kv] write failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save data. Please try again.' });
   }
 });
 
