@@ -19,6 +19,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
 }) => {
   const [reviews, setReviews] = useState<ProjectReviewRecord[]>([]);
   const [activityEvents, setActivityEvents] = useState<any[]>([]); // admin audit feed (latest 100)
+  const [pricingAudit, setPricingAudit] = useState<any[]>([]); // pricing_audit_logs (fee / project price / markup)
   const [isLoading, setIsLoading] = useState(true);
   const [activeSubTab, setActiveSubTab] = useState<
     'requests' | 'active' | 'completed' | 'meetings' | 'financials' | 'audit' | 'pricing'
@@ -76,6 +77,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
 
   const loadPricingAndFees = async () => {
     try {
+      fetch('/api/admin/pricing-audit?limit=50').then(r => r.ok ? r.json() : null).then(j => { if (j?.success) setPricingAudit(j.logs || []); }).catch(() => {});
       const feeRes = await mongoDB.getProjectReviewPlatformFee();
       if (feeRes.success && (feeRes.config || feeRes.platformCharge)) {
         const cfg = feeRes.config || feeRes.platformCharge;
@@ -245,8 +247,18 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
   // All activity events, newest first. They come from the server feed (latest 100) and are
   // limited to the reviews currently shown by the filters.
   const visibleReviewIds = new Set(filteredReviews.map((r) => r.projectReviewId));
-  const allAuditEvents = activityEvents
-    .filter((a) => visibleReviewIds.has(a.reviewId))
+  const pricingEvents = pricingAudit.map((p) => ({
+    reviewId: p.expert_id ? `expert ${p.expert_id}` : 'platform',
+    eventType: p.change_type,
+    description: p.change_type === 'platform_fee'
+      ? `Platform fee: ${p.old_value?.feeType ?? '?'} ${p.old_value?.feeValue ?? '?'} → ${p.new_value?.feeType} ${p.new_value?.feeValue}`
+      : p.change_type === 'project_price'
+        ? `Project price: ₹${p.old_value?.projectRate ?? '?'} → ₹${p.new_value?.projectRate}`
+        : `Markup: base ₹${p.new_value?.baseRate} + markup ₹${p.new_value?.markup} = ₹${p.new_value?.rate}`,
+    userName: p.actor_email, role: p.actor_role, clientName: '-', expertName: p.expert_id || '-',
+    timestamp: p.created_at, isPricing: true
+  }));
+  const allAuditEvents = [...activityEvents.filter((a) => visibleReviewIds.has(a.reviewId)), ...pricingEvents]
     .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
   // Metrics
@@ -984,12 +996,12 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                     <span className="font-mono text-[10px] text-slate-500 block">
                       {new Date(act.timestamp).toLocaleString()}
                     </span>
-                    <button
+                    {!act.isPricing && <button
                       onClick={() => onInspectReview(act.reviewId)}
                       className="text-amber-400 hover:underline text-[11px] font-bold mt-1 cursor-pointer"
                     >
                       View Workspace →
-                    </button>
+                    </button>}
                   </div>
                 </div>
               ))

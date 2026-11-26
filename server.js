@@ -272,6 +272,10 @@ app.post('/api/experts/markup', async (req, res) => {
       throw error;
     }
     clearMemo('experts'); // server cache; the CDN copy refreshes within its 60 s window
+    if (pricing) {
+      await logPricingChange({ change_type: 'markup', expert_id: expertId, actor_email: caller?.email || null, actor_role: caller?.role || null,
+        old_value: null, new_value: { baseRate: update.base_rate, markup: update.admin_markup, rate: update.rate } });
+    }
     res.json({ success: true, expert: withCamelAliases(expert) });
   } catch (err) {
     console.error('[experts] update failed:', err.message);
@@ -2187,6 +2191,7 @@ app.post('/api/project-reviews/pricing', async (req, res) => {
     }
     if (!expertId) return res.status(400).json({ success: false, error: 'expertId is required' });
 
+    const { data: oldRow } = await supabase.from('experts').select('project_rate').eq('id', String(expertId)).maybeSingle();
     const { data, error } = await supabase
       .from('experts')
       .update({ project_rate: Math.round(target), updated_at: prNow() })
@@ -2194,6 +2199,8 @@ app.post('/api/project-reviews/pricing', async (req, res) => {
       .select('id, project_rate');
     if (error) throw error;
     if (!data || data.length === 0) return res.status(404).json({ success: false, error: 'Expert not found' });
+    await logPricingChange({ change_type: 'project_price', expert_id: String(expertId), actor_email: priceCaller.email, actor_role: priceCaller.role,
+      old_value: { projectRate: oldRow ? Number(oldRow.project_rate) : null }, new_value: { projectRate: Math.round(target) } });
     res.json({ success: true, expertId: data[0].id, projectRate: Number(data[0].project_rate) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -3017,6 +3024,34 @@ app.get('/api/platform-settings', async (req, res) => {
 });
 
 // Update Platform Settings
+// Pricing audit trail (PDF 7.5 / 9.11 / 25.4) — table public.pricing_audit_logs (migration 01).
+async function logPricingChange(entry) {
+  try {
+    const { error } = await supabase.from('pricing_audit_logs').insert(entry);
+    if (error && error.code !== 'PGRST205') console.warn('[pricing-audit] not stored:', error.message);
+  } catch (err) { console.warn('[pricing-audit] not stored:', err.message); }
+}
+app.get('/api/admin/pricing-audit', async (req, res) => {
+  try {
+    const caller = await getSessionCaller(req);
+    if (!caller || caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Admin only' });
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    let q = supabase.from('pricing_audit_logs').select('id, change_type, expert_id, actor_email, actor_role, old_value, new_value, created_at')
+      .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit);
+    if (req.query.before) q = q.lt('created_at', String(req.query.before));
+    if (req.query.expertId) q = q.eq('expert_id', String(req.query.expertId));
+    const { data, error } = await q;
+    if (error) {
+      if (error.code === 'PGRST205') return res.json({ success: true, logs: [], note: 'migration 20261126_01 not installed' });
+      throw error;
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, logs: data || [], nextBefore: data && data.length === limit ? data[data.length - 1].created_at : null });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Could not load the audit trail.' });
+  }
+});
+
 app.post('/api/platform-settings', async (req, res) => {
   try {
     const { feeType, feeValue } = req.body;
@@ -3025,12 +3060,19 @@ app.post('/api/platform-settings', async (req, res) => {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
     }
 
+    if (!['fixed', 'percentage'].includes(String(feeType))) return res.status(400).json({ success: false, error: 'feeType must be fixed or percentage' });
+    const numFee = Number(feeValue);
+    if (!Number.isFinite(numFee) || numFee < 0 || (feeType === 'percentage' && numFee > 100) || numFee > 100000) {
+      return res.status(400).json({ success: false, error: 'Fee value must be ≥ 0 (and ≤ 100 for a percentage)' });
+    }
     const config = {
       feeType,
-      feeValue: Number(feeValue),
+      feeValue: numFee,
       currency: 'INR',
       updatedAt: new Date().toISOString()
     };
+    const feeCaller = await getSessionCaller(req);
+    const { data: oldFee } = await supabase.from('platform_settings').select('value').eq('key', 'platform_charge').maybeSingle();
 
     const { data: settings, error } = await supabase
       .from('platform_settings')
@@ -3040,6 +3082,7 @@ app.post('/api/platform-settings', async (req, res) => {
       .single();
 
     if (error) throw error;
+    await logPricingChange({ change_type: 'platform_fee', actor_email: feeCaller?.email || null, actor_role: feeCaller?.role || null, old_value: oldFee?.value || null, new_value: config });
     res.json({ success: true, config, platformCharge: config });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
