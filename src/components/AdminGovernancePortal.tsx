@@ -1061,220 +1061,72 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     cardBorder: isLight ? "#E2E8F0" : "rgba(244, 239, 234, 0.12)"
   };
 
-  // Platform Reviews Moderation State
-  const [platformReviews, setPlatformReviews] = useState<any[]>(() => {
+  // Platform Reviews Moderation State (PDF 9.5 / E6). Source of truth: the server (table
+  // public.reviews) — so a review submitted by a client in another browser shows up here.
+  // Refreshed on open, on window focus, on review events and every 60 s while visible.
+  const [platformReviews, setPlatformReviews] = useState<any[]>([]);
+  const [pendingReviewCount, setPendingReviewCount] = useState<number>(0);
+  const loadPlatformReviews = async () => {
     try {
-      const saved = localStorage.getItem("app_platform_reviews");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const cleaned = parsed.filter((r: any) => r && r.id !== "rev-2" && !(r.expertName === "JK" && r.clientName === "Northwind Retail Pvt Ltd"));
-          return cleaned;
-        }
-      }
+      const res = await fetch("/api/admin/reviews?limit=100");
+      if (!res.ok) return;
+      const json = await res.json();
+      if (Array.isArray(json?.reviews)) setPlatformReviews(json.reviews);
+      setPendingReviewCount(Number(json?.pendingCount) || 0);
     } catch {}
-    return [
-      {
-        id: "rev-1",
-        clientName: "Priya Sharma",
-        clientAvatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80",
-        expertName: "Sunita Rao",
-        rating: 5,
-        comment: "Sunita explained our corporate GST exposure clearly without any fluff or expensive law firm rates. We booked her again the exact same week for our valuation audit.",
-        date: "2026-09-01",
-        status: "approved",
-        visibleToExpert: true,
-        featuredOnLanding: true,
-      }
-    ];
-  });
-
+  };
   useEffect(() => {
-    const handleSync = (e?: any) => {
-      if (e?.detail) {
-        if (Array.isArray(e.detail)) {
-          setPlatformReviews(e.detail);
-          return;
-        }
-        if (e.detail?.key === "app_platform_reviews" && Array.isArray(e.detail.value)) {
-          setPlatformReviews(e.detail.value);
-          return;
-        }
-        if (e.detail?.kv?.app_platform_reviews && Array.isArray(e.detail.kv.app_platform_reviews)) {
-          setPlatformReviews(e.detail.kv.app_platform_reviews);
-          return;
-        }
-      }
-      try {
-        const saved = localStorage.getItem("app_platform_reviews");
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setPlatformReviews(parsed);
-          }
-        }
-      } catch {}
-    };
-    window.addEventListener("app_platform_reviews_updated", handleSync);
-    window.addEventListener("storage", handleSync);
-    window.addEventListener("mongo_kv_updated", handleSync);
-    window.addEventListener("mongo_db_updated", handleSync);
-    const syncPoll = setInterval(handleSync, 2000);
+    loadPlatformReviews();
+    const onEvt = () => { loadPlatformReviews(); };
+    window.addEventListener("app_platform_reviews_updated", onEvt);
+    window.addEventListener("focus", onEvt);
+    const stop = startVisibleInterval(loadPlatformReviews, 60_000);
     return () => {
-      window.removeEventListener("app_platform_reviews_updated", handleSync);
-      window.removeEventListener("storage", handleSync);
-      window.removeEventListener("mongo_kv_updated", handleSync);
-      window.removeEventListener("mongo_db_updated", handleSync);
-      clearInterval(syncPoll);
+      window.removeEventListener("app_platform_reviews_updated", onEvt);
+      window.removeEventListener("focus", onEvt);
+      stop();
     };
   }, []);
 
-  const syncPlatformReviews = (updated: any[]) => {
-    setPlatformReviews(updated);
-    localStorage.setItem("app_platform_reviews", JSON.stringify(updated));
-    mongoDB.syncKv("app_platform_reviews", updated);
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("app_platform_reviews_updated", { detail: updated }));
-      window.dispatchEvent(new Event("storage"));
-      window.dispatchEvent(new CustomEvent("mongo_kv_updated", { detail: { key: "app_platform_reviews" } }));
-      window.dispatchEvent(new CustomEvent("mongo_db_updated"));
-    }
+  const moderateReview = async (id: string, patch: { visibleToExpert?: boolean; featuredOnLanding?: boolean }) => {
+    const res = await fetch(`/api/admin/reviews/${encodeURIComponent(id)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch)
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) { alert(`❌ ${json?.error || "Could not update the review."}`); return null; }
+    await loadPlatformReviews();
+    return json.review;
   };
 
-  const toggleVisibleToExpert = (id: string) => {
-    let toggledReview: any = null;
-    const updated = platformReviews.map((r) => {
-      if (r.id === id) {
-        const nextState = !r.visibleToExpert;
-        toggledReview = { ...r, visibleToExpert: nextState, status: nextState ? "approved" : r.status };
-        if (nextState) {
-          notificationService.add({
-            target: "expert",
-            recipientId: r.expertName,
-            type: "review",
-            title: "Client Review Approved & Published!",
-            message: `${r.clientName} left you a ${r.rating}★ review: "${r.comment.slice(0, 65)}..."`,
-            actionLink: "expert"
-          });
-        }
-        return toggledReview;
-      }
-      return r;
-    });
-    syncPlatformReviews(updated);
+  // Approve (show to expert) / hide again. The server sets status, notifies the expert and
+  // recomputes the expert's rating from approved reviews only.
+  const toggleVisibleToExpert = async (id: string) => {
+    const r = platformReviews.find((x) => x.id === id);
+    if (!r) return;
+    await moderateReview(id, { visibleToExpert: !r.visibleToExpert });
+  };
 
-    // Synchronize directly with the target expert's dedicated review keys
-    if (toggledReview) {
-      const expNameLower = (toggledReview.expertName || "").toLowerCase().trim();
-      const expClean = expNameLower.replace(/[^a-z0-9]/g, "_");
-      const expEmailLower = (toggledReview.expertEmail || "").toLowerCase().trim();
-
-      const targetKeys = new Set<string>();
-      if (expClean) targetKeys.add(`expert_reviews_${expClean}`);
-      if (expEmailLower) targetKeys.add(`expert_reviews_${expEmailLower}`);
-      if (expClean === "jk" || expNameLower.includes("jk")) {
-        targetKeys.add("expert_reviews_jk");
-        targetKeys.add("expert_reviews_jk@registry.com");
-      }
-
-      // Also check experts list prop
-      const matchedExp = experts?.find((e: any) => 
-        e.name?.toLowerCase() === expNameLower || 
-        (e.initials && e.initials.toLowerCase() === expNameLower) ||
-        (e.name && e.name.toLowerCase().includes(expNameLower))
-      );
-      if (matchedExp) {
-        if (matchedExp.email) targetKeys.add(`expert_reviews_${matchedExp.email.toLowerCase().trim()}`);
-        if (matchedExp.id) targetKeys.add(`expert_reviews_${matchedExp.id.toLowerCase().trim()}`);
-      }
-
-      targetKeys.forEach(key => {
-        try {
-          const raw = localStorage.getItem(key);
-          let list: any[] = [];
-          if (raw) {
-            try { list = JSON.parse(raw); } catch {}
-          }
-          if (!Array.isArray(list)) list = [];
-
-          if (toggledReview.visibleToExpert) {
-            const existingIdx = list.findIndex((item: any) => item.id === toggledReview.id);
-            const reviewItem = {
-              id: toggledReview.id,
-              from: toggledReview.clientName,
-              note: toggledReview.comment,
-              stars: toggledReview.rating,
-              date: toggledReview.date,
-              visibleToExpert: true
-            };
-            if (existingIdx >= 0) {
-              list[existingIdx] = reviewItem;
-            } else {
-              list.unshift(reviewItem);
-            }
-          } else {
-            list = list.filter((item: any) => item.id !== toggledReview.id);
-          }
-
-          localStorage.setItem(key, JSON.stringify(list));
-          mongoDB.syncKv(key, list);
-        } catch {}
+  const toggleFeaturedOnLanding = async (id: string) => {
+    const r = platformReviews.find((x) => x.id === id);
+    if (!r) return;
+    const updated = await moderateReview(id, { featuredOnLanding: !r.featuredOnLanding });
+    if (updated?.featuredOnLanding) {
+      notificationService.add({
+        target: "all",
+        type: "announcement",
+        title: "Featured Story Spotlighted on Homepage!",
+        message: `New client review for ${r.expertName} from ${r.clientName} has been spotlighted on the Mentora homepage.`,
+        actionLink: "landing"
       });
     }
   };
 
-  const toggleFeaturedOnLanding = (id: string) => {
-    const updated = platformReviews.map((r) => {
-      if (r.id === id) {
-        const nextState = !r.featuredOnLanding;
-        if (nextState) {
-          notificationService.add({
-            target: "all",
-            type: "announcement",
-            title: "Featured Story Spotlighted on Homepage!",
-            message: `New client review for ${r.expertName} from ${r.clientName} has been spotlighted on the Mentora homepage.`,
-            actionLink: "landing"
-          });
-        }
-        return { ...r, featuredOnLanding: nextState };
-      }
-      return r;
-    });
-    syncPlatformReviews(updated);
-  };
-
-  const deletePlatformReview = (id: string) => {
-    if (confirm("Are you sure you want to reject/delete this review?")) {
-      const updated = platformReviews.filter((r) => r.id !== id);
-
-      // Purge this deleted review from all expert-specific review keys
-      try {
-        const keysToClean: string[] = [];
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith("expert_reviews_")) {
-            keysToClean.push(k);
-          }
-        }
-        keysToClean.forEach(k => {
-          try {
-            const raw = localStorage.getItem(k);
-            if (raw) {
-              const list = JSON.parse(raw);
-              if (Array.isArray(list)) {
-                const cleaned = list.filter((item: any) => item && item.id !== id);
-                if (cleaned.length !== list.length) {
-                  localStorage.setItem(k, JSON.stringify(cleaned));
-                  mongoDB.syncKv(k, cleaned);
-                }
-              }
-            }
-          } catch {}
-        });
-      } catch {}
-
-      syncPlatformReviews(updated);
-    }
+  const deletePlatformReview = async (id: string) => {
+    if (!confirm("Are you sure you want to reject/delete this review?")) return;
+    const res = await fetch(`/api/admin/reviews/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) { alert(`❌ ${json?.error || "Could not delete the review."}`); return; }
+    await loadPlatformReviews();
   };
 
   // ==============================================================
@@ -2260,7 +2112,8 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     return e.name.toLowerCase().includes(q) || (e.field && e.field.toLowerCase().includes(q)) || (e.company && e.company.toLowerCase().includes(q));
   });
 
-  const pendingReviewsCount = (Array.isArray(platformReviews) ? platformReviews : []).filter((r) => !r?.visibleToExpert).length;
+  // server count of pending reviews (accurate even when the list is paginated); badge updates on every load
+  const pendingReviewsCount = pendingReviewCount;
 
   const liveSessionsList = platformSessions.filter(s => !s.completed && !s.status?.toLowerCase().includes("complete") && (s.isLive || s.status?.toLowerCase().includes("live")));
   const scheduledSessionsList = platformSessions.filter(s => !s.completed && !s.status?.toLowerCase().includes("complete"));

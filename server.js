@@ -1693,318 +1693,190 @@ function calculateReviewAggregate(reviewsList) {
   return { avgRating: avg, reviewCount: valid.length };
 }
 
-// Helper: Find all reviews matching an expert from db.json and Supabase
-async function getExpertReviewsFromStores(expertId, expertEmail, expertName) {
-  const normId = (expertId || '').toLowerCase().trim();
-  const normEmail = (expertEmail || '').toLowerCase().trim();
-  const normName = (expertName || '').toLowerCase().trim();
-
-  let allReviews = [];
-
-  // Try Supabase reviews table first
+// ============================================================
+// REVIEWS (PDF 6.4 / 7.6 / 9.5 / E6) — table public.reviews (migration 20261126_01).
+// Client rates their own COMPLETED session → pending + hidden. Admin approves (visible to expert)
+// or deletes. Experts and the public only ever see approved reviews; ratings count approved only.
+// ============================================================
+const REVIEW_COLS = 'id, expert_id, expert_email, expert_name, client_id, client_email, client_name, session_id, rating, comment, status, visible_to_expert, featured_on_landing, approved_at, created_at';
+function toApiReview(r) {
+  if (!r) return r;
+  return {
+    ...r,
+    expertId: r.expert_id, expertEmail: r.expert_email, expertName: r.expert_name,
+    clientId: r.client_id, clientEmail: r.client_email, clientName: r.client_name,
+    sessionId: r.session_id, visibleToExpert: r.visible_to_expert, featuredOnLanding: r.featured_on_landing,
+    date: String(r.created_at || '').slice(0, 10)
+  };
+}
+function expertReviewFilter(q, expertId, expertEmail) {
+  const fId = safeKey(expertId); const fEmail = safeEmail(expertEmail);
+  if (fId && fEmail) return q.or(`expert_id.eq.${fId},expert_email.eq.${fEmail}`);
+  if (fId) return q.eq('expert_id', fId);
+  if (fEmail) return q.eq('expert_email', fEmail);
+  return null;
+}
+async function approvedExpertReviews(expertId, expertEmail, limit = 50) {
+  const q = expertReviewFilter(supabase.from('reviews').select(REVIEW_COLS).eq('visible_to_expert', true), expertId, expertEmail);
+  if (!q) return [];
+  const { data, error } = await q.order('created_at', { ascending: false }).limit(limit);
+  if (error) throw error;
+  return data || [];
+}
+async function completedSessionsCount(expertId) {
+  if (!expertId) return 0;
+  const { count } = await supabase.from('bookings').select('id', { count: 'exact', head: true }).eq('expert_id', String(expertId)).eq('status', 'completed');
+  return count || 0;
+}
+/** Recompute experts.rating / total_sessions from APPROVED reviews only. */
+async function recomputeExpertRating(expertId, expertEmail) {
   try {
-    // NOTE: the `reviews` table does not exist in the database yet (404) — see EGRESS_FIX_GUIDE.md.
-    let query = supabase.from('reviews').select(COLUMNS.REVIEW);
-    // F14: only plain ids/emails in the filter string.
-    const fId = safeKey(expertId);
-    const fEmail = safeEmail(expertEmail);
-    if (fId) query = query.or(fEmail ? `expert_id.eq.${fId},expert_email.ilike.${fEmail}` : `expert_id.eq.${fId}`);
-    else if (fEmail) query = query.ilike('expert_email', fEmail);
-    const { data: sbRevs, error } = await query.order('created_at', { ascending: false }).limit(500);
-    if (!error && Array.isArray(sbRevs)) {
-      allReviews = sbRevs;
-    }
-  } catch {}
-
-  // Merge with db.json reviews and db.kv.app_platform_reviews
-  try {
-    const dbPath = path.resolve(__dirname, 'db.json');
-    if (fs.existsSync(dbPath)) {
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const localRevs = [
-        ...(Array.isArray(db.reviews) ? db.reviews : []),
-        ...(Array.isArray(db.kv?.app_platform_reviews) ? db.kv.app_platform_reviews : [])
-      ];
-
-      const seenIds = new Set(allReviews.map(r => r.id));
-      for (const r of localRevs) {
-        if (!r || !r.id || seenIds.has(r.id)) continue;
-        const rId = (r.expert_id || r.expertId || '').toLowerCase().trim();
-        const rEmail = (r.expert_email || r.expertEmail || '').toLowerCase().trim();
-        const rName = (r.expert_name || r.expertName || '').toLowerCase().trim();
-
-        const match = (normId && rId && normId === rId) ||
-                      (normEmail && rEmail && normEmail === rEmail) ||
-                      (normName && rName && (normName === rName || normName.includes(rName) || rName.includes(normName)));
-
-        if (match) {
-          allReviews.push(r);
-          seenIds.add(r.id);
-        }
-      }
-    }
-  } catch {}
-
-  return allReviews;
+    const q = expertReviewFilter(supabase.from('reviews').select('rating').eq('visible_to_expert', true), expertId, expertEmail);
+    if (!q) return;
+    const { data } = await q.limit(5000);
+    const agg = calculateReviewAggregate(data || []);
+    const sessions = await completedSessionsCount(expertId);
+    const upd = { rating: agg.avgRating, total_sessions: sessions };
+    if (expertId) await supabase.from('experts').update(upd).eq('id', String(expertId));
+    else if (expertEmail) await supabase.from('experts').update(upd).eq('email', String(expertEmail).toLowerCase());
+    clearMemo('experts');
+  } catch (err) { console.warn('[reviews] rating recompute failed:', err.message); }
 }
 
-// Helper: Count completed sessions for an expert
-async function getExpertCompletedSessionsCount(expertId, expertEmail, expertName) {
-  const normId = (expertId || '').toLowerCase().trim();
-  const normEmail = (expertEmail || '').toLowerCase().trim();
-  const normName = (expertName || '').toLowerCase().trim();
-
-  const completedSessionIds = new Set();
-
-  // 1. Any session with a verified client review is completed by definition
-  try {
-    const reviews = await getExpertReviewsFromStores(expertId, expertEmail, expertName);
-    reviews.forEach(r => {
-      const sId = r.sessionId || r.session_id;
-      if (sId) completedSessionIds.add(String(sId).trim());
-    });
-  } catch {}
-
-  // 2. Check Supabase bookings
-  try {
-    let query = supabase.from('bookings').select('id, status');
-    if (expertId) query = query.eq('expert_id', expertId);
-    const { data: bData } = await query;
-    if (Array.isArray(bData)) {
-      bData.forEach(b => {
-        if (b.status?.toLowerCase() === 'completed') completedSessionIds.add(b.id);
-      });
-    }
-  } catch {}
-
-  // 2. Check db.json bookings, availabilities, and kv sessions
-  try {
-    const dbPath = path.resolve(__dirname, 'db.json');
-    if (fs.existsSync(dbPath)) {
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-
-      if (Array.isArray(db.bookings)) {
-        db.bookings.forEach(b => {
-          if (!b || !b.id) return;
-          const bId = (b.expertId || b.expert_id || '').toLowerCase().trim();
-          const bEmail = (b.expertEmail || b.expert_email || '').toLowerCase().trim();
-          const bName = (b.expertName || b.expert || '').toLowerCase().trim();
-          const match = (normId && bId && normId === bId) ||
-                        (normEmail && bEmail && normEmail === bEmail) ||
-                        (normName && bName && (normName === bName || normName.includes(bName) || bName.includes(normName)));
-          if (match && (b.status?.toLowerCase() === 'completed' || b.completed)) {
-            completedSessionIds.add(b.id);
-          }
-        });
-      }
-
-      if (db.kv && typeof db.kv === 'object') {
-        Object.keys(db.kv).forEach(k => {
-          if (k.startsWith('expert_accepted_sessions_') || k.startsWith('client_upcoming_')) {
-            const arr = db.kv[k];
-            if (Array.isArray(arr)) {
-              arr.forEach(s => {
-                if (!s || !s.id) return;
-                const isCompleted = s.status === 'Completed' || s.completed === true || s.status === 'COMPLETED';
-                if (!isCompleted) return;
-                const sId = (s.expertId || '').toLowerCase().trim();
-                const sEmail = (s.expertEmail || '').toLowerCase().trim();
-                const sName = (s.expert || s.expertName || '').toLowerCase().trim();
-                const match = (normId && sId && normId === sId) ||
-                              (normEmail && sEmail && normEmail === sEmail) ||
-                              (normName && sName && (normName === sName || normName.includes(sName) || sName.includes(normName)));
-                if (match) {
-                  completedSessionIds.add(s.id);
-                }
-              });
-            }
-          }
-        });
-      }
-    }
-  } catch {}
-
-  return completedSessionIds.size;
-}
-
-// Get Reviews
+// Public / expert view: approved reviews + aggregate (?featured=1 → landing testimonials)
 app.get('/api/reviews', async (req, res) => {
   try {
-    const { expertId, expertEmail, expertName } = req.query;
-    const reviews = await getExpertReviewsFromStores(expertId, expertEmail, expertName);
+    const { expertId, expertEmail, featured } = req.query;
+    if (featured) {
+      const { data, error } = await supabase.from('reviews').select(REVIEW_COLS).eq('featured_on_landing', true).eq('visible_to_expert', true).order('created_at', { ascending: false }).limit(12);
+      if (error) throw error;
+      res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+      return res.json({ success: true, reviews: (data || []).map(toApiReview) });
+    }
+    const reviews = await approvedExpertReviews(expertId, expertEmail);
     const { avgRating, reviewCount } = calculateReviewAggregate(reviews);
-    const completedConsultations = await getExpertCompletedSessionsCount(expertId, expertEmail, expertName);
-
-    res.json({
-      success: true,
-      reviews,
-      avgRating,
-      reviewCount,
-      completedConsultations
-    });
+    const completedConsultations = await completedSessionsCount(expertId);
+    res.json({ success: true, reviews: reviews.map(toApiReview), avgRating, reviewCount, completedConsultations });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[reviews] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load reviews.' });
   }
 });
 
-// Get Live Review Stats for an Expert
 app.get('/api/reviews/stats', async (req, res) => {
   try {
-    const { expertId, expertEmail, expertName } = req.query;
-    const reviews = await getExpertReviewsFromStores(expertId, expertEmail, expertName);
+    const { expertId, expertEmail } = req.query;
+    const reviews = await approvedExpertReviews(expertId, expertEmail, 5000);
     const { avgRating, reviewCount } = calculateReviewAggregate(reviews);
-    const completedConsultations = await getExpertCompletedSessionsCount(expertId, expertEmail, expertName);
-
-    res.json({
-      success: true,
-      avgRating,
-      reviewCount,
-      completedConsultations
-    });
+    res.json({ success: true, avgRating, reviewCount, completedConsultations: await completedSessionsCount(expertId) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Could not load review stats.' });
   }
 });
 
-// Submit Client Review for a Completed Consultation Session
-app.post('/api/reviews', async (req, res) => {
+// Client submits a rating for their own completed session (PDF E6 steps 1-4)
+app.post('/api/reviews', rateLimit('reviews', 20, 60_000), async (req, res) => {
   try {
-    const {
-      expertId,
-      expertEmail,
-      expertName,
-      clientId,
-      clientEmail,
-      clientName,
-      sessionId,
-      rating,
-      comment
-    } = req.body;
-
-    const numRating = Number(rating);
-    if (isNaN(numRating) || numRating < 1 || numRating > 5) {
-      return res.status(400).json({ success: false, error: 'Rating must be a number between 1 and 5' });
-    }
-
-    if (!sessionId) {
-      return res.status(400).json({ success: false, error: 'Completed session ID is required to submit a review' });
-    }
-
-    const normSessionId = String(sessionId).trim();
-    const normClientEmail = String(clientEmail || clientId || '').toLowerCase().trim();
-
-    // 1. Check for duplicate review for this session by this client
-    const existingReviews = await getExpertReviewsFromStores(expertId, expertEmail, expertName);
-    const isDuplicate = existingReviews.some(r => {
-      const sId = String(r.sessionId || r.session_id || '').trim();
-      const cEmail = String(r.clientEmail || r.client_email || r.clientId || r.client_id || '').toLowerCase().trim();
-      return sId === normSessionId && (cEmail === normClientEmail || !cEmail);
-    });
-
-    if (isDuplicate) {
-      return res.status(400).json({
-        success: false,
-        error: 'A review has already been submitted for this consultation session.'
-      });
-    }
-
-    // 2. Build review record
-    const reviewId = `rev-${Date.now()}`;
-    const newReview = {
-      id: reviewId,
-      expert_id: expertId || '',
-      expert_email: expertEmail || '',
-      expert_name: expertName || '',
-      client_id: clientId || '',
-      client_email: clientEmail || '',
-      client_name: clientName || 'Corporate Client',
-      session_id: normSessionId,
-      rating: Math.round(numRating),
-      comment: (comment || '').trim(),
-      created_at: new Date().toISOString(),
-      date: new Date().toISOString().split('T')[0],
-      // PDF 6.4 / E6: hidden from the expert until Admin approves it in Reviews Moderation.
-      status: 'pending',
-      visibleToExpert: false,
-      featuredOnLanding: false
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { sessionId, rating, comment } = req.body || {};
+    const numRating = Math.round(Number(rating));
+    if (!Number.isFinite(numRating) || numRating < 1 || numRating > 5) return res.status(400).json({ success: false, error: 'Rating must be a number between 1 and 5' });
+    const text = String(comment || '').trim();
+    if (!text) return res.status(400).json({ success: false, error: 'Please enter review comments.' });
+    if (!sessionId) return res.status(400).json({ success: false, error: 'Completed session ID is required to submit a review' });
+    const { data: bk } = await supabase.from('bookings').select('id, client_id, client_email, client_name, expert_id, expert_email, expert_name, status').eq('id', String(sessionId)).maybeSingle();
+    if (!bk) return res.status(404).json({ success: false, error: 'Session not found' });
+    if (caller.role !== 'admin' && !callerOwns(caller, bk.client_email, bk.client_id)) return res.status(403).json({ success: false, error: 'You can only review your own sessions.' });
+    if (String(bk.status).toLowerCase() !== 'completed') return res.status(409).json({ success: false, code: 'not_completed', error: 'You can rate a session after it is completed.' });
+    const row = {
+      id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      expert_id: bk.expert_id || '', expert_email: String(bk.expert_email || '').toLowerCase(), expert_name: bk.expert_name || '',
+      client_id: bk.client_id || '', client_email: String(bk.client_email || caller.email).toLowerCase(), client_name: String(req.body.clientName || bk.client_name || '').slice(0, 120),
+      session_id: bk.id, rating: numRating, comment: text.slice(0, 4000), status: 'pending', visible_to_expert: false, featured_on_landing: false
     };
-
-    // 3. Save to Supabase reviews table if available
-    try {
-      await supabase.from('reviews').insert(newReview);
-    } catch (sbErr) {
-      console.warn('[REVIEWS] Supabase table note:', sbErr.message);
+    const { data, error } = await supabase.from('reviews').insert(row).select(REVIEW_COLS).single();
+    if (error) {
+      if (error.code === '23505') return res.status(409).json({ success: false, code: 'duplicate', error: 'A review has already been submitted for this consultation session.' });
+      throw error;
     }
-
-    // 4. Save to db.json (db.reviews and db.kv.app_platform_reviews)
-    const dbPath = path.resolve(__dirname, 'db.json');
-    let db = {};
-    if (fs.existsSync(dbPath)) {
-      db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-    }
-
-    if (!Array.isArray(db.reviews)) db.reviews = [];
-    db.reviews.unshift(newReview);
-
-    if (!db.kv) db.kv = {};
-    if (!Array.isArray(db.kv.app_platform_reviews)) db.kv.app_platform_reviews = [];
-    db.kv.app_platform_reviews.unshift({
-      ...newReview,
-      expertName: expertName || newReview.expert_name,
-      expertEmail: expertEmail || newReview.expert_email,
-      clientName: clientName || newReview.client_name,
-      clientEmail: clientEmail || newReview.client_email,
-      sessionId: normSessionId
-    });
-
-    // 5. Calculate new dynamic aggregate
-    const allExpertReviews = [...existingReviews, newReview];
-    const { avgRating, reviewCount } = calculateReviewAggregate(allExpertReviews);
-    let completedConsultations = await getExpertCompletedSessionsCount(expertId, expertEmail, expertName);
-    if (completedConsultations === 0) completedConsultations = 1; // session was completed
-
-    // 6. Update expert in db.json
-    if (Array.isArray(db.experts)) {
-      db.experts.forEach(exp => {
-        const matches = (expertId && exp.id === expertId) ||
-                        (expertEmail && exp.email?.toLowerCase().trim() === expertEmail.toLowerCase().trim()) ||
-                        (expertName && exp.name?.toLowerCase().trim() === expertName.toLowerCase().trim());
-        if (matches) {
-          exp.rating = avgRating;
-          exp.sessions = completedConsultations;
-          exp.total_sessions = completedConsultations;
-        }
-      });
-    }
-
-    fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
-
-    // 7. Update expert in Supabase
-    try {
-      if (expertId) {
-        await supabase
-          .from('experts')
-          .update({ rating: avgRating, total_sessions: completedConsultations })
-          .eq('id', expertId);
-      } else if (expertEmail) {
-        await supabase
-          .from('experts')
-          .update({ rating: avgRating, total_sessions: completedConsultations })
-          .ilike('email', expertEmail);
-      }
-    } catch (sbUpdateErr) {
-      console.warn('[REVIEWS] Supabase expert rating update note:', sbUpdateErr.message);
-    }
-
-    res.json({
-      success: true,
-      review: newReview,
-      avgRating,
-      reviewCount,
-      completedConsultations
-    });
+    // admin bell: "needs moderation" (PDF 6.4)
+    supabase.from('notifications').insert({ user_id: 'admin', user_role: 'admin', target: 'admin', type: 'review', title: 'New Client Review Awaiting Moderation',
+      message: `${row.client_name || 'A client'} rated ${row.expert_name || 'an expert'} ${numRating}★.`, link: 'owner', is_read: false }).then(() => {}, () => {});
+    res.json({ success: true, review: toApiReview(data) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[reviews] submit failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save your review. Please try again.' });
+  }
+});
+
+// ---- Admin moderation desk (PDF 9.5) ----
+async function requireAdmin(req, res) {
+  const caller = await requireCaller(req, res);
+  if (!caller) return null;
+  if (caller.role !== 'admin') { res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' }); return null; }
+  return caller;
+}
+app.get('/api/admin/reviews', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    let q = supabase.from('reviews').select(REVIEW_COLS).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit);
+    if (req.query.status === 'pending' || req.query.status === 'approved') q = q.eq('status', req.query.status);
+    if (req.query.before) q = q.lt('created_at', String(req.query.before));
+    const [{ data, error }, pending] = await Promise.all([
+      q,
+      supabase.from('reviews').select('id', { count: 'exact', head: true }).eq('status', 'pending')
+    ]);
+    if (error) throw error;
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, reviews: (data || []).map(toApiReview), pendingCount: pending.count || 0, nextBefore: data && data.length === limit ? data[data.length - 1].created_at : null });
+  } catch (err) {
+    console.error('[reviews] admin list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load reviews.' });
+  }
+});
+app.patch('/api/admin/reviews/:id', async (req, res) => {
+  try {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    const { visibleToExpert, featuredOnLanding } = req.body || {};
+    const { data: cur } = await supabase.from('reviews').select(REVIEW_COLS).eq('id', req.params.id).maybeSingle();
+    if (!cur) return res.status(404).json({ success: false, error: 'Review not found' });
+    const patch = {};
+    if (typeof visibleToExpert === 'boolean') {
+      patch.visible_to_expert = visibleToExpert;
+      patch.status = visibleToExpert ? 'approved' : 'pending';
+      patch.approved_at = visibleToExpert ? new Date().toISOString() : null;
+      patch.approved_by = visibleToExpert ? admin.email : null;
+    }
+    if (typeof featuredOnLanding === 'boolean') patch.featured_on_landing = featuredOnLanding;
+    if (!Object.keys(patch).length) return res.status(400).json({ success: false, error: 'Nothing to update' });
+    const { data, error } = await supabase.from('reviews').update(patch).eq('id', cur.id).select(REVIEW_COLS).single();
+    if (error) throw error;
+    if (typeof visibleToExpert === 'boolean' && visibleToExpert !== cur.visible_to_expert) {
+      await recomputeExpertRating(cur.expert_id, cur.expert_email);
+      if (visibleToExpert) {
+        await supabase.from('notifications').insert({ user_id: cur.expert_email || cur.expert_id, user_role: 'expert', target: 'expert', type: 'review',
+          title: 'Client Review Approved & Published!', message: `${cur.client_name || 'A client'}'s ${cur.rating}★ review is now on your profile.`, link: 'expert', is_read: false }).then(() => {}, () => {});
+      }
+    }
+    res.json({ success: true, review: toApiReview(data) });
+  } catch (err) {
+    console.error('[reviews] moderation failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not update the review.' });
+  }
+});
+app.delete('/api/admin/reviews/:id', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const { data, error } = await supabase.from('reviews').delete().eq('id', req.params.id).select('expert_id, expert_email, visible_to_expert');
+    if (error) throw error;
+    if (!data || !data.length) return res.status(404).json({ success: false, error: 'Review not found' });
+    if (data[0].visible_to_expert) await recomputeExpertRating(data[0].expert_id, data[0].expert_email);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Could not delete the review.' });
   }
 });
 

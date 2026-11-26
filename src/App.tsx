@@ -5516,73 +5516,33 @@ function ClientPage({
         featuredOnLanding: false
       };
 
-      // 1. Submit to server API
-      try {
-        await fetch("/api/reviews", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            expertId: targetExp?.id || "",
-            expertEmail: targetExp?.email || "",
-            expertName: targetExp?.name || reviewExpertName,
-            clientId: clientProfile?.id || clientProfile?.email || "client-1",
-            clientEmail: clientProfile?.email || "",
-            clientName: clientProfile?.name || "Corporate Client",
-            sessionId: effectiveSessionId,
-            rating: reviewRating,
-            comment: reviewComment.trim()
-          })
-        });
-      } catch (apiErr) {
-        console.warn("Server reviews API sync note:", apiErr);
-      }
-
-      // 2. Update local stores
-      const updated = [newRev, ...current];
-      localStorage.setItem("app_platform_reviews", JSON.stringify(updated));
-      mongoDB.syncKv("app_platform_reviews", updated);
-
-      // 3. Calculate new dynamic average rating
-      const expReviews = updated.filter((r: any) => 
-        (targetExp?.id && (r.expertId === targetExp.id || r.expert_id === targetExp.id)) ||
-        (targetExp?.email && r.expertEmail?.toLowerCase() === targetExp.email.toLowerCase()) ||
-        (r.expertName?.toLowerCase() === reviewExpertName.toLowerCase())
-      );
-      const validRatings = expReviews.map((r: any) => Number(r.rating)).filter((n: number) => !isNaN(n) && n >= 1 && n <= 5);
-      const newAvgRating = validRatings.length > 0 
-        ? Math.round((validRatings.reduce((a, b) => a + b, 0) / validRatings.length) * 10) / 10 
-        : 0.0;
-      const newReviewCount = validRatings.length;
-
-      // 4. Update in-place on targetExp object if present
-      if (targetExp) {
-        targetExp.rating = newAvgRating;
-        targetExp.sessions = Math.max(1, (targetExp.sessions || 0) + (reviewSessionId ? 0 : 1));
-        targetExp.reviewCount = newReviewCount;
-      }
-
-      // 5. Update local expert profiles in storage
-      try {
-        const storedExpert = localStorage.getItem("current_logged_in_expert");
-        if (storedExpert) {
-          const parsed = JSON.parse(storedExpert);
-          const matches = (targetExp?.id && parsed.id === targetExp.id) ||
-                          (targetExp?.email && parsed.email?.toLowerCase().trim() === targetExp.email.toLowerCase().trim()) ||
-                          (parsed.name?.toLowerCase().trim() === reviewExpertName.toLowerCase().trim());
-          if (matches) {
-            parsed.rating = newAvgRating;
-            parsed.sessions = Math.max(1, (parsed.sessions || 0) + (reviewSessionId ? 0 : 1));
-            parsed.reviewCount = newReviewCount;
-            localStorage.setItem("current_logged_in_expert", JSON.stringify(parsed));
-          }
+      // 1. Submit to the server (table public.reviews). The server checks the session belongs to
+      //    this client and is completed, stores it pending + hidden, and notifies Admin (PDF 6.4/E6).
+      //    The rating shown on profiles is recomputed on the server from APPROVED reviews only.
+      const apiRes = await fetch("/api/reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientName: clientProfile?.name || "",
+          sessionId: effectiveSessionId,
+          rating: reviewRating,
+          comment: reviewComment.trim()
+        })
+      });
+      const apiJson: any = await apiRes.json().catch(() => ({}));
+      if (!apiRes.ok || !apiJson?.success) {
+        if (apiJson?.code === "duplicate") {
+          setUpcoming(prev => prev.map(b => (b.id === effectiveSessionId ? { ...b, reviewed: true } : b)));
         }
-      } catch {}
+        alert(`⚠️ ${apiJson?.error || "Your review could not be saved. Please try again."}`);
+        return;
+      }
 
-      // 6. Dispatch cross-component real-time events
+      // 2. Local copy (cache only; the server is the source of truth)
+      const updated = [{ ...newRev, id: apiJson.review?.id || newRev.id }, ...current];
+      localStorage.setItem("app_platform_reviews", JSON.stringify(updated));
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("app_platform_reviews_updated", { detail: updated }));
-        window.dispatchEvent(new Event("storage"));
-        window.dispatchEvent(new CustomEvent("mongo_kv_updated", { detail: { key: "app_platform_reviews" } }));
       }
 
       // Mark the completed session as reviewed in client portal upcoming list
@@ -5599,13 +5559,7 @@ function ClientPage({
       });
 
       // Real-time notifications for review submission
-      notificationService.add({
-        target: "admin",
-        type: "review",
-        title: "New Client Review Awaiting Moderation",
-        message: `${clientProfile?.name || "Client"} submitted a ${reviewRating}★ review for "${reviewExpertName}". It needs moderation in Client Reviews before the expert can see it.`,
-        actionLink: "owner"
-      });
+      // (the Admin "awaiting moderation" notification is created on the server)
       notificationService.add({
         target: "client",
         recipientId: clientProfile?.email,
@@ -7714,10 +7668,28 @@ function ExpertPage({
     setRequests(currentReqs);
 
     setReviews(getApprovedPlatformReviews());
+    // Authoritative list: approved reviews from the server (PDF 7.6) — the local list above is
+    // only an instant first paint / offline fallback.
+    const loadServerReviews = async () => {
+      try {
+        const p = new URLSearchParams();
+        if (expertProfile?.id) p.set('expertId', String(expertProfile.id));
+        if (expertProfile?.email) p.set('expertEmail', String(expertProfile.email).toLowerCase());
+        if (!p.toString()) return;
+        const res = await fetch(`/api/reviews?${p.toString()}`);
+        if (!res.ok) return;
+        const json = await res.json();
+        if (Array.isArray(json?.reviews)) {
+          setReviews(json.reviews.map((r: any) => ({ id: r.id, from: r.clientName || 'Client', note: r.comment || '', stars: r.rating || 5, date: r.date || '' })));
+        }
+      } catch {}
+    };
+    loadServerReviews();
 
     // Real-time listener: when client submits or Admin approves/toggles reviews or documents, update Expert Portal immediately
     const handleExpertUpdates = async () => {
       setReviews(getApprovedPlatformReviews());
+      loadServerReviews();
       const localReqs = getExpertSessionRequests();
       setRequests(prev => {
         const map = new Map<string, any>();
