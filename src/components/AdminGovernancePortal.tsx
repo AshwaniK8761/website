@@ -1923,7 +1923,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
     if (!item) return;
     onUpdateExpertMarkup(id, item.base, item.markup);
     confetti({ particleCount: 40, spread: 40, origin: { y: 0.5 } });
-    alert(`✅ Saved Pricing Rule to MongoDB! Client Price updated to ₹${item.base + item.markup}/hr (Base ₹${item.base} + Admin Profit ₹${item.markup}).`);
+    alert(`✅ Saved Pricing Rule! Client Price updated to ₹${item.base + item.markup}/hr (Base ₹${item.base} + Admin Profit ₹${item.markup}).`);
   };
 
   const handleApprove = async (id: string) => {
@@ -2486,7 +2486,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                 <span className="text-xs font-bold">Public Portal Sync</span>
               </div>
               <p className={`text-[11px] leading-relaxed ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                All changes made in this governance console synchronize to MongoDB and reflect immediately on the client site.
+                All changes made in this governance console are saved in Supabase and reflect immediately on the client site.
               </p>
               <button
                 onClick={() => setPage("client")}
@@ -3026,7 +3026,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                     onBlur={(ev) => {
                                       if (ev.target.value && onUpdatePhotoUrl) {
                                         onUpdatePhotoUrl(e.id, ev.target.value);
-                                        alert(`✅ Updated photo URL for ${e.name}! Saved to MongoDB.`);
+                                        alert(`✅ Updated photo URL for ${e.name}! Saved.`);
                                       }
                                     }}
                                     placeholder="Paste photo URL..."
@@ -4210,7 +4210,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   Database & Cluster Diagnostics
                 </h1>
                 <p className={`text-xs sm:text-sm mt-1 ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                  Live state of MongoDB Atlas collections, active sessions, and disaster recovery controls.
+                  Live state of the Supabase tables, active sessions and connection health.
                 </p>
               </div>
 
@@ -4238,18 +4238,18 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                 <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: T.lineInk }}>
                   <div className="flex items-center gap-2">
                     <Database className={`w-5 h-5 ${isLight ? "text-emerald-700" : "text-emerald-400"}`} />
-                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>MongoDB Atlas Connection Setup</h3>
+                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Supabase Connection</h3>
                   </div>
                   <button
                     onClick={onOpenMongoModal}
                     className="text-xs px-3.5 py-1.5 rounded-lg font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-all cursor-pointer shadow"
                   >
-                    Configure URI / Connection String
+                    Supabase Connection & Test
                   </button>
                 </div>
 
                 <p className={`text-xs leading-relaxed ${isLight ? "text-slate-700" : "text-slate-300"}`}>
-                  The application is configured to run seamlessly against local in-memory storage with optional direct sync to any cloud MongoDB Atlas cluster (<code className={isLight ? "text-amber-800 font-semibold" : "text-amber-300"}>mongodb+srv://...</code>).
+                  All data lives in Supabase (PostgreSQL + Storage). The browser talks to the server API; the server uses the service-role key.
                 </p>
 
                 <div className="flex flex-wrap gap-3 pt-2">

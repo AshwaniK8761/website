@@ -678,13 +678,12 @@ export const mongoDB = {
     }
   },
 
-  // MongoDB URI (not used anymore)
-  getMongoUri(): string {
-    return localStorage.getItem('mongo_uri') || '';
-  },
-
-  setMongoUri(uri: string) {
-    localStorage.setItem('mongo_uri', uri);
+  /** PDF 16: Supabase project URL + masked browser (anon) key for the connection panel. */
+  getSupabaseConfig(): { url: string; maskedKey: string } {
+    const url = String(import.meta.env.VITE_SUPABASE_URL || '');
+    const key = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '');
+    const maskedKey = key ? `${key.slice(0, 6)}…${key.slice(-4)} (${key.length} chars)` : '';
+    return { url, maskedKey };
   },
 
   // Additional methods for compatibility
@@ -1047,4 +1046,21 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key === 'platform_fee_updated_at') window.dispatchEvent(new CustomEvent('platform_fee_updated'));
   });
+}
+
+// PDF 2 / 16 event names: supabase_db_updated / supabase_kv_updated. The code base historically
+// fires and listens to mongo_db_updated / mongo_kv_updated; both spellings are kept in step so
+// every listener (old or new) hears every change. A flag prevents echo loops.
+if (typeof window !== 'undefined') {
+  const pairs: Array<[string, string]> = [['mongo_db_updated', 'supabase_db_updated'], ['mongo_kv_updated', 'supabase_kv_updated']];
+  let relaying = false;
+  for (const [a, b] of pairs) {
+    const relay = (to: string) => (e: Event) => {
+      if (relaying) return;
+      relaying = true;
+      try { window.dispatchEvent(new CustomEvent(to, { detail: (e as CustomEvent).detail })); } finally { relaying = false; }
+    };
+    window.addEventListener(a, relay(b));
+    window.addEventListener(b, relay(a));
+  }
 }

@@ -1054,7 +1054,7 @@ function AIChatbotWidget({
           ...prev,
           {
             sender: "ai",
-            text: `⚠️ Not Available in MongoDB Database: Currently, no verified expert is registered for "${userText}". Would you like our Admin Governance Desk to onboard a senior professional in this field?`,
+            text: `⚠️ Not available in our expert directory: Currently, no verified expert is registered for "${userText}". Would you like our Admin Governance Desk to onboard a senior professional in this field?`,
             experts: []
           }
         ]);
@@ -1063,7 +1063,7 @@ function AIChatbotWidget({
           ...prev,
           {
             sender: "ai",
-            text: `I searched our live MongoDB database for "${userText}". Found ${rankedExperts.length} expert(s), ranked by Highest Rating ⭐ and Most Affordable Price 💰:`,
+            text: `I searched our live expert directory for "${userText}". Found ${rankedExperts.length} expert(s), ranked by Highest Rating ⭐ and Most Affordable Price 💰:`,
             experts: rankedExperts
           }
         ]);
@@ -1188,7 +1188,7 @@ function AIChatbotWidget({
             {loading && (
               <div className={`flex items-center gap-2 font-medium italic text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                 <div className="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
-                <span>Searching MongoDB Atlas and ranking experts...</span>
+                <span>Searching the expert directory and ranking experts...</span>
               </div>
             )}
             <div ref={messagesEndRef} />
@@ -1256,58 +1256,50 @@ function AIChatbotWidget({
 /* ---------------------------------------------------------------
    MONGODB STATUS & ATLAS CONNECTION SETUP MODAL
 ---------------------------------------------------------------- */
-function MongoDBSetupModal({ onClose }: { onClose: () => void }) {
-  const [uri, setUri] = useState(mongoDB.getMongoUri());
-
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    mongoDB.setMongoUri(uri);
-    alert("MongoDB Atlas Connection URI saved successfully! All platform collections synced.");
-    onClose();
+// PDF 16 / 9.8: Supabase connection panel — project URL with masked key, live connection test,
+// status. (Read-only by design: the URL and keys are server environment variables; letting a
+// browser change them would be a security hole. See .env.example / SETUP_CHECKLIST.md.)
+function SupabaseSetupModal({ onClose }: { onClose: () => void }) {
+  const cfg = mongoDB.getSupabaseConfig();
+  const [status, setStatus] = useState<{ state: 'idle' | 'testing' | 'ok' | 'fail'; detail?: string }>({ state: 'idle' });
+  const testConnection = async () => {
+    setStatus({ state: 'testing' });
+    const t0 = performance.now();
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      const json = await res.json().catch(() => ({}));
+      const ms = Math.round(performance.now() - t0);
+      setStatus(res.ok && json?.database === 'connected' ? { state: 'ok', detail: `API + database reachable (${ms} ms)` } : { state: 'fail', detail: json?.error || `HTTP ${res.status}` });
+    } catch (e: any) {
+      setStatus({ state: 'fail', detail: e?.message || 'Network error' });
+    }
   };
-
+  useEffect(() => { testConnection(); }, []);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
       <div className="w-full max-w-xl p-6 rounded-2xl shadow-2xl space-y-5 border border-white/15 backdrop-blur-2xl bg-[#0B111A] text-white" style={{ ...body }}>
         <div className="flex justify-between items-center pb-3 border-b border-white/10">
           <div className="flex items-center gap-2">
             <Database size={20} className="text-amber-400" />
-            <span style={{ ...display }} className="text-xl font-bold text-white">MongoDB Atlas Connection & Schema Desk</span>
+            <span style={{ ...display }} className="text-xl font-bold text-white">Supabase Connection</span>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-full bg-white/10 text-slate-400 hover:text-white cursor-pointer"><X size={16} /></button>
         </div>
-
-        <div className="p-3.5 rounded-xl text-xs flex items-center justify-between bg-emerald-950/40 border border-emerald-500/30 text-emerald-300">
-          <span className="font-semibold flex items-center gap-1.5"><Check size={16} className="text-emerald-400" /> MongoDB Atlas Status: Active & Connected</span>
-          <span className="font-mono text-[10px] bg-white/10 px-2 py-0.5 rounded border border-white/15 text-slate-200">db: silver_workforce</span>
+        <div className={`p-3.5 rounded-xl text-xs flex items-center justify-between border ${status.state === 'ok' ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300' : status.state === 'fail' ? 'bg-red-950/40 border-red-500/30 text-red-300' : 'bg-white/5 border-white/10 text-slate-300'}`}>
+          <span className="font-semibold flex items-center gap-1.5">
+            {status.state === 'ok' ? <Check size={16} className="text-emerald-400" /> : <Database size={16} />}
+            {status.state === 'testing' ? 'Testing connection…' : status.state === 'ok' ? 'Connected' : status.state === 'fail' ? 'Not connected' : 'Status unknown'}
+          </span>
+          <span className="font-mono text-[10px] text-slate-300">{status.detail || ''}</span>
         </div>
-
-        <form onSubmit={handleSave} className="space-y-4">
-          <div>
-            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">MongoDB Connection String (URI)</label>
-            <input
-              type="text"
-              required
-              value={uri}
-              onChange={(e) => setUri(e.target.value)}
-              className="w-full mt-1.5 p-3 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-white font-mono focus:border-amber-500/60"
-            />
-          </div>
-
-          <div className="space-y-2 text-xs text-slate-300 bg-[#070C15] p-3.5 rounded-xl border border-white/10">
-            <p className="font-bold text-white">How to connect your own MongoDB Atlas Database:</p>
-            <ol className="list-decimal pl-4 space-y-1 text-[11px] text-slate-400">
-              <li>Sign in to <a href="https://www.mongodb.com/cloud/atlas" target="_blank" rel="noreferrer" className="text-amber-400 underline font-bold">MongoDB Atlas Cloud</a>.</li>
-              <li>Create a database cluster named <code className="bg-white/10 px-1 py-0.5 rounded text-amber-300 font-mono">silver_workforce</code>.</li>
-              <li>Copy your Connection String: <code className="bg-white/10 px-1 py-0.5 rounded text-cyan-300 font-mono">mongodb+srv://&lt;username&gt;:&lt;password&gt;@cluster0.mongodb.net/silver_workforce</code>.</li>
-              <li>Paste your URI above and click <strong>"Save Connection URI"</strong>.</li>
-            </ol>
-          </div>
-
-          <Button3D full type="submit" variant="brass">
-            <Save size={14} /> Save Connection URI
-          </Button3D>
-        </form>
+        <div className="space-y-2 text-xs">
+          <div><span className="text-slate-400">Project URL: </span><span className="font-mono text-amber-300 break-all">{cfg.url || '(not set)'}</span></div>
+          <div><span className="text-slate-400">Browser key (anon): </span><span className="font-mono text-slate-200">{cfg.maskedKey || '(not set)'}</span></div>
+          <div className="text-[11px] text-slate-500">The service-role key is server-only and is never sent to the browser. Change these values in the server environment (Vercel → Settings → Environment Variables), then redeploy.</div>
+        </div>
+        <Button3D full type="button" variant="brass" onClick={testConnection}>
+          <RefreshCw size={14} /> Test Connection
+        </Button3D>
       </div>
     </div>
   );
@@ -4772,7 +4764,7 @@ function AuthPage({
             </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
+          <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
             {mode === "signup" && (
               <div>
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Full Name</label>
@@ -4915,6 +4907,17 @@ function AuthPage({
                       className="w-full mt-1.5 px-3 py-2 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-amber-400 font-bold font-mono"
                     />
                   </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-400">Professional Bio</label>
+                  <textarea
+                    value={bio}
+                    onChange={(e) => setBio(e.target.value)}
+                    rows={3}
+                    maxLength={2000}
+                    placeholder="e.g. Former CFO with 30 years in corporate tax and audit."
+                    className="w-full mt-1.5 px-3 py-2 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-white"
+                  />
                 </div>
               </div>
             )}
@@ -8467,6 +8470,7 @@ function ExpertPage({
 
     if (!rawUrl) {
       setMeetLinkErrors(prev => ({ ...prev, [sessId]: "Please enter or paste a valid Google Meet link before sending." }));
+      alert("⚠️ Please enter or paste a valid Google Meet link before sending.");
       return;
     }
 
@@ -8481,6 +8485,7 @@ function ExpertPage({
         ...prev,
         [sessId]: "Please enter a valid Google Meet link (e.g. https://meet.google.com/xxx-yyyy-zzz)"
       }));
+      alert("⚠️ Please enter a valid Google Meet link (e.g. https://meet.google.com/xxx-yyyy-zzz).");
       return;
     }
 
@@ -11790,7 +11795,7 @@ export default function App() {
     }).catch(() => {});
 
     confetti({ particleCount: 70, spread: 60, origin: { y: 0.5 } });
-    alert(`✅ Admin Approval Complete!\nExpert "${item.name}" approved. PDF documents verified. Added to MongoDB & live on Client Page.`);
+    alert(`✅ Admin Approval Complete!\nExpert "${item.name}" approved. PDF documents verified. Saved in Supabase & live on Client Page.`);
   };
 
   const handleResetPendingQueue = async () => {
@@ -12215,9 +12220,9 @@ export default function App() {
         />
       )}
 
-      {/* MongoDB Setup & Status Modal */}
+      {/* Supabase connection modal */}
       {showMongoModal && (
-        <MongoDBSetupModal onClose={() => setShowMongoModal(false)} />
+        <SupabaseSetupModal onClose={() => setShowMongoModal(false)} />
       )}
 
       {/* Full Profile Dossier Modal */}

@@ -510,7 +510,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                 ? 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
                 : 'bg-slate-900/60 hover:bg-slate-800 text-slate-300 border-white/10'
             }`}
-            title="Refresh from MongoDB"
+            title="Refresh from Supabase"
           >
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             <span className="hidden sm:inline">Sync</span>
@@ -582,7 +582,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           <p className={`text-2xl font-black mt-2 font-mono ${isLight ? 'text-slate-900' : 'text-white'}`}>
             {stats.total}
           </p>
-          <p className="text-[10px] text-slate-500 mt-1">Live in MongoDB</p>
+          <p className="text-[10px] text-slate-500 mt-1">Live in Supabase</p>
         </div>
 
         <div
@@ -977,7 +977,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                     {editingArticleId ? 'Edit Article & Insight' : 'Create New Article / Blog'}
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    All updates persist to MongoDB and reflect immediately on public Mentora.
+                    All updates are saved in Supabase and reflect immediately on public Mentora.
                   </p>
                 </div>
               </div>
