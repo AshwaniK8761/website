@@ -711,6 +711,14 @@ export const mongoDB = {
     if (result.success) {
       platformFeeSavedAt = Date.now();
       writeStored('project_review_platform_fee', { feeType, feeValue });
+      // PDF 9.11: open booking / request modals recalculate totals. Same tab: window event;
+      // other tabs of this browser: storage key (relayed below). Other browsers fetch the fee
+      // from /api/platform-settings each time a modal opens.
+      if (typeof window !== 'undefined') {
+        const detail = result.config || result.platformCharge || { feeType, feeValue };
+        window.dispatchEvent(new CustomEvent('platform_fee_updated', { detail }));
+        try { localStorage.setItem('platform_fee_updated_at', String(Date.now())); } catch {}
+      }
     }
     return result;
   },
@@ -1032,4 +1040,11 @@ export async function getDocFile(doc: any, fallback?: any): Promise<string> {
   const fallbackValue = fallback?.fileData || fallback?.url || '';
   if (fallbackValue) return fallbackValue;
   return '';
+}
+
+// Relay a fee change made in another tab of this browser as the same window event (PDF 9.11).
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'platform_fee_updated_at') window.dispatchEvent(new CustomEvent('platform_fee_updated'));
+  });
 }
