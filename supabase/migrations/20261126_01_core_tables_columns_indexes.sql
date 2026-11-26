@@ -69,9 +69,9 @@ alter table public.bookings add column if not exists payout_at timestamptz;
 alter table public.bookings add column if not exists idempotency_key text;
 create unique index if not exists uq_bookings_idempotency on public.bookings (idempotency_key) where idempotency_key is not null;
 create index if not exists idx_bookings_client_created on public.bookings (client_id, created_at desc);
-create index if not exists idx_bookings_client_email_created on public.bookings (lower(client_email), created_at desc);
+create index if not exists idx_bookings_client_email_created on public.bookings (client_email, created_at desc);   -- emails are stored lower-case; API filters use eq
 create index if not exists idx_bookings_expert_created on public.bookings (expert_id, created_at desc);
-create index if not exists idx_bookings_expert_email_created on public.bookings (lower(expert_email), created_at desc);
+create index if not exists idx_bookings_expert_email_created on public.bookings (expert_email, created_at desc);
 create index if not exists idx_bookings_payout_due on public.bookings (created_at desc) where payout_transferred = false and status in ('completed','live','accepted');
 -- one ACTIVE booking per slot (double-booking guard at the database level)
 do $$ begin

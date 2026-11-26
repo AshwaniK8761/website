@@ -80,7 +80,8 @@ import {
 import {
   fetchWalletBalance,
   depositWallet,
-  deductWallet
+  deductWallet,
+  recordWalletTransaction
 } from "./services/walletService";
 
 import mentoraLogoHorizontalLight from "./assets/mentora-logo-horizontal-light.png";
@@ -7651,6 +7652,12 @@ function ExpertPage({
 
     const savedWall = localStorage.getItem(walletKey);
     setWalletBalance((savedWall !== null && savedWall !== "6850") ? Number(savedWall) : 0);
+    // Authoritative balance = server wallet ledger (session payouts and Project Review payouts land there)
+    if (expertProfile?.email) {
+      fetchWalletBalance(String(expertProfile.id || ''), String(expertProfile.email)).then(r => {
+        if (r && Number.isFinite(Number(r.balance))) { setWalletBalance(Number(r.balance)); try { localStorage.setItem(walletKey, String(r.balance)); } catch {} }
+      }).catch(() => {});
+    }
 
     const savedTrend = localStorage.getItem(trendKey);
     if (savedTrend) {
@@ -8621,20 +8628,35 @@ function ExpertPage({
       }
     } catch {}
 
-    // 3. Update earnings & wallet balance once link is sent (if not already counted)
+    // 3. Expert earning (PDF 7.4): credited on the SERVER ledger exactly once per session
+    //    (POST /api/bookings/:id/payout → credit_session_payout, key "payout:<booking>"); Admin
+    //    "Disburse Payout" uses the same key, so the session can never be paid twice.
     if (!session.meetUrl) {
-      const newEarnings = earnings + payout;
-      const newWallet = walletBalance + payout;
-      setEarnings(newEarnings);
+      let credited = 0;
+      let serverBalance: number | null = null;
+      try {
+        const pr = await fetch(`/api/bookings/${encodeURIComponent(sessId)}/payout`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'meet-link' })
+        });
+        const pj: any = await pr.json().catch(() => ({}));
+        if (pr.ok && pj?.success) {
+          credited = pj.credited ? Number(pj.amount) || 0 : 0;
+          serverBalance = Number(pj.expert_balance);
+        } else if (pj?.code === 'migration_missing') {
+          credited = payout; // database migration not installed yet: previous local-only behaviour
+        }
+      } catch {}
+      if (credited > 0) {
+        const newEarnings = earnings + credited;
+        setEarnings(newEarnings);
+        localStorage.setItem(earningsKey, String(newEarnings));
+        const updatedTrend = trendData.map((t, idx) => (idx === 3 ? { ...t, amount: t.amount + credited } : t));
+        setTrendData(updatedTrend);
+        localStorage.setItem(trendKey, JSON.stringify(updatedTrend));
+      }
+      const newWallet = serverBalance !== null && Number.isFinite(serverBalance) ? serverBalance : walletBalance + credited;
       setWalletBalance(newWallet);
-      localStorage.setItem(earningsKey, String(newEarnings));
       localStorage.setItem(walletKey, String(newWallet));
-
-      const updatedTrend = trendData.map((t, idx) => 
-        idx === 3 ? { ...t, amount: t.amount + payout } : t
-      );
-      setTrendData(updatedTrend);
-      localStorage.setItem(trendKey, JSON.stringify(updatedTrend));
     }
 
     // 4. Sync exact Google Meet link to Admin Meeting & Session OPS Desk
@@ -9182,15 +9204,22 @@ function ExpertPage({
 
   const handleDecline = handleDeclineRequest;
 
-  const handleWithdraw = () => {
+  const handleWithdraw = async () => {
     if (walletBalance <= 0) {
       alert("⚠️ No earnings available for withdrawal yet. Complete client consultation sessions to earn payouts!");
       return;
     }
 
     const withdrawAmt = walletBalance;
-    setWalletBalance(0);
-    localStorage.setItem(walletKey, "0");
+    // Simulated bank transfer (PDF 21 [sim]) recorded as a ledger DEBIT so the server balance agrees.
+    const res = await recordWalletTransaction({
+      userId: String(expertProfile?.id || ''), userEmail: String(expertProfile?.email || ''), userRole: 'expert',
+      amount: withdrawAmt, type: 'DEBIT', description: 'Bank payout (simulated)',
+      idempotencyKey: `withdraw-${Date.now()}`
+    });
+    if (!res.success) { alert(`⚠️ Withdrawal failed: ${res.error || 'server error'}`); return; }
+    setWalletBalance(res.newBalance);
+    localStorage.setItem(walletKey, String(res.newBalance));
 
     notificationService.add({
       target: "expert",

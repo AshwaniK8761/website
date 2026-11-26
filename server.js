@@ -261,6 +261,7 @@ app.post('/api/experts/markup', async (req, res) => {
 // Admin = the caller's SIGNED session (app session token or Supabase Auth token, verified in
 // server/session.js) belongs to an e-mail on the ADMIN_EMAILS allow-list. Request headers or
 // body fields such as x-admin-id, x-user-role, role or adminToken are no longer trusted.
+let bookingPayoutColumnsReady = true;
 async function getSessionCaller(req) {
   try { return await resolveCaller(req); } catch { return null; }
 }
@@ -3281,58 +3282,42 @@ function getBookingsFromDb(dbObj, filters) {
 // Get Bookings
 app.get('/api/bookings', async (req, res) => {
   try {
-    const { clientId, clientEmail, expertId, expertEmail, status, role } = req.query;
-
-    // F14: ids/emails go into PostgREST filters below; "%" in an email used to match EVERY booking.
+    // Who may see which bookings is decided by the signed session: admin = all (with filters),
+    // client = own bookings, expert = bookings assigned to them. (Was: no check at all.)
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { clientId, clientEmail, expertId, expertEmail, status } = req.query;
     if (!absentOrSafeKey(clientId) || !absentOrSafeKey(expertId) || !absentOrSafeEmail(clientEmail) || !absentOrSafeEmail(expertEmail)) {
       return res.status(400).json({ success: false, error: 'Invalid id or email filter' });
     }
-
-    let bookings = [];
-    try {
-      // Only real booking columns (never select('*')); paged with ?limit=&offset= (default 200).
-      const bLimit = clampInt(req.query.limit, 200, 1, 500);
-      const bOffset = clampInt(req.query.offset, 0, 0, 100000);
-      let query = supabase.from('bookings').select(COLUMNS.BOOKING);
-
-      if (clientId && clientEmail) {
-        query = query.or(`client_id.eq.${clientId},client_email.ilike.${clientEmail.toLowerCase()}`);
-      } else if (clientId) {
-        query = query.eq('client_id', clientId);
-      } else if (clientEmail) {
-        query = query.ilike('client_email', clientEmail.toLowerCase());
-      }
-
-      if (expertId && expertEmail) {
-        query = query.or(`expert_id.eq.${expertId},expert_email.ilike.${expertEmail.toLowerCase()}`);
-      } else if (expertId) {
-        query = query.eq('expert_id', expertId);
-      } else if (expertEmail) {
-        query = query.ilike('expert_email', expertEmail.toLowerCase());
-      }
-
-      if (status) {
-        query = query.ilike('status', `%${status}%`);
-      }
-
-      query = query.order('created_at', { ascending: false }).order('id', { ascending: true }).range(bOffset, bOffset + bLimit - 1);
-
-      const { data, error } = await query;
-      if (!error && Array.isArray(data) && data.length > 0) {
-        bookings = data;
-      }
-    } catch {}
-
-    if (bookings.length === 0) {
-      const db = readDb();
-      bookings = getBookingsFromDb(db, { clientId, clientEmail, expertId, expertEmail, status, role });
+    const bLimit = clampInt(req.query.limit, 200, 1, 500);
+    const bOffset = clampInt(req.query.offset, 0, 0, 100000);
+    const cols = bookingPayoutColumnsReady ? COLUMNS.BOOKING + ', expert_payout, payout_transferred, payout_at' : COLUMNS.BOOKING;
+    let query = supabase.from('bookings').select(cols);
+    const ids = [...caller.ids].map(String).filter((x) => /^[w.@-]{1,100}$/.test(x)).slice(0, 10);
+    if (caller.role === 'admin') {
+      if (clientId) query = query.eq('client_id', String(clientId));
+      if (clientEmail) query = query.eq('client_email', String(clientEmail).toLowerCase());
+      if (expertId) query = query.eq('expert_id', String(expertId));
+      if (expertEmail) query = query.eq('expert_email', String(expertEmail).toLowerCase());
+    } else if (caller.role === 'expert') {
+      query = query.or([`expert_email.eq.${caller.email}`, ...ids.map((x) => `expert_id.eq.${x}`)].join(','));
+    } else {
+      query = query.or([`client_email.eq.${caller.email}`, ...ids.map((x) => `client_id.eq.${x}`)].join(','));
     }
-
-    res.json({ success: true, data: bookings, bookings });
+    if (status) query = query.eq('status', normalizeBookingStatus(String(status)));
+    query = query.order('created_at', { ascending: false }).order('id', { ascending: true }).range(bOffset, bOffset + bLimit - 1);
+    let { data, error } = await query;
+    if (error && /expert_payout|payout_transferred|payout_at/.test(error.message || '')) {
+      bookingPayoutColumnsReady = false; // migration 20261126_01 not installed yet
+      return res.status(503).json({ success: false, error: 'Please retry.' });
+    }
+    if (error) throw error;
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, data: data || [], bookings: data || [] });
   } catch (err) {
-    const db = readDb();
-    const fallback = getBookingsFromDb(db, req.query);
-    res.json({ success: true, data: fallback, bookings: fallback });
+    console.error('[bookings] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load bookings.' });
   }
 });
 

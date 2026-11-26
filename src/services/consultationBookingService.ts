@@ -83,6 +83,9 @@ export function parseIstDateTimeToUtc(
 }
 
 export interface ConsultationBooking {
+  payout?: number;
+  expert_payout?: number;
+  payout_transferred?: boolean;
   id: string;
   client_id: string;
   client_name: string;
@@ -242,6 +245,11 @@ export function normalizeBooking(row: any): ConsultationBooking {
     meet_link: meetUrl || null,
     meeting_link: meetUrl || null,
     meeting_link_sent_at: row.meeting_link_sent_at || null,
+    // Session Ops (PDF 6.3 / 9.6): expert payout = 85 % of the price, stored on the booking
+    payout: Number(row.expert_payout ?? row.payout ?? Math.round(value * 0.85)),
+    expert_payout: Number(row.expert_payout ?? row.payout ?? Math.round(value * 0.85)),
+    payoutTransferred: Boolean(row.payout_transferred ?? row.payoutTransferred ?? false),
+    payout_transferred: Boolean(row.payout_transferred ?? row.payoutTransferred ?? false),
     notes: row.notes || topic,
     created_at: row.created_at || new Date().toISOString(),
     updated_at: row.updated_at || new Date().toISOString(),
@@ -268,8 +276,7 @@ export function normalizeBooking(row: any): ConsultationBooking {
     meetUrl,
     completed: isCompleted,
     isLive,
-    reviewed: row.reviewed === true,
-    payoutTransferred: row.payoutTransferred === true
+    reviewed: row.reviewed === true
   };
 }
 

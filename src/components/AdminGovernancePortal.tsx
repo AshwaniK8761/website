@@ -1375,7 +1375,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                             meetUrl: b.meetUrl || "",
                             meetCode: b.meetCode || "",
                             reviewed: b.reviewed === true,
-                            payoutTransferred: isDone
+                            payoutTransferred: b.payoutTransferred === true // only the server ledger says a session was paid
                           });
                         }
                       }
@@ -1424,7 +1424,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                             when: s.when || "Scheduled Time",
                             type: s.type || "Hourly Consultation",
                             rate: s.rate || (s.payout ? Math.round(s.payout * 1.25) : 750),
-                            payout: s.payout || 600,
+                            payout: s.payout || (s.rate ? Math.round(s.rate * 0.85) : 0),
                             status: s.status || (isDone ? "Completed" : "Confirmed — Meet Link Ready"),
                             isLive: isLiveSession,
                             completed: isDone,
@@ -1432,7 +1432,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                             meetUrl: s.meetUrl || "",
                             meetCode: s.meetCode || "",
                             reviewed: s.reviewed === true,
-                            payoutTransferred: isDone
+                            payoutTransferred: s.payoutTransferred === true
                           });
                         }
                       }
@@ -1630,7 +1630,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   const handleMarkSessionCompleted = (sessId: string) => {
     const target = platformSessions.find(s => s.id === sessId);
     if (!target) return;
-    if (!confirm(`Mark consultation "${target.topic}" between ${target.client} and ${target.expert} as Completed?\n\nThis will trigger the Client to submit Rating & Review, and release escrow payout.`)) {
+    if (!confirm(`Mark consultation "${target.topic}" between ${target.client} and ${target.expert} as Completed?\n\nThis will invite the Client to submit a Rating & Review. The payout is settled separately with Disburse Payout.`)) {
       return;
     }
 
@@ -1641,8 +1641,8 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
           completed: true,
           isLive: false,
           status: "Completed",
-          completedAt: new Date().toISOString(),
-          payoutTransferred: true
+          completedAt: new Date().toISOString()
+          // (completing a session does NOT mean it was paid: use Disburse Payout)
         };
       }
       return s;
@@ -1724,7 +1724,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     });
 
     confetti({ particleCount: 50, spread: 50, origin: { y: 0.5 } });
-    alert(`✅ Consultation Marked Completed!\nClient invited to rate expert, and payout disbursed.`);
+    alert(`✅ Consultation Marked Completed!\nClient invited to rate the expert. Use \"Disburse Payout\" to settle the expert payout.`);
   };
 
   // Action: Admin deletes session (Soft delete for Admin Portal only)
@@ -1756,69 +1756,41 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   };
 
   // Action: Admin disburses payout from escrow to expert wallet
-  const handleDisbursePayout = (sessId: string) => {
+  // PDF 9.6 / E7: Disburse Payout. The server credits the expert's wallet ledger EXACTLY ONCE
+  // per session (credit_session_payout, idempotency key "payout:<booking>"), sets
+  // payout_transferred on the booking and notifies the expert. If the expert's earning was
+  // already credited when the Meet link was sent, this only settles the session (no 2nd credit).
+  const handleDisbursePayout = async (sessId: string) => {
     const target = platformSessions.find(s => s.id === sessId);
     if (!target) return;
-    // PDF E7: a session is paid out once. The row flag alone is not enough, because the session
-    // list is rebuilt from bookings every few seconds, so a persistent ledger is checked too.
     if (isSessionPaidOut(target)) {
       alert(`Payout for "${target.topic}" has already been disbursed.`);
       return;
     }
-    const amt = target.payout || 600;
-    // PDF section 14 / E7: single payout trigger. When the expert sent the Google Meet link from
-    // the Expert Portal, the session earning was already credited to the expert wallet at that
-    // moment, so this action only settles the session and does not credit the money again.
-    const alreadyCreditedAtMeetLink = Boolean(target.meeting_link_sent_at || target.meet_link_sent_at);
-    const question = alreadyCreditedAtMeetLink
-      ? `The expert's earning for "${target.topic}" was already credited to their wallet when the Google Meet link was sent.\n\nMark this session's payout as settled (no second credit)?`
-      : `Release and disburse payout of ₹${amt.toLocaleString("en-IN")} to ${target.expert}'s wallet now?`;
-    if (!confirm(question)) {
-      return;
-    }
-
-    markSessionPaidOut(sessId);
-    const updated = platformSessions.map(s => {
-      if (s.id === sessId) {
-        return { ...s, payoutTransferred: true };
-      }
-      return s;
-    });
-    syncPlatformSessions(updated);
-
-    if (alreadyCreditedAtMeetLink) {
-      alert(`✅ Payout settled.\n${target.expert}'s earning was already credited when the Meet link was sent, so nothing was credited twice.`);
-      return;
-    }
-
-    // Credit expert wallet in localStorage & mongoDB
-    const expEmailKey = (target.expertEmail || target.expert || "").toLowerCase().trim();
-    const walletKey = `expert_wallet_${expEmailKey}`;
-    const curWall = Number(localStorage.getItem(walletKey) || "0");
-    const nextWall = curWall + amt;
-    localStorage.setItem(walletKey, String(nextWall));
-    mongoDB.syncKv(walletKey, String(nextWall));
-
-    // Also credit JK fallback if target is JK
-    if (expEmailKey.includes("jk") || target.expert?.toLowerCase().includes("jk")) {
-      ["expert_wallet_jk", "expert_wallet_jk@registry.com"].forEach(wk => {
-        const val = Number(localStorage.getItem(wk) || "0") + amt;
-        localStorage.setItem(wk, String(val));
-        mongoDB.syncKv(wk, String(val));
+    const amt = Number(target.payout) || Math.round((Number(target.rate) || 0) * 0.85);
+    if (!confirm(`Release and disburse payout of ₹${amt.toLocaleString("en-IN")} to ${target.expert}'s wallet now?`)) return;
+    let result: any = null;
+    try {
+      const res = await fetch(`/api/bookings/${encodeURIComponent(sessId)}/payout`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "disburse" })
       });
+      result = await res.json().catch(() => ({}));
+      if (!res.ok || !result?.success) {
+        alert(`❌ Payout failed: ${result?.error || "server error"}. Nothing was credited.`);
+        return;
+      }
+    } catch {
+      alert("❌ Payout failed: network error. Nothing was credited.");
+      return;
     }
-
-    notificationService.add({
-      target: "expert",
-      recipientId: target.expertEmail || target.expert,
-      type: "wallet",
-      title: "Escrow Payout Released by Admin 💳",
-      message: `₹${amt.toLocaleString("en-IN")} from completed session "${target.topic}" has been credited to your wallet balance.`,
-      actionLink: "expert"
-    });
-
+    markSessionPaidOut(sessId);
+    syncPlatformSessions(platformSessions.map(s => (s.id === sessId ? { ...s, payoutTransferred: true } : s)));
     confetti({ particleCount: 60, spread: 60, origin: { y: 0.5 } });
-    alert(`✅ Payout Disbursed Successfully!\n₹${amt.toLocaleString("en-IN")} credited to ${target.expert}'s registered account.`);
+    alert(result.credited
+      ? `✅ Payout Disbursed Successfully!
+₹${Number(result.amount).toLocaleString("en-IN")} credited to ${target.expert}'s wallet.`
+      : `✅ Payout settled.
+${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")}) was already credited when the Meet link was sent, so nothing was credited twice.`);
   };
 
   // Action: Admin starts live meeting
