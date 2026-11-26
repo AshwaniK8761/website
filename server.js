@@ -3059,56 +3059,150 @@ app.post('/api/platform-settings', async (req, res) => {
 // ============================================================
 
 // Get User Notifications
+// ============================================================
+// NOTIFICATIONS (PDF 10 / 19 / E10) — table public.notifications (live columns + `target`).
+//  - individual notification: user_id = recipient e-mail/id, target = client|expert|admin
+//  - broadcast: ONE row with user_id = '*' and target = all|landing|client|expert (no per-user
+//    fan-out rows, so a broadcast to 100k users is one insert)
+//  - GET supports ?since=<iso> so the bell only downloads what is new
+// ============================================================
+const NOTIF_COLS = 'id, user_id, user_role, title, message, type, link, is_read, metadata, created_at, target';
+const NOTIF_TARGETS = new Set(['client', 'expert', 'admin', 'all', 'landing']);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function toAppNotification(r) {
+  const meta = r.metadata || {};
+  return {
+    id: meta.client_id || r.id, serverId: r.id,
+    target: r.target || r.user_role || 'all', audienceType: r.target || r.user_role,
+    recipientId: r.user_id === '*' ? undefined : r.user_id, recipientName: meta.recipientName,
+    recipientType: r.user_role, type: r.type, title: r.title, message: r.message,
+    actionLink: r.link || undefined, read: Boolean(r.is_read), status: r.is_read ? 'read' : 'delivered',
+    createdAt: r.created_at, timestamp: r.created_at, channel: 'in_app', eventName: meta.eventName, metadata: meta
+  };
+}
+function notifRow(n, sender) {
+  const target = NOTIF_TARGETS.has(String(n.target)) ? String(n.target) : 'all';
+  const recipient = String(n.recipientId || '').toLowerCase().trim().slice(0, 200);
+  const broadcast = !recipient || recipient === 'all' || recipient === 'expert-user' || recipient === 'client-user';
+  return {
+    user_id: broadcast ? (target === 'admin' ? 'admin' : '*') : recipient,
+    user_role: target === 'landing' || target === 'all' ? 'all' : target,
+    target,
+    title: String(n.title || '').slice(0, 255) || 'Notification',
+    message: String(n.message || '').slice(0, 4000) || ' ',
+    type: String(n.type || 'system').slice(0, 50),
+    link: n.actionLink ? String(n.actionLink).slice(0, 300) : null,
+    is_read: false,
+    metadata: { client_id: n.id ? String(n.id).slice(0, 100) : undefined, recipientName: n.recipientName, eventName: n.eventName, sender: sender || undefined, ...(n.metadata && typeof n.metadata === 'object' ? n.metadata : {}) }
+  };
+}
+function sinceFilter(q, since) {
+  if (!since) return q;
+  const d = new Date(String(since));
+  return Number.isNaN(d.getTime()) ? q : q.gt('created_at', d.toISOString());
+}
+
 app.get('/api/notifications', async (req, res) => {
   try {
-    const { userId } = req.query;
-    const { data: notifications, error } = await supabase
-      .from('notifications')
-      // Only the fields the notification centre shows, newest 50 (egress fix).
-      .select('id, user_id, user_role, title, message, type, link, is_read, metadata, created_at')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(50);
-
-    if (error) throw error;
-    res.json({ success: true, notifications: notifications || [] });
+    const role = String(req.query.role || 'landing').toLowerCase();
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    // Public landing feed: broadcasts only, CDN-cacheable for 30 s
+    if (role === 'landing') {
+      const { data, error } = await sinceFilter(supabase.from('notifications').select(NOTIF_COLS).eq('user_id', '*').in('target', ['landing', 'all']), req.query.since)
+        .order('created_at', { ascending: false }).limit(20);
+      if (error) throw error;
+      res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=120');
+      return res.json({ success: true, notifications: (data || []).map(toAppNotification) });
+    }
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const effRole = caller.role === 'admin' ? 'admin' : caller.role;
+    const mine = new Set([caller.email, ...caller.ids].map((x) => String(x).toLowerCase()).filter(Boolean));
+    if (effRole === 'admin') mine.add('admin');
+    const ownQ = sinceFilter(supabase.from('notifications').select(NOTIF_COLS).in('user_id', [...mine].slice(0, 20)), req.query.since)
+      .order('created_at', { ascending: false }).limit(limit);
+    const bcQ = sinceFilter(supabase.from('notifications').select(NOTIF_COLS).eq('user_id', '*').in('target', effRole === 'admin' ? ['all', 'landing', 'client', 'expert'] : ['all', effRole]), req.query.since)
+      .order('created_at', { ascending: false }).limit(20);
+    const [own, bc] = await Promise.all([ownQ, bcQ]);
+    if (own.error) throw own.error;
+    if (bc.error) throw bc.error;
+    const rows = [...(own.data || []), ...(bc.data || [])].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, notifications: rows.map(toAppNotification), serverTime: new Date().toISOString() });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[notifications] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load notifications.' });
   }
 });
 
-// Create Notification
-app.post('/api/notifications', async (req, res) => {
+// Create one or many (array) notifications in ONE bulk insert. Signed-in users may notify a
+// specific recipient (the app notifies the other party of a booking); broadcasts are admin-only.
+app.post('/api/notifications', rateLimit('notifications', 120, 60_000), async (req, res) => {
   try {
-    const notificationData = req.body;
-    const { data: notification, error } = await supabase
-      .from('notifications')
-      .insert(notificationData)
-      .select()
-      .single();
-
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const items = (Array.isArray(req.body) ? req.body : [req.body || {}]).slice(0, 100);
+    const rows = items.map((n) => notifRow(n, caller.email));
+    if (caller.role !== 'admin' && rows.some((r) => r.user_id === '*')) {
+      return res.status(403).json({ success: false, code: 'forbidden', error: 'Only an admin can send platform broadcasts.' });
+    }
+    const { data, error } = await supabase.from('notifications').insert(rows).select(NOTIF_COLS);
     if (error) throw error;
-    res.json({ success: true, notification });
+    const mapped = (data || []).map(toAppNotification);
+    res.json({ success: true, notification: mapped[0], notifications: mapped });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[notifications] create failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the notification.' });
   }
 });
 
-// Mark Notification as Read
+function ownNotifQuery(q, caller, id) {
+  const mine = [caller.email, ...caller.ids].map((x) => String(x).toLowerCase()).filter(Boolean);
+  if (caller.role === 'admin') mine.push('admin');
+  q = q.in('user_id', mine.slice(0, 20));
+  if (id) q = UUID_RE.test(id) ? q.eq('id', id) : q.eq('metadata->>client_id', id);
+  return q;
+}
+app.post(['/api/notifications/mark-read', '/api/notifications/:id/read'], async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const id = String(req.params.id || (req.body || {}).id || '');
+    if (!id) return res.status(400).json({ success: false, error: 'id is required' });
+    const { data, error } = await ownNotifQuery(supabase.from('notifications').update({ is_read: true }), caller, id).select('id');
+    if (error) throw error;
+    res.json({ success: true, updated: (data || []).length }); // broadcasts keep their read state in the browser
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Could not update the notification.' });
+  }
+});
 app.put('/api/notifications/:id/read', async (req, res) => {
+  const caller = await requireCaller(req, res);
+  if (!caller) return;
+  const { data, error } = await ownNotifQuery(supabase.from('notifications').update({ is_read: true }), caller, String(req.params.id)).select('id');
+  if (error) return res.status(500).json({ success: false, error: 'Could not update the notification.' });
+  res.json({ success: true, updated: (data || []).length });
+});
+app.post('/api/notifications/mark-all-read', async (req, res) => {
   try {
-    const { id } = req.params;
-    const { data: notification, error } = await supabase
-      .from('notifications')
-      .update({ is_read: true })
-      .eq('id', id)
-      .select()
-      .single();
-
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { data, error } = await ownNotifQuery(supabase.from('notifications').update({ is_read: true }), caller).eq('is_read', false).select('id');
     if (error) throw error;
-    res.json({ success: true, notification });
+    res.json({ success: true, updated: (data || []).length });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Could not update notifications.' });
+  }
+});
+app.post('/api/notifications/clear', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { data, error } = await ownNotifQuery(supabase.from('notifications').delete(), caller).select('id');
+    if (error) throw error;
+    res.json({ success: true, deleted: (data || []).length });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Could not clear notifications.' });
   }
 });
 
