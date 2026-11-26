@@ -67,6 +67,10 @@ alter table public.bookings add column if not exists expert_payout numeric(10,2)
 alter table public.bookings add column if not exists payout_transferred boolean not null default false;
 alter table public.bookings add column if not exists payout_at timestamptz;
 alter table public.bookings add column if not exists idempotency_key text;
+-- per-portal soft delete ("remove from my list"); was kept in db.json (lost on Vercel)
+alter table public.bookings add column if not exists deleted_by_client boolean not null default false;
+alter table public.bookings add column if not exists deleted_by_expert boolean not null default false;
+alter table public.bookings add column if not exists deleted_by_admin boolean not null default false;
 create unique index if not exists uq_bookings_idempotency on public.bookings (idempotency_key) where idempotency_key is not null;
 create index if not exists idx_bookings_client_created on public.bookings (client_id, created_at desc);
 create index if not exists idx_bookings_client_email_created on public.bookings (client_email, created_at desc);   -- emails are stored lower-case; API filters use eq

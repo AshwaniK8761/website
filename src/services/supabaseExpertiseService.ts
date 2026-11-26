@@ -66,10 +66,15 @@ async function loadExpertSlimByKey(key: string): Promise<Expert | null> {
     logSupabaseError('get_expert_by_key', error);
     return null;
   }
-  // Fallback (SQL function not installed yet): same lookup the app used before.
-  const res = await supabase.from('experts').select(COLUMNS.EXPERT_WITH_DOCUMENTS).or(`id.eq.${key},email.ilike.${key}`).limit(1);
-  if (res.error) logSupabaseError('select expert', res.error);
-  return (Array.isArray(res.data) && res.data[0] as Expert) || null;
+  // Fallback (SQL function not installed yet): the server route (owner/admin get the full record,
+  // others the public fields). The browser no longer reads the experts table directly.
+  try {
+    const res = await fetch(`/api/experts/${encodeURIComponent(key)}`);
+    if (!res.ok) return null;
+    return (await res.json()) as Expert;
+  } catch {
+    return null;
+  }
 }
 
 /** Cached, slim expert-by-id-or-email lookup used by status checks and login. */
@@ -184,7 +189,8 @@ export const expertiseService = {
     try {
       let query = supabase
         .from('expert_availability')
-        .select('id, expert_id, availability_date, start_time, end_time, status, booking_id, client_id, client_name, created_at, updated_at')
+        // public slot columns only (who booked a slot is not readable from the browser — RLS)
+        .select('id, expert_id, availability_date, start_time, end_time, status, created_at, updated_at')
         .eq('expert_id', expertId);
 
       if (date) {

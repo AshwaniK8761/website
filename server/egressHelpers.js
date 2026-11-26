@@ -188,7 +188,9 @@ export async function fetchExpertByKeySlim(key) {
   const { data, error } = await supabase.rpc('get_expert_by_key', { p_key: clean }, { get: true });
   if (!error) return data || null;
   if (!isMissingFunction(error)) throw error;
-  const res = await supabase.from('experts').select(COLUMNS.EXPERT_WITH_DOCUMENTS).eq('id', clean).maybeSingle();
+  // id or e-mail (both are plain keys; safeKey/safeEmail keep the filter injection-free)
+  const byEmail = clean.includes('@');
+  const res = await supabase.from('experts').select(COLUMNS.EXPERT_WITH_DOCUMENTS).eq(byEmail ? 'email' : 'id', byEmail ? clean.toLowerCase() : clean).maybeSingle();
   if (res.error) throw res.error;
   return res.data || null;
 }

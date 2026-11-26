@@ -408,26 +408,7 @@ export async function updateDocumentAuditStatus(
     console.log(`[ADMIN] Updating doc ${docId} to status: ${status}, remark: ${adminRemark}`);
     let updatedDoc: ExpertDocumentItem | null = null;
 
-    // 1. Try direct Supabase update
-    try {
-      const { data, error } = await supabase
-        .from('expert_documents')
-        .update({
-          status,
-          admin_remark: adminRemark || null,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', docId)
-        .select()
-        .single();
-
-      if (!error && data) {
-        updatedDoc = data as ExpertDocumentItem;
-      }
-    } catch (directErr) {
-      console.warn('[ADMIN] Direct audit update note:', directErr);
-    }
-
+    // Admin-only server route (the direct browser update is refused by RLS).
     // 2. Delegate to backend endpoint for service-role persistence
     if (!updatedDoc) {
       try {
@@ -480,66 +461,22 @@ export async function checkAndPromoteVerifiedProfile(
   expertId: string,
   email?: string
 ): Promise<{ allVerified: boolean; promoted: boolean; error?: string }> {
+  // Everything through the server: documents via GET /api/expert-documents (owner/admin), and the
+  // promotion via the admin-only approve endpoint. (Before, the browser wrote users/experts
+  // directly, so any visitor could mark any expert verified.)
   try {
-    const { data: docs, error } = await supabase
-      .from('expert_documents')
-      .select('doc_type, status')
-      .eq('expert_id', expertId);
-
-    if (error) throw error;
-
-    const verifiedTypes = (docs || [])
-      .filter((d: any) => d.status === 'verified')
-      .map((d: any) => d.doc_type);
-
+    const res = await fetch(`/api/expert-documents?expertId=${encodeURIComponent(expertId)}`);
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) throw new Error(json?.error || `HTTP ${res.status}`);
+    const verifiedTypes = (json.documents || []).filter((d: any) => d.status === 'verified').map((d: any) => d.doc_type);
     const allVerified = REQUIRED_DOC_TYPES.every(t => verifiedTypes.includes(t));
-
-    if (allVerified) {
-      console.log(`[VERIFICATION] All documents verified for ${expertId}. Awarding Verified Badge!`);
-
-      // 1. Update profiles table
-      try {
-        await supabase
-          .from('profiles')
-          .update({ is_verified: true, updated_at: new Date().toISOString() })
-          .eq('id', expertId);
-      } catch (e) {
-        console.warn('profiles update note:', e);
-      }
-
-      // 2. Update users table
-      try {
-        await supabase
-          .from('users')
-          .update({ is_verified: true, updated_at: new Date().toISOString() })
-          .or(`id.eq.${expertId}${email ? `,email.eq.${email}` : ''}`);
-      } catch (e) {
-        console.warn('users update note:', e);
-      }
-
-      // 3. Update experts table
-      try {
-        await supabase
-          .from('experts')
-          .update({ verified: true, updated_at: new Date().toISOString() })
-          .or(`id.eq.${expertId},user_id.eq.${expertId}${email ? `,email.eq.${email}` : ''}`);
-      } catch (e) {
-        console.warn('experts update note:', e);
-      }
-
-      // 4. Realtime broadcast to Expert
-      try {
-        await sendRealtimeBroadcast('admin-kyc-desk', 'expert_status_changed', {
-            expertId,
-            email,
-            status: 'approved'
-          });
-      } catch {}
-
-      return { allVerified: true, promoted: true };
-    }
-
-    return { allVerified: false, promoted: false };
+    if (!allVerified) return { allVerified: false, promoted: false };
+    const ap = await fetch('/api/admin/approve-expert', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expertId, email })
+    });
+    const apJson: any = await ap.json().catch(() => ({}));
+    if (!ap.ok || apJson?.success === false) return { allVerified: true, promoted: false, error: apJson?.error || `HTTP ${ap.status}` };
+    return { allVerified: true, promoted: true };
   } catch (err: any) {
     console.error('[VERIFICATION] Error checking verified status:', err);
     return { allVerified: false, promoted: false, error: err?.message };

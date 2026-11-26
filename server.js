@@ -170,7 +170,17 @@ app.get('/api/experts/:id', async (req, res) => {
     const { id } = req.params;
     const expert = await fetchExpertByKeySlim(id); // slim, no base64 documents
     if (!expert) return res.status(404).json({ success: false, error: 'Expert not found' });
-    res.json(expert);
+    // Owner or admin: full record. Everyone else: public fields of a verified expert only
+    // (was: phone + KYC documents JSON of ANY expert to anyone).
+    const caller = await getSessionCaller(req);
+    if (callerOwns(caller, expert.email, expert.id) || (caller && expert.user_id && caller.ids.has(String(expert.user_id)))) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json(expert);
+    }
+    if (expert.verified !== true || expert.rejected === true) return res.status(404).json({ success: false, error: 'Expert not found' });
+    const { phone, documents, ...pub } = expert;
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
+    res.json(pub);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1891,6 +1901,83 @@ app.delete('/api/admin/reviews/:id', async (req, res) => {
 // Rows include camelCase copies of each field (projectReviewId, clientName…) because the
 // screens read camelCase names.
 // ============================================================
+// ============================================================
+// PROJECT REVIEW AUTHORIZATION (PDF 8 endpoint table "Who" column; section 14 risk).
+// One guard for every /api/project-reviews route: the caller comes from the signed session and
+// the side (client / expert / admin) from the review row. Role / sender / responder fields in the
+// body are overwritten with the verified side, so they can no longer be spoofed.
+// ============================================================
+const PR_ACTION_SIDE = {
+  respond: 'expert', pay: 'client', 'submit-project': 'client', chat: 'either',
+  'propose-time': 'either', 'respond-time': 'either', 'send-meet-link': 'expert',
+  'complete-meeting': 'expert', 'complete-review': 'expert', archive: 'either'
+};
+async function prSideFor(caller, reviewId) {
+  const { data: row } = await supabase.from('project_reviews').select('client_id, client_email, expert_id, expert_email').eq('project_review_id', String(reviewId)).maybeSingle();
+  if (!row) return { row: null, side: null };
+  if (caller.role === 'admin') return { row, side: 'admin' };
+  if (callerOwns(caller, row.expert_email, row.expert_id)) return { row, side: 'expert' };
+  if (callerOwns(caller, row.client_email, row.client_id)) return { row, side: 'client' };
+  return { row, side: null };
+}
+app.use('/api/project-reviews', async (req, res, next) => {
+  try {
+    const parts = req.path.split('/').filter(Boolean); // e.g. ['pr-123', 'chat']
+    if (req.method === 'GET' && parts[0] === 'pricing') return next();           // public price list
+    if (req.method === 'POST' && parts[0] === 'pricing') return next();          // route checks owner/admin
+    if (parts[0] === 'platform-fee') return next();                              // alias route checks admin
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    req.prCaller = caller;
+    if (parts[0] === 'activity') {
+      return caller.role === 'admin' ? next() : res.status(403).json({ success: false, error: 'Admin only' });
+    }
+    if (req.method === 'POST' && parts[0] === 'request') {
+      if (caller.role !== 'admin') {
+        if (caller.role !== 'client') return res.status(403).json({ success: false, error: 'Only client accounts can request a Project Review.' });
+        req.body = { ...(req.body || {}), clientEmail: caller.email, clientId: [...caller.ids][0] || caller.email };
+      }
+      return next();
+    }
+    if (req.method === 'GET' && parts.length === 0) {
+      if (caller.role === 'admin') return next();
+      if (req.query.id) {
+        const { side } = await prSideFor(caller, req.query.id);
+        return side ? next() : res.status(403).json({ success: false, error: 'Not your Project Review' });
+      }
+      // own reviews only, whatever filters were sent
+      const ids = [...caller.ids];
+      if (caller.role === 'expert') {
+        req.query.expertEmail = caller.email; req.query.expertId = ids[0] || ''; delete req.query.clientId; delete req.query.clientEmail; req.query.role = 'expert';
+      } else {
+        req.query.clientEmail = caller.email; req.query.clientId = ids[0] || ''; delete req.query.expertId; delete req.query.expertEmail; req.query.role = 'client';
+      }
+      return next();
+    }
+    if (parts.length >= 1 && parts[0] !== 'request') {
+      const action = parts[1] || '';
+      const { row, side } = await prSideFor(caller, parts[0]);
+      if (!row) return next(); // the route answers 404
+      if (!side) return res.status(403).json({ success: false, error: 'Not your Project Review' });
+      if (!action) {
+        if (req.method === 'GET' || side === 'admin') return next();
+        return res.status(403).json({ success: false, error: 'Admin only' });
+      }
+      const need = PR_ACTION_SIDE[action];
+      if (need && side !== 'admin' && need !== 'either' && need !== side) {
+        return res.status(403).json({ success: false, error: `Only the ${need} can do this.` });
+      }
+      const verifiedRole = side === 'admin' ? (req.body?.role || req.body?.senderRole || 'admin') : side;
+      req.body = { ...(req.body || {}), role: verifiedRole, senderRole: verifiedRole, responderRole: verifiedRole, proposedBy: verifiedRole, senderId: caller.email };
+      return next();
+    }
+    return next();
+  } catch (err) {
+    console.error('[project-reviews] auth failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not verify access.' });
+  }
+});
+
 app.get('/api/project-reviews/activity', async (req, res) => {
   try {
     const limit = clampInt(req.query.limit, 100, 1, 200);
@@ -3326,7 +3413,7 @@ app.get('/api/bookings', async (req, res) => {
     }
     const bLimit = clampInt(req.query.limit, 200, 1, 500);
     const bOffset = clampInt(req.query.offset, 0, 0, 100000);
-    const cols = bookingPayoutColumnsReady ? COLUMNS.BOOKING + ', expert_payout, payout_transferred, payout_at' : COLUMNS.BOOKING;
+    const cols = bookingPayoutColumnsReady ? COLUMNS.BOOKING + ', expert_payout, payout_transferred, payout_at, deleted_by_client, deleted_by_expert, deleted_by_admin' : COLUMNS.BOOKING;
     let query = supabase.from('bookings').select(cols);
     const ids = [...caller.ids].map(String).filter((x) => /^[w.@-]{1,100}$/.test(x)).slice(0, 10);
     if (caller.role === 'admin') {
@@ -3342,7 +3429,7 @@ app.get('/api/bookings', async (req, res) => {
     if (status) query = query.eq('status', normalizeBookingStatus(String(status)));
     query = query.order('created_at', { ascending: false }).order('id', { ascending: true }).range(bOffset, bOffset + bLimit - 1);
     let { data, error } = await query;
-    if (error && /expert_payout|payout_transferred|payout_at/.test(error.message || '')) {
+    if (error && /expert_payout|payout_transferred|payout_at|deleted_by_/.test(error.message || '')) {
       bookingPayoutColumnsReady = false; // migration 20261126_01 not installed yet
       return res.status(503).json({ success: false, error: 'Please retry.' });
     }
@@ -3357,282 +3444,137 @@ app.get('/api/bookings', async (req, res) => {
 
 // Helper: Extract caller identity from request headers/body
 async function getCallerIdentity(req) {
-  const userId = req.headers['x-user-id'] || req.body?.callerId || req.body?.clientId || '';
-  const userEmail = (req.headers['x-user-email'] || req.body?.callerEmail || req.body?.clientEmail || '').toLowerCase().trim();
-  const claimedRole = (req.headers['x-user-role'] || req.body?.callerRole || req.body?.role || '').toLowerCase().trim();
-  const isAdmin = await isAuthorizedAdmin(req);
-  // A claimed "admin" role without a signed admin session is treated as a normal client.
-  const userRole = isAdmin ? 'admin' : (claimedRole === 'admin' ? 'client' : claimedRole);
-  return { userId, userEmail, userRole, isAdmin };
+  // Identity from the signed session only; x-user-* headers and body fields are ignored.
+  const caller = await getSessionCaller(req);
+  if (!caller) return { userId: '', userEmail: '', userRole: '', isAdmin: false, ids: new Set() };
+  return { userId: [...caller.ids][0] || '', userEmail: caller.email, userRole: caller.role, isAdmin: caller.role === 'admin', ids: caller.ids };
 }
 
-// Create Booking (Backend Protected Endpoint using Service Role Key)
-app.post('/api/bookings', async (req, res) => {
+// Booking writes (PDF 6.3 / 7.4 / 26 / E5). Supabase is the only store (db.json writes used to
+// run FIRST and throw on Vercel's read-only disk, so status changes were never saved there).
+// Identity comes from the signed session; x-user-* headers are ignored.
+const BOOKING_TRANSITIONS = {
+  pending: ['accepted', 'rejected', 'cancelled'],
+  accepted: ['live', 'completed', 'cancelled'],
+  live: ['completed', 'cancelled'],
+  completed: [],
+  rejected: [],
+  cancelled: []
+};
+function bookingRoleFor(caller, b) {
+  if (!caller) return null;
+  if (caller.role === 'admin') return 'admin';
+  const owns = (email, id) => (email && String(email).toLowerCase() === caller.email) || (id && caller.ids.has(String(id)));
+  if (owns(b.expert_email, b.expert_id)) return 'expert';
+  if (owns(b.client_email, b.client_id)) return 'client';
+  return null;
+}
+
+// Legacy create (the app uses POST /api/bookings/checkout, which also takes the payment).
+// Kept for older clients: session required, the client identity comes from the session.
+app.post('/api/bookings', rateLimit('booking', 20, 60_000), async (req, res) => {
   try {
-    const caller = await getCallerIdentity(req);
-    const bookingData = req.body;
-
-    // Security Check 1: User identity required
-    if (!caller.isAdmin && !caller.userId && !caller.userEmail) {
-      return res.status(401).json({ success: false, error: 'Unauthenticated: User identity is required to create a booking' });
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const b = { ...(req.body || {}) };
+    if (caller.role !== 'admin') {
+      b.client_email = caller.email;
+      b.client_id = [...caller.ids][0] || caller.email;
+      if (normalizeBookingStatus(b.status) !== 'pending') return res.status(400).json({ success: false, error: "New consultations must start as 'pending'" });
     }
-
-    // Security Check 2: A client cannot insert with another client's id
-    if (!caller.isAdmin && caller.userId && bookingData.client_id && String(caller.userId) !== String(bookingData.client_id)) {
-      return res.status(403).json({ success: false, error: 'Forbidden: You cannot book on behalf of another client' });
+    b.status = normalizeBookingStatus(b.status) || 'pending';
+    if (!b.topic || !b.expert_id || !(b.scheduled_date || b.booking_date)) {
+      return res.status(400).json({ success: false, error: 'topic, expert_id and scheduled_date are required' });
     }
-
-    // Security Check 3: a client's new booking must start as 'pending'. The status is normalized
-    // first (F15), so spellings like 'Accepted' or 'CONFIRMED' can no longer slip past the check.
-    bookingData.status = normalizeBookingStatus(bookingData.status);
-    if (!caller.isAdmin && bookingData.status !== 'pending') {
-      return res.status(400).json({ success: false, error: "Forbidden: New client consultations cannot be created with 'accepted' status" });
+    const allowed = new Set(COLUMNS.BOOKING.split(',').map((c) => c.trim()));
+    const row = Object.fromEntries(Object.entries(b).filter(([k, v]) => allowed.has(k) && v !== undefined));
+    row.id = String(row.id || `bkg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+    const { data, error } = await supabase.from('bookings').insert(row).select(COLUMNS.BOOKING).single();
+    if (error) {
+      if (error.code === '23505') return res.status(409).json({ success: false, code: '23505', error: 'This slot was just booked, please choose another time' });
+      throw error;
     }
-    bookingData.status = bookingData.status || 'pending';
-
-    // FIX 3: NOT NULL field validation
-    if (!bookingData.topic || (!bookingData.scheduled_date && !bookingData.when) || (!bookingData.client_id && !bookingData.clientId && !bookingData.clientEmail)) {
-      return res.status(400).json({
-        success: false,
-        error: 'Missing required field: topic, scheduled_date, scheduled_time, client_id, and expert_id are required'
-      });
-    }
-
-    // Persist to db.json immediately as authoritative single source of truth
-    const db = readDb();
-    if (!Array.isArray(db.bookings)) {
-      db.bookings = Array.isArray(db.kv?.app_platform_sessions) ? [...db.kv.app_platform_sessions] : [];
-    }
-    const bIdx = db.bookings.findIndex(b => b.id === bookingData.id);
-    if (bIdx >= 0) {
-      db.bookings[bIdx] = { ...db.bookings[bIdx], ...bookingData };
-    } else {
-      db.bookings.unshift(bookingData);
-    }
-
-    if (!db.kv) db.kv = {};
-    if (!Array.isArray(db.kv.app_platform_sessions)) db.kv.app_platform_sessions = [];
-    const sIdx = db.kv.app_platform_sessions.findIndex(s => s.id === bookingData.id);
-    if (sIdx >= 0) {
-      db.kv.app_platform_sessions[sIdx] = { ...db.kv.app_platform_sessions[sIdx], ...bookingData };
-    } else {
-      db.kv.app_platform_sessions.unshift(bookingData);
-    }
-
-    const clientEmail = (bookingData.client_email || bookingData.clientEmail || '').toLowerCase().trim();
-    if (clientEmail) {
-      const clientKey = `client_upcoming_${clientEmail}`;
-      if (!Array.isArray(db.kv[clientKey])) db.kv[clientKey] = [];
-      const cIdx = db.kv[clientKey].findIndex(b => b.id === bookingData.id);
-      if (cIdx >= 0) db.kv[clientKey][cIdx] = { ...db.kv[clientKey][cIdx], ...bookingData };
-      else db.kv[clientKey].unshift(bookingData);
-    }
-
-    const expertEmail = (bookingData.expert_email || bookingData.expertEmail || '').toLowerCase().trim();
-    if (expertEmail) {
-      const expertKey = `expert_requests_${expertEmail}`;
-      if (!Array.isArray(db.kv[expertKey])) db.kv[expertKey] = [];
-      const eIdx = db.kv[expertKey].findIndex(b => b.id === bookingData.id);
-      if (eIdx >= 0) db.kv[expertKey][eIdx] = { ...db.kv[expertKey][eIdx], ...bookingData };
-      else db.kv[expertKey].unshift(bookingData);
-    }
-
-    writeDb(db);
-
-    // Try Supabase insert in background
-    try {
-      await supabase.from('bookings').insert(bookingData);
-    } catch (sbErr) {
-      console.warn('[server] Supabase insert warning (persisted to db.json):', sbErr.message);
-    }
-
-    res.json({ success: true, booking: bookingData });
+    res.json({ success: true, booking: data });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[bookings] create failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not create the booking.' });
   }
 });
 
-// Update Booking (Backend Protected Endpoint using Service Role Key)
-app.patch('/api/bookings/:id', async (req, res) => {
+// Status / Meet link update. Expert of the booking: accept / reject / live / complete + Meet link.
+// Client of the booking: cancel only. Admin: anything allowed by the transition table.
+app.patch('/api/bookings/:id', rateLimit('booking-update', 60, 60_000), async (req, res) => {
   try {
-    const { id } = req.params;
-    const caller = await getCallerIdentity(req);
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const id = String(req.params.id);
+    const { data: existing } = await supabase.from('bookings').select(COLUMNS.BOOKING).eq('id', id).maybeSingle();
+    if (!existing) return res.status(404).json({ success: false, error: 'Booking not found' });
+    const role = bookingRoleFor(caller, existing);
+    if (!role) return res.status(403).json({ success: false, error: "Forbidden: you cannot update another user's booking" });
 
-    const db = readDb();
-    if (!Array.isArray(db.bookings)) {
-      db.bookings = Array.isArray(db.kv?.app_platform_sessions) ? [...db.kv.app_platform_sessions] : [];
-    }
-
-    // Find existing booking in db.json or Supabase
-    let existing = db.bookings.find(b => b.id === id) || (db.kv?.app_platform_sessions || []).find(s => s.id === id);
-    if (!existing) {
-      try {
-        const { data: supaExisting } = await supabase.from('bookings').select(COLUMNS.BOOKING).eq('id', id).maybeSingle();
-        if (supaExisting) existing = supaExisting;
-      } catch {}
-    }
-
-    if (!existing) {
-      return res.status(404).json({ success: false, error: 'Booking not found' });
-    }
-
-    if (!caller.isAdmin) {
-      const isAssignedExpert = (caller.userId && String(existing.expert_id || existing.expertId) === String(caller.userId)) ||
-        (caller.userEmail && (existing.expert_email || existing.expertEmail) && String(existing.expert_email || existing.expertEmail).toLowerCase() === caller.userEmail);
-
-      const isOwningClient = (caller.userId && String(existing.client_id || existing.clientId) === String(caller.userId)) ||
-        (caller.userEmail && (existing.client_email || existing.clientEmail) && String(existing.client_email || existing.clientEmail).toLowerCase() === caller.userEmail);
-
-      // Security: Expert can only update their own bookings
-      if (caller.userRole === 'expert' || isAssignedExpert) {
-        if (!isAssignedExpert) {
-          return res.status(403).json({ success: false, error: 'Forbidden: Experts can only update their own assigned consultations' });
+    const patch = {};
+    const body = req.body || {};
+    if (body.status !== undefined) {
+      const next = normalizeBookingStatus(body.status);
+      const cur = normalizeBookingStatus(existing.status);
+      if (next !== cur) {
+        if (role === 'client' && next !== 'cancelled') return res.status(403).json({ success: false, error: 'Forbidden: Clients cannot accept consultations' });
+        if (!(BOOKING_TRANSITIONS[cur] || []).includes(next) && role !== 'admin') {
+          return res.status(409).json({ success: false, code: 'invalid_transition', error: `A ${cur} booking cannot become ${next}` });
         }
-      } else if (caller.userRole === 'client' || isOwningClient) {
-        if (!isOwningClient) {
-          return res.status(403).json({ success: false, error: "Forbidden: You cannot update another user's booking" });
-        }
-        if (req.body.status && ['accepted', 'completed', 'Confirmed', 'Live'].includes(req.body.status)) {
-          return res.status(403).json({ success: false, error: 'Forbidden: Clients cannot accept consultations' });
-        }
+        patch.status = next;
       }
     }
-
-    const updateData = {
-      ...existing,
-      ...req.body,
-      updated_at: new Date().toISOString()
-    };
-
-    const meetVal = req.body.meet_link ?? req.body.meeting_link ?? req.body.meetUrl ?? req.body.meetLink;
+    const meetVal = body.meet_link ?? body.meeting_link ?? body.meetUrl ?? body.meetLink;
     if (meetVal !== undefined) {
-      if (meetVal && typeof meetVal === 'string' && meetVal.trim() !== '') {
-        const cleanMeet = meetVal.trim();
-        const isGoogleMeet = /^https:\/\/meet\.google\.com\/[a-zA-Z0-9_\-]+(\?.*)?$/i.test(cleanMeet);
-        if (!isGoogleMeet) {
-          return res.status(400).json({ success: false, error: 'Invalid Google Meet URL. Format must be https://meet.google.com/xxx-yyyy-zzz' });
-        }
+      if (role === 'client') return res.status(403).json({ success: false, error: 'Only the expert can set the Meet link' });
+      const clean = String(meetVal || '').trim();
+      if (clean && !/^https:\/\/meet\.google\.com\/[a-zA-Z0-9_\-]+(\?.*)?$/i.test(clean)) {
+        return res.status(400).json({ success: false, error: 'Invalid Google Meet URL. Format must be https://meet.google.com/xxx-yyyy-zzz' });
       }
-      updateData.meet_link = meetVal;
-      updateData.meeting_link = meetVal;
-      updateData.meetUrl = meetVal;
-      updateData.meeting_link_sent_at = req.body.meeting_link_sent_at || updateData.meeting_link_sent_at || (meetVal ? new Date().toISOString() : null);
+      patch.meet_link = clean || null;
+      patch.meeting_link = clean || null;
+      if (clean && !existing.meeting_link_sent_at) patch.meeting_link_sent_at = new Date().toISOString();
     }
-
-    // Update in db.bookings
-    const bIdx = db.bookings.findIndex(b => b.id === id);
-    if (bIdx >= 0) {
-      db.bookings[bIdx] = { ...db.bookings[bIdx], ...updateData };
-    } else {
-      db.bookings.unshift(updateData);
-    }
-
-    // Sync to db.kv caches
-    if (!db.kv) db.kv = {};
-    if (Array.isArray(db.kv.app_platform_sessions)) {
-      const sIdx = db.kv.app_platform_sessions.findIndex(s => s.id === id);
-      if (sIdx >= 0) {
-        db.kv.app_platform_sessions[sIdx] = { ...db.kv.app_platform_sessions[sIdx], ...updateData };
-      } else {
-        db.kv.app_platform_sessions.unshift(updateData);
-      }
-    }
-
-    const cEmail = (updateData.client_email || updateData.clientEmail || '').toLowerCase().trim();
-    const eEmail = (updateData.expert_email || updateData.expertEmail || '').toLowerCase().trim();
-    const eName = (updateData.expert_name || updateData.expert || '').toLowerCase().trim();
-
-    for (const kvKey of Object.keys(db.kv)) {
-      if (kvKey.startsWith('client_upcoming_') && Array.isArray(db.kv[kvKey])) {
-        const cIdx = db.kv[kvKey].findIndex(b => b.id === id);
-        if (cIdx >= 0) {
-          db.kv[kvKey][cIdx] = { ...db.kv[kvKey][cIdx], ...updateData };
-        } else if (cEmail && kvKey === `client_upcoming_${cEmail}`) {
-          db.kv[kvKey].unshift(updateData);
-        }
-      }
-      if (kvKey.startsWith('expert_accepted_sessions_') && Array.isArray(db.kv[kvKey])) {
-        const aIdx = db.kv[kvKey].findIndex(b => b.id === id);
-        if (aIdx >= 0) {
-          db.kv[kvKey][aIdx] = { ...db.kv[kvKey][aIdx], ...updateData };
-        } else if (updateData.status && (updateData.status.toLowerCase().includes('accept') || updateData.status.toLowerCase().includes('confirm'))) {
-          if ((eEmail && kvKey === `expert_accepted_sessions_${eEmail}`) || (eName && kvKey === `expert_accepted_sessions_${eName}`)) {
-            db.kv[kvKey].unshift(updateData);
-          }
-        }
-      }
-      if (kvKey.startsWith('expert_requests_') && Array.isArray(db.kv[kvKey])) {
-        if (updateData.status && (updateData.status.toLowerCase().includes('accept') || updateData.status.toLowerCase().includes('reject') || updateData.status.toLowerCase().includes('decline'))) {
-          db.kv[kvKey] = db.kv[kvKey].filter(r => r.id !== id);
-        }
-      }
-    }
-
-    writeDb(db);
-
-    // Try Supabase update in background
-    try {
-      const sbPayload = {
-        updated_at: new Date().toISOString()
-      };
-      if (req.body.status) sbPayload.status = normalizeBookingStatus(req.body.status); // F15: canonical values only
-      if (meetVal !== undefined) {
-        sbPayload.meet_link = meetVal;
-        sbPayload.meeting_link = meetVal;
-        sbPayload.meeting_link_sent_at = updateData.meeting_link_sent_at;
-      }
-      await supabase.from('bookings').update(sbPayload).eq('id', id);
-    } catch (sbErr) {
-      console.warn('[server] Supabase update warning (persisted to db.json):', sbErr.message);
-    }
-
-    // Broadcast update across Supabase realtime channel
+    if (!Object.keys(patch).length) return res.json({ success: true, booking: existing, unchanged: true });
+    // optimistic guard: only apply if the status did not change since we read it
+    let q = supabase.from('bookings').update(patch).eq('id', id);
+    q = existing.status == null ? q.is('status', null) : q.eq('status', existing.status);
+    const { data, error } = await q.select(COLUMNS.BOOKING);
+    if (error) throw error;
+    if (!data || !data.length) return res.status(409).json({ success: false, code: 'conflict', error: 'The booking was changed by someone else. Please refresh.' });
     try {
       const ch = supabase.channel('bookings-realtime-channel');
-      await ch.send({
-        type: 'broadcast',
-        event: 'booking_updated',
-        payload: updateData
-      });
+      await ch.send({ type: 'broadcast', event: 'booking_updated', payload: data[0] });
     } catch {}
-
-    res.json({ success: true, booking: updateData });
+    res.json({ success: true, booking: data[0] });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[bookings] update failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not update the booking.' });
   }
 });
 
-// Soft-Delete Booking per Portal Role (Backend Protected Endpoint using Service Role Key)
+// "Remove from my list" per portal (soft delete flags on the booking row).
 app.delete('/api/bookings/:id', async (req, res) => {
   try {
-    const { id } = req.params;
-    const caller = await getCallerIdentity(req);
-    const role = (caller.isAdmin ? 'admin' : (caller.userRole || req.body?.role || req.query?.role || 'client')).toLowerCase().trim();
-
-    const db = readDb();
-    if (!db.bookingSoftDeletes) db.bookingSoftDeletes = {};
-    if (!db.bookingSoftDeletes[id]) {
-      db.bookingSoftDeletes[id] = { client: false, expert: false, admin: false };
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const id = String(req.params.id);
+    const { data: existing } = await supabase.from('bookings').select('id, client_id, client_email, expert_id, expert_email').eq('id', id).maybeSingle();
+    if (!existing) return res.status(404).json({ success: false, error: 'Booking not found' });
+    const role = bookingRoleFor(caller, existing);
+    if (!role) return res.status(403).json({ success: false, error: 'Forbidden' });
+    const col = role === 'admin' ? 'deleted_by_admin' : role === 'expert' ? 'deleted_by_expert' : 'deleted_by_client';
+    const { error } = await supabase.from('bookings').update({ [col]: true }).eq('id', id);
+    if (error) {
+      if (error.code === 'PGRST204') return res.status(503).json({ success: false, code: 'migration_missing', error: 'Needs migration 20261126_01.' });
+      throw error;
     }
-    if (role === 'admin' || caller.isAdmin) db.bookingSoftDeletes[id].admin = true;
-    else if (role === 'expert') db.bookingSoftDeletes[id].expert = true;
-    else db.bookingSoftDeletes[id].client = true;
-
-    writeDb(db);
-
-    // Try Supabase update in background
-    try {
-      const updateData = role === 'admin'
-        ? { deleted_by_admin: true, updated_at: new Date().toISOString() }
-        : role === 'expert'
-          ? { deleted_by_expert: true, updated_at: new Date().toISOString() }
-          : { deleted_by_client: true, updated_at: new Date().toISOString() };
-      await supabase.from('bookings').update(updateData).eq('id', id);
-    } catch {}
-
     res.json({ success: true, message: `Booking removed from ${role} view successfully`, role });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[bookings] soft delete failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not remove the booking.' });
   }
 });
 

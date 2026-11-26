@@ -8035,17 +8035,7 @@ function ExpertPage({
           }
         } catch {}
 
-        try {
-          const { data: p } = await supabase
-            .from('profiles')
-            .select('id')
-            .eq('email', cleanEmail)
-            .maybeSingle();
-          if (p?.id && isUuid(p.id)) {
-            if (isMounted) setResolvedExpertUuid(p.id);
-            return;
-          }
-        } catch {}
+        // (the 'profiles' table does not exist; that lookup returned 404 on every load)
       }
 
       if (candidate && isMounted) {
