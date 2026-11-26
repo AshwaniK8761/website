@@ -10926,6 +10926,20 @@ const DEFAULT_EXPERT_FALLBACK = {
   bio: "Over three decades of senior financial leadership across Tata Capital and listed corporate entities."
 };
 
+/** A signed-in client: role + cached profile with an e-mail + an API session (own or Supabase Auth). */
+function hasValidClientSession(): boolean {
+  try {
+    if (normalizeRole(localStorage.getItem("current_user_role")) !== "client") return false;
+    const profile = JSON.parse(localStorage.getItem("current_logged_in_client") || "{}");
+    if (!profile?.email) return false;
+    const hasToken = Boolean(localStorage.getItem("mentora_session_token")) ||
+      Object.keys(localStorage).some(k => k.startsWith("sb-") && k.endsWith("-auth-token"));
+    return hasToken;
+  } catch {
+    return false;
+  }
+}
+
 function hasValidExpertSession(): boolean {
   try {
     const savedRole = localStorage.getItem("current_user_role");
@@ -10990,7 +11004,8 @@ function parseRouteFromLocation(): { page: string; isAdmin: boolean; blogSlug?: 
       return { page: 'blogs', isAdmin: false, blogSlug };
     }
     if (pathname === '/client' || queryPage === 'client' || hash === '#client') {
-      return { page: 'client', isAdmin: false };
+      // PDF 3: the client portal needs a signed-in client (no anonymous fallback identity)
+      return hasValidClientSession() ? { page: 'client', isAdmin: false } : { page: 'login', isAdmin: false };
     }
     if (
       pathname === '/expert' ||
@@ -11044,7 +11059,6 @@ export default function App() {
         if (savedRole && ["client", "expert"].includes(normSaved)) {
           return normSaved;
         }
-        if (route.page === "client") return "client";
         if (route.page === "expert") return "expert";
         return null;
       }
@@ -11080,6 +11094,11 @@ export default function App() {
         }
       }
 
+      // Authorization guard for Client Portal (PDF 3: signed-in client only)
+      if (newPage === "client" && !hasValidClientSession()) {
+        newPage = "login";
+      }
+
       // Authorization guard for Expert Portal (expert)
       if (newPage === "expert" || newPage === "expert-portal" || newPage === "expertportal") {
         if (!hasValidExpertSession()) {
@@ -11106,8 +11125,6 @@ export default function App() {
         const normSavedRole = normalizeRole(savedRole);
         if (savedRole && (normSavedRole === "client" || normSavedRole === "expert")) {
           setUserRole(normSavedRole);
-        } else if (newPage === "client") {
-          setUserRole("client");
         }
       }
 
@@ -11370,8 +11387,6 @@ export default function App() {
           const normRole = normalizeRole(publicRole);
           if (publicRole && ["client", "expert"].includes(normRole)) {
             setUserRole(normRole);
-          } else if (route.page === "client") {
-            setUserRole("client");
           }
         }
 
