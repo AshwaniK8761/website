@@ -225,6 +225,11 @@ export async function getWalletBalance(userEmail, rawUserId) {
 export async function getWalletHistory(userEmail, rawUserId, limit = 50) {
   const email = safeEmail(userEmail) || safeEmail(rawUserId) || ''; // F14
   const userId = safeId(rawUserId) || '';
+  if (!email && !userId) return [];
+  // Index-backed RPC (migration 20261126_02); the ilike fallback below cannot use an index.
+  const rpc = await supabase.rpc('wallet_history', { p_email: email || null, p_user_id: userId || null, p_limit: limit }, { get: true });
+  if (!rpc.error) return (rpc.data || []).map(({ idempotency_key, ...row }) => row);
+  if (!isMissingFunction(rpc.error)) throw rpc.error;
   let q = supabase
     .from('wallet_transactions')
     .select('id, user_id, user_email, user_role, amount, type, status, description, related_booking_id, related_project_review_id, created_at');
@@ -244,15 +249,26 @@ export async function getWalletHistory(userEmail, rawUserId, limit = 50) {
  *  - returns { transaction, balance, duplicate }.
  * Falls back to a plain insert if the SQL function is not installed yet.
  */
+export class WalletError extends Error {
+  constructor(code, message, extra = {}) { super(message); this.code = code; Object.assign(this, extra); }
+}
+
 export async function applyWalletTransaction(txRecord) {
   const { data, error } = await supabase.rpc('wallet_apply_transaction', { p_tx: txRecord });
   if (!error && data) {
+    // migration 20261126_02: business refusals come back as { error } instead of an exception
+    if (data.error === 'insufficient_funds') {
+      throw new WalletError('insufficient_funds', `Insufficient wallet balance (₹${Number(data.balance || 0).toLocaleString('en-IN')}). Required: ₹${Number(data.required || 0).toLocaleString('en-IN')}.`, { balance: Number(data.balance) || 0, required: Number(data.required) || 0 });
+    }
+    if (data.error) throw new WalletError(data.error, data.message || data.error);
     return { transaction: data.transaction, balance: Number(data.balance) || 0, duplicate: Boolean(data.duplicate) };
   }
   if (error && !isMissingFunction(error)) throw error;
 
   // Fallback path (SQL not installed): insert, then compute the balance with a slim query.
-  const ins = await supabase.from('wallet_transactions').insert(txRecord).select('id, amount, type, status, created_at').single();
+  // (idempotency_key / allow_overdraft are only understood by the SQL function; the old table may lack the column)
+  const { idempotency_key: _k, allow_overdraft: _o, ...legacyRecord } = txRecord;
+  const ins = await supabase.from('wallet_transactions').insert(legacyRecord).select('id, amount, type, status, created_at').single();
   if (ins.error) {
     // 23505 = unique violation → the same payment was already recorded (idempotent success).
     if (ins.error.code === '23505') {

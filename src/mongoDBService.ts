@@ -540,6 +540,19 @@ export const mongoDB = {
     return await response.json();
   },
 
+  /** Hourly checkout in one atomic server call (POST /api/bookings/checkout). */
+  async checkoutBooking(data: { bookingId: string; slotId: string; clientName?: string; topic?: string; idempotencyKey?: string }): Promise<any> {
+    try {
+      const response = await fetch('/api/bookings/checkout', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+      });
+      const json = await response.json().catch(() => ({}));
+      return { ...json, status: response.status };
+    } catch (err: any) {
+      return { success: false, code: 'network', error: err?.message || 'Network error' };
+    }
+  },
+
   async releaseAvailability(slotId: string, bookingId?: string) {
     try {
       const response = await fetch('/api/availability/release', {

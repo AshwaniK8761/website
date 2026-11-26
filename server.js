@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import fs from 'fs';
+import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
@@ -253,6 +254,44 @@ async function getSessionCaller(req) {
 async function isAuthorizedAdmin(req) {
   const caller = await getSessionCaller(req);
   return Boolean(caller && caller.role === 'admin');
+}
+
+/** Verified caller or a 401 response (returns null after replying). */
+async function requireCaller(req, res) {
+  const caller = await getSessionCaller(req);
+  if (!caller) { res.status(401).json({ success: false, code: 'unauthenticated', error: 'Sign in again to continue.' }); return null; }
+  return caller;
+}
+/** True when the signed-in caller IS this account (by e-mail or any owned id) or is an admin. */
+function callerOwns(caller, email, id) {
+  if (!caller) return false;
+  if (caller.role === 'admin') return true;
+  const e = String(email || '').toLowerCase().trim();
+  if (e && e === caller.email) return true;
+  return Boolean(id && caller.ids && caller.ids.has(String(id)));
+}
+
+// Fixed-window rate limiter (per server instance). Vercel runs several instances, so this is a
+// per-instance ceiling against bursts/abuse, not a global quota.
+const rateBuckets = new Map();
+function rateLimit(name, max, windowMs) {
+  return (req, res, next) => {
+    // per signed-in user when a token is present (many users can share one office IP), else per IP
+    const auth = String(req.headers.authorization || '');
+    const who = auth.length > 20 ? 't:' + crypto.createHash('sha256').update(auth).digest('base64url').slice(0, 22)
+      : 'ip:' + String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim();
+    const key = `${name}:${who}`;
+    const now = Date.now();
+    let b = rateBuckets.get(key);
+    if (!b || now - b.start >= windowMs) { b = { start: now, n: 0 }; rateBuckets.set(key, b); }
+    b.n += 1;
+    if (rateBuckets.size > 50000) rateBuckets.clear(); // memory guard
+    if (b.n > max) {
+      res.setHeader('Retry-After', String(Math.ceil((b.start + windowMs - now) / 1000)));
+      return res.status(429).json({ success: false, code: 'rate_limited', error: 'Too many requests. Please wait a moment and try again.' });
+    }
+    next();
+  };
 }
 
 // Helper: Normalize & Resolve Documents for an Expert
@@ -3774,37 +3813,37 @@ function mirrorWalletBalanceToDbJson(cleanEmail, balance) {
 
 app.get('/api/wallet', async (req, res) => {
   try {
-    const userId = req.query.userId || '';
-    const userEmail = (req.query.userEmail || '').toLowerCase().trim();
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const userId = String(req.query.userId || '');
+    const userEmail = String(req.query.userEmail || caller.email || '').toLowerCase().trim();
+    if (!callerOwns(caller, userEmail, userId)) return res.status(403).json({ success: false, code: 'forbidden', error: 'You can only view your own wallet.' });
 
-    const [balanceFromDb, transactions] = await Promise.all([
+    const [balance, transactions] = await Promise.all([
       getWalletBalance(userEmail, userId),
-      getWalletHistory(userEmail, userId, 50)
+      getWalletHistory(userEmail, userId, Math.min(100, Math.max(1, Number(req.query.limit) || 50)))
     ]);
-
-    let balance = balanceFromDb;
-    if (transactions.length === 0) {
-      // Legacy local-only balance (from before Supabase), kept for compatibility.
-      try {
-        const kvBal = Number((readDb().kv || {})[`client_wallet_${userEmail}`]);
-        if (!isNaN(kvBal) && kvBal > 0) balance = kvBal;
-      } catch {}
-    }
-
+    // (the old db.json "legacy balance" fallback is gone: the ledger is the only source of truth)
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json({ success: true, balance, transactions });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[wallet] read failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load the wallet. Please try again.' });
   }
 });
 
 async function handleWalletWrite(req, res, type) {
   try {
-    const { userId, userEmail, userRole, amount, description, relatedBookingId, relatedProjectReviewId } = req.body || {};
-    const cleanEmail = (userEmail || '').toLowerCase().trim();
-    const cleanId = userId || cleanEmail;
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { userId, userEmail, userRole, amount, description, relatedBookingId, relatedProjectReviewId, idempotencyKey } = req.body || {};
+    const cleanEmail = String(userEmail || caller.email || '').toLowerCase().trim();
+    const cleanId = String(userId || cleanEmail);
     const numAmount = Number(amount);
     if (!cleanEmail && !cleanId) return res.status(400).json({ success: false, error: 'userEmail or userId is required' });
-    if (!Number.isFinite(numAmount) || numAmount <= 0) return res.status(400).json({ success: false, error: 'Amount must be > 0' });
+    if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 1000000) return res.status(400).json({ success: false, error: 'Amount must be between ₹1 and ₹10,00,000' });
+    if (!callerOwns(caller, cleanEmail, cleanId)) return res.status(403).json({ success: false, code: 'forbidden', error: 'You can only change your own wallet.' });
+    const key = idempotencyKey ? String(idempotencyKey).slice(0, 120) : null;
 
     const txRecord = {
       id: `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -3816,20 +3855,93 @@ async function handleWalletWrite(req, res, type) {
       status: 'SUCCESS',
       description: description || (type === 'CREDIT' ? 'Wallet Top-up' : 'Consultation Booking Payment'),
       related_booking_id: relatedBookingId || null,
-      related_project_review_id: relatedProjectReviewId || null
+      related_project_review_id: relatedProjectReviewId || null,
+      ...(key ? { idempotency_key: `${type}:${cleanEmail}:${key}` } : {})
     };
 
     const result = await applyWalletTransaction(txRecord);
-    mirrorWalletBalanceToDbJson(cleanEmail, result.balance);
     res.json({ success: true, balance: result.balance, transaction: result.transaction, duplicate: result.duplicate });
   } catch (err) {
+    if (err.code === 'insufficient_funds') {
+      return res.status(409).json({ success: false, code: 'insufficient_funds', error: err.message, balance: err.balance, required: err.required });
+    }
     console.error(`[wallet] ${type} failed:`, err.message);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'The wallet could not be updated. Nothing was charged; please try again.' });
   }
 }
 
-app.post('/api/wallet/deposit', (req, res) => handleWalletWrite(req, res, 'CREDIT'));
-app.post('/api/wallet/deduct', (req, res) => handleWalletWrite(req, res, 'DEBIT'));
+app.post('/api/wallet/deposit', rateLimit('wallet', 30, 60_000), (req, res) => handleWalletWrite(req, res, 'CREDIT'));
+app.post('/api/wallet/deduct', rateLimit('wallet', 30, 60_000), (req, res) => handleWalletWrite(req, res, 'DEBIT'));
+
+// ============================================================
+// HOURLY CHECKOUT (PDF 6.3 / E4) — slot lock + price + debit + booking in ONE database
+// transaction (book_slot_and_pay, migration 20261126_02). Idempotent on bookingId.
+// ============================================================
+app.post('/api/bookings/checkout', rateLimit('booking', 20, 60_000), async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const b = req.body || {};
+    const bookingId = String(b.bookingId || '').slice(0, 100);
+    const slotId = String(b.slotId || '').slice(0, 100);
+    if (!/^[\w-]{3,100}$/.test(bookingId) || !slotId) return res.status(400).json({ success: false, code: 'invalid', error: 'bookingId and slotId are required' });
+    if (caller.role !== 'client' && caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Only client accounts can book sessions.' });
+    const clientId = caller.role === 'admin' && b.clientId ? String(b.clientId) : ([...caller.ids][0] || caller.email);
+    const clientEmail = caller.role === 'admin' && b.clientEmail ? String(b.clientEmail).toLowerCase() : caller.email;
+    const { data, error } = await supabase.rpc('book_slot_and_pay', { p: {
+      booking_id: bookingId, slot_id: slotId, client_id: clientId, client_email: clientEmail,
+      client_name: String(b.clientName || '').slice(0, 120), topic: String(b.topic || 'Consultation').slice(0, 300),
+      scheduled_start: b.scheduledStart || null, scheduled_end: b.scheduledEnd || null,
+      package_type: b.packageType || 'Hourly Consultation', idempotency_key: b.idempotencyKey ? String(b.idempotencyKey).slice(0, 120) : null
+    } });
+    if (error) {
+      if (isMissingFunction(error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Checkout is not available until migration 20261126_02 is installed.' });
+      throw error;
+    }
+    if (data?.error) {
+      const status = data.error === 'slot_taken' ? 409 : data.error === 'insufficient_funds' ? 409 : data.error === 'not_found' ? 404 : 400;
+      return res.status(status).json({ success: false, code: data.error, error: data.message || (data.error === 'insufficient_funds' ? `Insufficient wallet balance (Required: ₹${data.required}, Available: ₹${data.balance}).` : data.error), balance: data.balance, required: data.required ?? data.price });
+    }
+    res.json({ success: true, booking: data.booking, balance: Number(data.balance), duplicate: Boolean(data.duplicate) });
+  } catch (err) {
+    console.error('[checkout] failed:', err.message);
+    res.status(500).json({ success: false, error: 'Booking could not be completed. Nothing was charged; please try again.' });
+  }
+});
+
+// Expert payout for one hourly session — credited EXACTLY once (credit_session_payout).
+//  mode 'meet-link': the expert who owns the booking, when the Google Meet link is first sent.
+//  mode 'disburse' : admin only ("Disburse Payout" in Session Ops); also sets payout_transferred.
+app.post('/api/bookings/:id/payout', rateLimit('payout', 30, 60_000), async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const mode = String((req.body || {}).mode || 'disburse');
+    const id = String(req.params.id || '');
+    const { data: bk } = await supabase.from('bookings').select('id, expert_id, expert_email, status').eq('id', id).maybeSingle();
+    if (!bk) return res.status(404).json({ success: false, code: 'not_found', error: 'Booking not found' });
+    if (mode === 'disburse' && caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Only an admin can disburse payouts.' });
+    if (mode !== 'disburse' && !callerOwns(caller, bk.expert_email, bk.expert_id)) return res.status(403).json({ success: false, code: 'forbidden', error: 'Not your session.' });
+    const { data, error } = await supabase.rpc('credit_session_payout', { p_booking_id: id, p_mark_transferred: mode === 'disburse' });
+    if (error) {
+      if (isMissingFunction(error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Payouts need migration 20261126_02.' });
+      throw error;
+    }
+    if (data?.error) return res.status(data.error === 'not_found' ? 404 : 409).json({ success: false, code: data.error, error: data.message || data.error });
+    if (mode === 'disburse') {
+      await supabase.from('notifications').insert({
+        user_id: bk.expert_email, user_role: 'expert', target: 'expert', type: 'wallet',
+        title: 'Escrow Payout Released by Admin 💳',
+        message: data.credited ? `₹${Number(data.amount).toLocaleString('en-IN')} has been credited to your wallet.` : 'Your session payout was settled (it was already credited when you sent the Meet link).',
+        link: 'expert', is_read: false
+      }).then(() => {}, () => {});
+    }
+    res.json({ success: true, ...data });
+  } catch (err) {
+    console.error('[payout] failed:', err.message);
+    res.status(500).json({ success: false, error: 'Payout failed. Nothing was credited; please try again.' });
+  }
+});
 
 // ============================================================
 // START SERVER

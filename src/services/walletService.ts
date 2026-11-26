@@ -112,6 +112,7 @@ export async function recordWalletTransaction(params: {
   description?: string;
   relatedBookingId?: string | null;
   relatedProjectReviewId?: string | null;
+  idempotencyKey?: string | null;
 }): Promise<{ success: boolean; newBalance: number; transaction?: WalletTransaction; error?: string; duplicate?: boolean }> {
   const cleanEmail = (params.userEmail || '').toLowerCase().trim();
   const cleanId = String(params.userId || cleanEmail).trim();
@@ -132,7 +133,8 @@ export async function recordWalletTransaction(params: {
         amount,
         description: params.description || (params.type === 'CREDIT' ? 'Wallet Top-up' : 'Consultation Booking Payment'),
         relatedBookingId: params.relatedBookingId || null,
-        relatedProjectReviewId: params.relatedProjectReviewId || null
+        relatedProjectReviewId: params.relatedProjectReviewId || null,
+        idempotencyKey: params.idempotencyKey || null
       })
     });
     const json = await res.json().catch(() => ({}));
@@ -160,6 +162,7 @@ export async function depositWallet(params: {
   userRole?: string;
   amount: number;
   description?: string;
+  idempotencyKey?: string | null;
 }) {
   return recordWalletTransaction({
     ...params,

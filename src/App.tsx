@@ -2522,19 +2522,35 @@ function BookingModal({ expert, onClose, onBookSuccess, walletBalance, theme = "
     const clientName = clientProfile?.name || "Client ABC";
 
     try {
-      // Concurrency lock call to backend atomic /api/availability/book
-      const bookRes = await mongoDB.bookAvailability(chosenSlot.id, {
+      // One atomic server call: slot lock + authoritative price + wallet debit + booking row
+      // (POST /api/bookings/checkout → book_slot_and_pay). Retrying the same bookingId is safe.
+      const checkout = await mongoDB.checkoutBooking({
         bookingId,
-        clientId,
+        slotId: chosenSlot.id,
         clientName,
-        expertId: expert.id
+        topic: topic || `${expert.field || 'Expert'} Consultation`
       });
-
-      if (!bookRes.success) {
+      let paidOnServer: { balance: number; booking: any } | null = null;
+      if (checkout.success) {
+        paidOnServer = { balance: Number(checkout.balance), booking: checkout.booking };
+      } else if (checkout.code === 'insufficient_funds') {
         setIsSubmitting(false);
-        setConflictError(bookRes.error || "Time slot clash: This slot was just booked by another client. Please select another slot.");
+        alert(`Insufficient Wallet Balance (Required: ₹${checkout.required ?? price}, Available: ₹${checkout.balance ?? walletBalance}). Please top up your wallet.`);
+        return;
+      } else if (checkout.code !== 'migration_missing') {
+        setIsSubmitting(false);
+        setConflictError(checkout.error || "Time slot clash: This slot was just booked by another client. Please select another slot.");
         await loadAvailabilities();
         return;
+      } else {
+        // Database migration not installed yet: previous two-step path (lock, then pay).
+        const bookRes = await mongoDB.bookAvailability(chosenSlot.id, { bookingId, clientId, clientName, expertId: expert.id });
+        if (!bookRes.success) {
+          setIsSubmitting(false);
+          setConflictError(bookRes.error || "Time slot clash: This slot was just booked by another client. Please select another slot.");
+          await loadAvailabilities();
+          return;
+        }
       }
 
       const slotStr = `${chosenSlot.startTime} - ${chosenSlot.endTime}`;
@@ -2558,7 +2574,11 @@ function BookingModal({ expert, onClose, onBookSuccess, walletBalance, theme = "
       };
 
       // FIX 2: Await persistence in onBookSuccess before closing modal or triggering confetti!
-      const bookSuccessResult = await onBookSuccess(newBooking, price);
+      const bookSuccessResult = await onBookSuccess(
+        paidOnServer ? { ...newBooking, rate: Number(paidOnServer.booking?.price ?? price) } : newBooking,
+        paidOnServer ? Number(paidOnServer.booking?.price ?? price) : price,
+        paidOnServer || undefined
+      );
       if (bookSuccessResult && bookSuccessResult.success === false) {
         setIsSubmitting(false);
         setConflictError(bookSuccessResult.error || "Booking failed to save. Please choose another time.");
@@ -5689,7 +5709,7 @@ function ClientPage({
   };
 
 
-  const handleBookingSuccess = async (newBooking: any, cost: number) => {
+  const handleBookingSuccess = async (newBooking: any, cost: number, paidOnServer?: { balance: number; booking: any }) => {
     const bookingWithClient = {
       ...newBooking,
       client: newBooking.client || clientProfile?.name || "Client ABC",
@@ -5699,8 +5719,11 @@ function ClientPage({
     const scheduledDate = bookingWithClient.date || (bookingWithClient.when ? bookingWithClient.when.split(',')[0].trim() : '');
     const scheduledTime = bookingWithClient.timeSlot || (bookingWithClient.when ? bookingWithClient.when.split(',')[1]?.trim() : '');
 
-    // FIX 2: Await createConsultationBooking FIRST before updating state or deducting wallet!
-    const res = await createConsultationBooking({
+    // Booking + payment already done atomically on the server (checkout); otherwise the
+    // previous path: create the booking FIRST, then deduct the wallet.
+    const res = paidOnServer
+      ? { success: true, booking: normalizeBooking(paidOnServer.booking), error: undefined as string | undefined, code: undefined as string | undefined }
+      : await createConsultationBooking({
       id: bookingWithClient.id,
       clientId: clientProfile?.id || bookingWithClient.clientId || clientProfile?.email || 'client-1',
       clientName: bookingWithClient.client,
@@ -5737,6 +5760,10 @@ function ClientPage({
       mongoDB.syncKv(storageKey, next);
       return next;
     });
+    if (paidOnServer) {
+      setWalletBalance(paidOnServer.balance);
+      localStorage.setItem(walletStorageKey, String(paidOnServer.balance));
+    } else {
     setWalletBalance(prev => {
       const nextBal = Math.max(0, prev - cost);
       localStorage.setItem(walletStorageKey, String(nextBal));
@@ -5760,6 +5787,7 @@ function ClientPage({
         setWalletBalance(fresh.balance);
       }
     }).catch(() => {});
+    }
 
     // Sync to Admin Meeting & Session OPS Desk immediately
     syncSessionToAdminOps({
@@ -5867,6 +5895,8 @@ function ClientPage({
     setShowWalletModal(false);
     const chosenApp = UPI_APPS.find(a => a.id === selectedUpiApp) || UPI_APPS[0];
 
+    // One idempotency key per top-up attempt: a retried / double-fired success can never credit twice.
+    upiTopupKeyRef.current = `topup-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     // Launch Fast-Track NPCI UPI Gateway Modal for instant payment
     setActiveUpiGatewayModal({
       amount: amt,
@@ -5875,6 +5905,7 @@ function ClientPage({
     });
   };
 
+  const upiTopupKeyRef = useRef<string | null>(null);
   const handleUpiSuccess = (addedAmt: number) => {
     const amt = Number(addedAmt) || 0;
     if (amt <= 0) return;
@@ -5895,7 +5926,8 @@ function ClientPage({
       userId: clientProfile?.id || clientProfile?.email,
       userEmail: clientProfile?.email || 'client@company.com',
       amount: amt,
-      description: `Wallet Funded via UPI (₹${amt})`
+      description: `Wallet Funded via UPI (₹${amt})`,
+      idempotencyKey: upiTopupKeyRef.current
     }).then(async res => {
       if (res?.success) {
         setWalletBalance(res.newBalance);
