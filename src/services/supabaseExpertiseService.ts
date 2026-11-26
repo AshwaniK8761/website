@@ -29,7 +29,12 @@ async function loadExpertsSlim(fresh = false): Promise<Expert[] | null> {
   //    and by the CDN, so most page loads don't touch the database at all. Right after this browser
   //    saved something we add ?fresh=… so the user sees their own change immediately.
   try {
-    const res = await fetch(fresh || wroteRecently() ? `/api/experts/list?fresh=${Date.now()}` : '/api/experts/list');
+    // Admin portal needs every expert (pricing, spotlight, KYC context): admin-only ?all=1, never
+    // CDN-cached. Everyone else gets the public list (verified experts, no phone numbers).
+    const isAdminPortal = typeof window !== 'undefined' && /portal=admin/.test(window.location.search) && localStorage.getItem('admin_user_role') === 'admin';
+    const base = isAdminPortal ? '/api/experts/list?all=1' : '/api/experts/list';
+    const sep = base.includes('?') ? '&' : '?';
+    const res = await fetch(fresh || wroteRecently() ? `${base}${sep}fresh=${Date.now()}` : base);
     if (res.ok) {
       const list = await res.json();
       if (Array.isArray(list)) return list as Expert[];

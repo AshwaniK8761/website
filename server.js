@@ -148,9 +148,17 @@ app.get('/api/experts', async (req, res) => {
 app.get('/api/experts/list', async (req, res) => {
   try {
     const fresh = Boolean(req.query.fresh);
-    const experts = await fetchExpertsListCached({ force: fresh });
+    const experts = (await fetchExpertsListCached({ force: fresh })) || [];
+    // ?all=1 → every expert (admin desks only, never CDN-cached). Public (CDN-cached) list:
+    // verified experts only and without phone numbers (PDF 4.2: hidden until Admin approves).
+    if (req.query.all) {
+      const caller = await getSessionCaller(req);
+      if (!caller || caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Admin only' });
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json(experts);
+    }
     res.setHeader('Cache-Control', fresh ? 'no-store' : EXPERTS_LIST_CACHE_HEADER);
-    res.json(experts || []);
+    res.json(experts.filter((e) => e && e.verified === true && e.rejected !== true).map(({ phone, ...pub }) => pub));
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -270,6 +278,19 @@ async function isAuthorizedAdmin(req) {
   return Boolean(caller && caller.role === 'admin');
 }
 
+/** KYC document access: the expert who owns the documents, or an admin (adminOnly: admin). */
+async function docAccessError(req, expertId, adminOnly) {
+  const caller = await getSessionCaller(req);
+  if (!caller) return { status: 401, error: 'Sign in again to continue.' };
+  if (caller.role === 'admin') return null;
+  if (adminOnly) return { status: 403, error: 'Admin only' };
+  if (!expertId) return { status: 400, error: 'expertId is required' };
+  if (caller.ids && caller.ids.has(String(expertId))) return null;
+  const { data: exp } = await supabase.from('experts').select('email, user_id').eq('id', String(expertId)).maybeSingle();
+  if (exp && (String(exp.email || '').toLowerCase() === caller.email || (exp.user_id && caller.ids.has(String(exp.user_id))))) return null;
+  return { status: 403, error: 'You can only access your own documents.' };
+}
+
 /** Verified caller or a 401 response (returns null after replying). */
 async function requireCaller(req, res) {
   const caller = await getSessionCaller(req);
@@ -373,11 +394,9 @@ app.get('/api/admin/pending-verifications', async (req, res) => {
     const { status } = req.query;
     console.log('[ADMIN API] Fetching pending verifications, status filter:', status);
 
-    const dbPath = path.resolve(__dirname, 'db.json');
-    let db = { experts: [], pendingVerifications: [], expertDocuments: {} };
-    if (fs.existsSync(dbPath)) {
-      try { db = JSON.parse(fs.readFileSync(dbPath, 'utf8')); } catch {}
-    }
+    // Documents come from the expert_documents table (one batched query below). db.json is no
+    // longer read here: on Vercel it is a stale build-time copy (deleted applicants reappeared).
+    const db = { expertDocuments: {} };
 
     // 1. Fetch from Supabase experts table
     let supaList = [];
@@ -391,9 +410,18 @@ app.get('/api/admin/pending-verifications', async (req, res) => {
       console.warn('[ADMIN API] Supabase experts fetch note:', err.message);
     }
 
-    // 2. Fetch from db.json
-    const dbExperts = Array.isArray(db.experts) ? db.experts : [];
-    const dbPending = Array.isArray(db.pendingVerifications) ? db.pendingVerifications : [];
+    // 2. All KYC files for these applicants in ONE query (no N+1)
+    try {
+      const ids = supaList.map((e) => String(e.id)).filter(Boolean);
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data: docs } = await supabase.from('expert_documents').select(COLUMNS.EXPERT_DOCUMENT).in('expert_id', ids.slice(i, i + 200));
+        for (const d of docs || []) {
+          (db.expertDocuments[d.expert_id] ||= {})[d.doc_type] = { ...d, fileName: d.file_name, filePath: d.file_path, fileSize: d.file_size, uploadedAt: d.uploaded_at };
+        }
+      }
+    } catch (err) {
+      console.warn('[ADMIN API] expert_documents lookup note:', err.message);
+    }
 
     // Combine all unverified candidates
     const allCandidates = [];
@@ -409,8 +437,6 @@ app.get('/api/admin/pending-verifications', async (req, res) => {
     };
 
     supaList.forEach(addCandidate);
-    dbExperts.forEach(addCandidate);
-    dbPending.forEach(addCandidate);
 
     // 3. Map candidates to standard audit queue card shape
     const resultList = allCandidates.map((exp) => {
@@ -547,11 +573,13 @@ async function executeApproveExpert({ expertId, email, adminId = 'admin' }) {
     .from('experts')
     .update({
       verified: true,
+      rejected: false,
+      featured_on_landing: true, // PDF E1 step 6: approval features the expert on the landing page
       documents: updatedDocs,
       updated_at: new Date().toISOString()
     })
     .eq('id', targetExpertId)
-    .select();
+    .select('id');
 
   if (updateErr) {
     throw new Error(`Supabase approve failed: ${updateErr.message}`);
@@ -583,7 +611,9 @@ async function executeApproveExpert({ expertId, email, adminId = 'admin' }) {
   const notifMsg = 'Your documents have been audited and your account has been verified by Admin. Your profile is now live and you are ready to take work.';
   try {
     await supabase.from('notifications').insert({
-      user_id: targetUserId || targetExpertId,
+      user_id: String(matchedRow.email || '').toLowerCase() || targetUserId || targetExpertId,
+      user_role: 'expert',
+      target: 'expert',
       title: 'Credentials Approved & Profile Verified!',
       message: notifMsg,
       type: 'verification',
@@ -608,47 +638,7 @@ async function executeApproveExpert({ expertId, email, adminId = 'admin' }) {
     });
   } catch {}
 
-  // 6. Only after Supabase succeeds, sync db.json
-  const db = readDb();
-  if (Array.isArray(db.experts)) {
-    db.experts = db.experts.map(e => {
-      if (e.id === expertId || e.id === targetExpertId || (cleanEmail && e.email?.toLowerCase() === cleanEmail)) {
-        return {
-          ...e,
-          verified: true,
-          verificationStatus: 'approved',
-          status: 'Approved',
-          rejected: false,
-          rejectionReason: null,
-          documents: {
-            ...(e.documents || {}),
-            kyc_status: 'Verified',
-            status: 'Approved',
-            verificationStatus: 'approved',
-            rejectionReason: null
-          }
-        };
-      }
-      return e;
-    });
-  }
-
-  if (Array.isArray(db.users)) {
-    db.users = db.users.map(u => {
-      if (u.id === expertId || u.id === targetUserId || (cleanEmail && u.email?.toLowerCase() === cleanEmail)) {
-        return { ...u, verified: true, is_verified: true, verificationStatus: 'approved', rejected: false };
-      }
-      return u;
-    });
-  }
-
-  if (Array.isArray(db.pendingVerifications)) {
-    db.pendingVerifications = db.pendingVerifications.filter(p =>
-      p.id !== expertId && p.id !== targetExpertId && (!cleanEmail || p.email?.toLowerCase() !== cleanEmail)
-    );
-  }
-
-  writeDb(db);
+  // (db.json is no longer written: Supabase is the only store)
   return { success: true, message: 'Expert approved successfully' };
 }
 
@@ -682,11 +672,12 @@ async function executeRejectExpert({ expertId, email, reason, adminId = 'admin' 
     .from('experts')
     .update({
       verified: false,
+      rejected: true,
       documents: updatedDocs,
       updated_at: new Date().toISOString()
     })
     .eq('id', targetExpertId)
-    .select();
+    .select('id');
 
   if (updateErr) {
     throw new Error(`Supabase reject failed: ${updateErr.message}`);
@@ -718,7 +709,9 @@ async function executeRejectExpert({ expertId, email, reason, adminId = 'admin' 
   const notifMsg = 'Your submission has been rejected because the uploaded documents were not valid. Please upload valid documents and re-apply.';
   try {
     await supabase.from('notifications').insert({
-      user_id: targetUserId || targetExpertId,
+      user_id: String(matchedRow.email || cleanEmail || '').toLowerCase() || targetUserId || targetExpertId,
+      user_role: 'expert',
+      target: 'expert',
       title: 'Credential Verification Rejected',
       message: notifMsg,
       type: 'kyc_rejection',
@@ -745,47 +738,7 @@ async function executeRejectExpert({ expertId, email, reason, adminId = 'admin' 
     });
   } catch {}
 
-  // 6. Only after Supabase succeeds, sync db.json
-  const db = readDb();
-  if (Array.isArray(db.experts)) {
-    db.experts = db.experts.map(e => {
-      if (e.id === expertId || e.id === targetExpertId || (cleanEmail && e.email?.toLowerCase() === cleanEmail)) {
-        return {
-          ...e,
-          verified: false,
-          verificationStatus: 'rejected',
-          status: 'Rejected',
-          rejected: true,
-          rejectionReason: cleanReason,
-          documents: {
-            ...(e.documents || {}),
-            kyc_status: 'Rejected',
-            status: 'Rejected',
-            verificationStatus: 'rejected',
-            rejectionReason: cleanReason
-          }
-        };
-      }
-      return e;
-    });
-  }
-
-  if (Array.isArray(db.pendingVerifications)) {
-    db.pendingVerifications = db.pendingVerifications.map(p => {
-      if (p.id === expertId || p.id === targetExpertId || (cleanEmail && p.email?.toLowerCase() === cleanEmail)) {
-        return {
-          ...p,
-          status: 'Rejected',
-          verificationStatus: 'rejected',
-          rejected: true,
-          rejectionReason: cleanReason
-        };
-      }
-      return p;
-    });
-  }
-
-  writeDb(db);
+  // (db.json is no longer written: Supabase is the only store)
   return { success: true, message: 'Expert rejected and notified successfully' };
 }
 
@@ -947,7 +900,7 @@ app.post(['/api/admin/approve-document', '/api/admin/approve-expert'], async (re
       return res.status(400).json({ success: false, error: 'expertId or email is required' });
     }
 
-    const result = await executeApproveExpert({ expertId, email, adminId });
+    const result = await executeApproveExpert({ expertId, email, adminId: (await getSessionCaller(req))?.email || 'admin' });
     res.json(result);
   } catch (err) {
     res.status(err.status || 500).json({ success: false, error: err.message });
@@ -965,7 +918,7 @@ app.post(['/api/admin/reject-document', '/api/admin/reject-expert'], async (req,
       return res.status(400).json({ success: false, error: 'expertId or email is required' });
     }
 
-    const result = await executeRejectExpert({ expertId, email, reason, adminId });
+    const result = await executeRejectExpert({ expertId, email, reason, adminId: (await getSessionCaller(req))?.email || 'admin' });
     res.json(result);
   } catch (err) {
     res.status(err.status || 500).json({ success: false, error: err.message });
@@ -993,6 +946,8 @@ app.post(['/api/admin/remove-expert', '/api/admin/delete-expert'], async (req, r
 // Document Upload to Supabase Storage Bucket (handles binary streams, FormData & JSON)
 app.post(['/api/expert-documents/upload', '/api/documents/upload'], async (req, res) => {
   try {
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, String(req.headers['x-expert-id'] || (req.body || {}).expertId || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     let expertId = req.headers['x-expert-id'] || req.body?.expertId;
     let docType = req.headers['x-doc-type'] || req.body?.docType || req.body?.documentType;
     let fileName = req.headers['x-file-name'] ? decodeURIComponent(req.headers['x-file-name']) : req.body?.fileName;
@@ -1123,6 +1078,8 @@ app.post(['/api/expert-documents/upload', '/api/documents/upload'], async (req, 
 // GET Expert Documents endpoint (with fallback to experts table)
 app.get('/api/expert-documents', async (req, res) => {
   try {
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, String(req.query.expertId || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     const { expertId } = req.query;
     if (!expertId) return res.status(400).json({ success: false, error: 'expertId is required' });
 
@@ -1178,6 +1135,8 @@ app.get('/api/expert-documents', async (req, res) => {
 // Delete Expert Document endpoint
 app.post('/api/expert-documents/delete', async (req, res) => {
   try {
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, String((req.body || {}).expertId || (req.body || {}).expert_id || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     const { expertId, docType, filePath } = req.body;
     if (filePath) {
       await supabase.storage.from('expert-documents').remove([filePath]).catch(() => {});
@@ -1194,19 +1153,37 @@ app.post('/api/expert-documents/delete', async (req, res) => {
 // Sync Document Record endpoint
 app.post('/api/expert-documents/sync-record', async (req, res) => {
   try {
-    const docRecord = req.body;
-    try {
-      await supabase.from('expert_documents').upsert(docRecord, { onConflict: 'expert_id,doc_type' });
-    } catch {}
-    res.json({ success: true, document: docRecord });
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, String((req.body || {}).expert_id || (req.body || {}).expertId || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
+    // Metadata row for a file the expert uploaded straight to Storage (PDF 7.2). Only known
+    // fields; the path must live in the expert's own folder; status always restarts at pending.
+    const b = req.body || {};
+    const expertId = String(b.expert_id || b.expertId || '');
+    const docType = String(b.doc_type || b.docType || '');
+    const filePath = String(b.file_path || b.filePath || '');
+    if (!['work_experience_cert', 'offer_relieving_letter', 'executive_cv'].includes(docType)) return res.status(400).json({ success: false, error: 'Invalid document type' });
+    const owned = parseOwnedStoragePath(filePath);
+    if (!owned || owned.owner !== expertId) return res.status(400).json({ success: false, error: 'File path must be inside the expert\'s own folder' });
+    const docRecord = {
+      expert_id: expertId, doc_type: docType, file_path: owned.path,
+      file_name: String(b.file_name || b.fileName || 'document.pdf').slice(0, 200),
+      file_size: Math.max(0, Math.min(11 * 1024 * 1024, Number(b.file_size || b.fileSize) || 0)),
+      mime_type: 'application/pdf', status: 'pending', admin_remark: null, updated_at: new Date().toISOString()
+    };
+    const { data, error } = await supabase.from('expert_documents').upsert(docRecord, { onConflict: 'expert_id,doc_type' }).select(COLUMNS.EXPERT_DOCUMENT).single();
+    if (error) throw error;
+    res.json({ success: true, document: data });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[documents] sync-record failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the document record.' });
   }
 });
 
 // Update Expert Document Status endpoint
 app.post('/api/expert-documents/update-status', async (req, res) => {
   try {
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, '', true); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     const { docId, expertId, docType, status, adminRemark } = req.body;
     if (!docId && (!expertId || !docType)) {
       return res.status(400).json({ success: false, error: 'docId or (expertId and docType) is required' });

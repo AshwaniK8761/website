@@ -225,47 +225,25 @@ export async function uploadSingleExpertDocument(
       updated_at: new Date().toISOString()
     };
 
-    console.log('[DATABASE] Upserting expert_documents record:', payload);
+    // Metadata row through the server (session-checked: own folder only). The browser no longer
+    // writes the expert_documents table directly.
     let docRecord: ExpertDocumentItem | null = null;
-    try {
-      const { data: docData, error: dbErr } = await supabase
-        .from('expert_documents')
-        .upsert(payload, { onConflict: 'expert_id,doc_type' })
-        .select()
-        .single();
 
-      if (!dbErr && docData) {
-        docRecord = docData as ExpertDocumentItem;
-      } else if (dbErr) {
-        console.warn('[DATABASE] Direct upsert note:', dbErr.message);
-      }
-    } catch (e: any) {
-      console.warn('[DATABASE] Upsert exception:', e);
-    }
-
-    // If client direct upsert failed, sync record via backend
-    if (!docRecord) {
+    {
       try {
         const syncRes = await fetch('/api/expert-documents/sync-record', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        if (syncRes.ok) {
-          const sJson = await syncRes.json();
-          if (sJson.success && sJson.document) {
-            docRecord = sJson.document as ExpertDocumentItem;
-          }
+        const sJson = await syncRes.json().catch(() => ({}));
+        if (!syncRes.ok || !sJson.success || !sJson.document) {
+          return { success: false, error: sJson.error || `Document record could not be saved (HTTP ${syncRes.status})` };
         }
-      } catch {}
-    }
-
-    if (!docRecord) {
-      docRecord = {
-        id: `doc-${expertId}-${docType}`,
-        ...payload,
-        uploaded_at: new Date().toISOString()
-      };
+        docRecord = sJson.document as ExpertDocumentItem;
+      } catch (e: any) {
+        return { success: false, error: e?.message || 'Document record could not be saved' };
+      }
     }
 
     // Broadcast realtime update to Admin Governance desk
@@ -307,28 +285,8 @@ export async function fetchExpertDocuments(
     const resultMap = { ...emptyResult };
     let found = false;
 
-    // 1. Try client direct query
-    try {
-      const { data, error } = await supabase
-        .from('expert_documents')
-        .select(COLUMNS.EXPERT_DOCUMENT) // only real columns, never select('*')
-        .eq('expert_id', expertId)
-        .limit(20);
-
-      if (!error && Array.isArray(data) && data.length > 0) {
-        data.forEach((row: any) => {
-          if (row.doc_type && resultMap.hasOwnProperty(row.doc_type)) {
-            resultMap[row.doc_type as ExpertDocType] = row as ExpertDocumentItem;
-            found = true;
-          }
-        });
-      }
-    } catch (directErr) {
-      console.warn('[DATABASE] Client direct fetch note:', directErr);
-    }
-
-    // 2. If client direct query had 0 results or failed, query backend API
-    if (!found) {
+    // Server only (owner or admin; metadata only, never file bytes)
+    {
       try {
         const resp = await fetch(`/api/expert-documents?expertId=${encodeURIComponent(expertId)}`);
         if (resp.ok) {
@@ -376,7 +334,7 @@ export async function deleteExpertDocument(
     // 2. Try direct DB delete
     try {
       console.log(`[DATABASE] Deleting document record: ${expertId} / ${docType}`);
-      await supabase.from('expert_documents').delete().match({ expert_id: expertId, doc_type: docType });
+      // (the table row is deleted by the server route below)
     } catch (dbErr) {
       console.warn('[DATABASE] Client delete note:', dbErr);
     }

@@ -58,6 +58,7 @@ import {
 import confetti from 'canvas-confetti';
 import { ExpertDoc, mongoDB, getDocFile } from '../mongoDBService';
 import { DocumentViewerModal, DocumentViewerItem } from './DocumentViewerModal';
+import { generateOfficialDocPdf, createBlobUrlFromDataUrl } from '../utils/pdfGenerator';
 import {
   ExpertDocType,
   ExpertDocumentItem as SupabaseExpertDoc,
@@ -283,6 +284,16 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
   const activeDoc = documents[activeSlot];
   const activeUrl = signedUrls[activeSlot];
   const activeMeta = DOC_TYPE_META[activeSlot];
+  // PDF 7.2 / 22: when no real file exists, a generated placeholder PDF keeps the slot viewable.
+  const placeholderUrl = useMemo(() => {
+    if (activeDoc) return null;
+    try {
+      const dataUrl = generateOfficialDocPdf({ title: activeMeta?.title || 'Document', fileName: `${activeSlot}-placeholder.pdf`,
+        expertName: expert?.name, expertEmail: expert?.email, expertField: expert?.field, status: 'Not uploaded yet' });
+      return createBlobUrlFromDataUrl(dataUrl, `${activeSlot}-placeholder.pdf`);
+    } catch { return null; }
+  }, [activeDoc, activeSlot, expert?.name, expert?.email, expert?.field, activeMeta?.title]);
+  useEffect(() => () => { placeholderUrl?.revoke(); }, [placeholderUrl]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md animate-fadeIn">
@@ -444,6 +455,14 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
               <p className="text-[11px] text-slate-500 mt-2 font-mono">
                 When the expert uploads or replaces this file in the Expert portal, this viewer will update automatically in real time.
               </p>
+              {placeholderUrl && (
+                <iframe
+                  title="Placeholder document"
+                  data-testid="kyc-placeholder-pdf"
+                  src={placeholderUrl.url}
+                  className="mt-4 w-full min-h-[260px] border-0 rounded-lg bg-white"
+                />
+              )}
             </div>
           )}
         </div>
