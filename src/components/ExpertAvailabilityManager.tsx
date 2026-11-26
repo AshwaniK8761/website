@@ -363,18 +363,11 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
     setIsSaving(true);
     let addedCount = 0;
     try {
-      for (const slot of standardSlots) {
-        const err = validateSlot(selectedDate, slot.start, slot.end);
-        if (!err) {
-          await mongoDB.saveAvailability({
-            expertId,
-            availabilityDate: selectedDate,
-            startTime: slot.start,
-            endTime: slot.end,
-            status: 'AVAILABLE'
-          });
-          addedCount++;
-        }
+      // client-side rules first (past date/time, order, duplicates), then ONE batch request
+      const valid = standardSlots.filter(slot => !validateSlot(selectedDate, slot.start, slot.end));
+      if (valid.length > 0) {
+        const result = await mongoDB.saveAvailabilityBatch(expertId, selectedDate, valid.map(s => ({ startTime: s.start, endTime: s.end })));
+        addedCount = result.created.length;
       }
 
       if (addedCount > 0) {

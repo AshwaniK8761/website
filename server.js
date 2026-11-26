@@ -1406,208 +1406,185 @@ function isSlotStartInPast(dateStr, startTime) {
 }
 
 /** 403 checks of PDF E9: clients may not manage slots; an expert only their own. Returns an error text or null. */
-function availabilityPermissionError(body, ownerExpertId) {
-  const role = String(body?.requesterRole || '').toLowerCase();
-  const requesterId = body?.requesterId;
-  if (role === 'client') return 'Clients are not permitted to manage availability';
-  if (role === 'expert' && requesterId && ownerExpertId && String(requesterId) !== String(ownerExpertId)) {
-    return 'Experts can only manage their own availability';
-  }
-  return null;
+// Who may manage an expert's slots (PDF 7.3 / E9): the expert themself or an admin — decided
+// from the signed session, never from requesterRole/requesterId in the body. Clients get 403.
+async function slotAuthError(req, ownerExpertId) {
+  const caller = await getSessionCaller(req);
+  if (!caller) return { status: 401, error: 'Sign in again to manage availability.' };
+  if (caller.role === 'admin') return null;
+  if (caller.role === 'client') return { status: 403, error: 'Clients are not permitted to manage availability' };
+  if (caller.ids && caller.ids.has(String(ownerExpertId))) return null;
+  const { data: exp } = await supabase.from('experts').select('email').eq('id', String(ownerExpertId)).maybeSingle();
+  if (exp && String(exp.email || '').toLowerCase() === caller.email) return null;
+  return { status: 403, error: 'Experts can only manage their own availability' };
 }
 
-// Create Availability Slot
-app.post('/api/availability', async (req, res) => {
+/** Validates one slot; returns an error string or null. */
+async function validateNewSlot(expertId, date, start, end, ignoreId) {
+  if (!expertId || !date || !start || !end) return 'expertId, availabilityDate, startTime, and endTime are required';
+  if (String(date) < todayDateString()) return 'Cannot configure availability for past dates';
+  const s = parseSlotTimeToMinutes(start), e = parseSlotTimeToMinutes(end);
+  if (s === null || e === null) return 'Invalid time format';
+  if (s >= e) return 'Start time must be strictly before end time';
+  if (isSlotStartInPast(String(date), start)) return 'Cannot create time slot that has already passed today';
+  const { data: same } = await supabase.from('expert_availability').select('id')
+    .eq('expert_id', String(expertId)).eq('availability_date', String(date)).eq('start_time', String(start)).eq('end_time', String(end)).limit(2);
+  if (Array.isArray(same) && same.some((x) => x.id !== ignoreId)) return 'Duplicate time slot already exists for this expert and date';
+  return null;
+}
+const newSlotId = () => `avail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+
+// Create Availability Slot (PDF E9: 400 missing / past / order / duplicate, 401/403 role & owner)
+app.post('/api/availability', rateLimit('availability', 120, 60_000), async (req, res) => {
   try {
-    const slotData = req.body || {};
-    // PDF E9: 400 missing fields, 403 client / other expert, 400 past date or time, 400 order, 400 duplicate.
-    const vExpertId = slotData.expert_id || slotData.expertId;
-    const vDate = slotData.availability_date || slotData.availabilityDate;
-    const vStart = slotData.start_time || slotData.startTime;
-    const vEnd = slotData.end_time || slotData.endTime;
-    if (!vExpertId || !vDate || !vStart || !vEnd) {
-      return res.status(400).json({ success: false, error: 'expertId, availabilityDate, startTime, and endTime are required' });
+    const b = req.body || {};
+    const expertId = String(b.expert_id || b.expertId || '');
+    const date = b.availability_date || b.availabilityDate;
+    const start = b.start_time || b.startTime;
+    const end = b.end_time || b.endTime;
+    if (!expertId || !date || !start || !end) return res.status(400).json({ success: false, error: 'expertId, availabilityDate, startTime, and endTime are required' });
+    const auth = await slotAuthError(req, expertId);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    const invalid = await validateNewSlot(expertId, date, start, end);
+    if (invalid) return res.status(400).json({ success: false, error: invalid });
+    // insert (never upsert): an existing slot — possibly BOOKED — can never be overwritten from here
+    const { data: slot, error } = await supabase.from('expert_availability')
+      .insert({ id: newSlotId(), expert_id: expertId, availability_date: date, start_time: start, end_time: end, status: 'AVAILABLE' })
+      .select().single();
+    if (error) {
+      if (error.code === '23505') return res.status(400).json({ success: false, error: 'Duplicate time slot already exists for this expert and date' });
+      throw error;
     }
-    const permError = availabilityPermissionError(slotData, vExpertId);
-    if (permError) return res.status(403).json({ success: false, error: permError });
-    if (String(vDate) < todayDateString()) {
-      return res.status(400).json({ success: false, error: 'Cannot configure availability for past dates' });
-    }
-    const vStartMin = parseSlotTimeToMinutes(vStart);
-    const vEndMin = parseSlotTimeToMinutes(vEnd);
-    if (vStartMin === null || vEndMin === null) {
-      return res.status(400).json({ success: false, error: 'Invalid time format' });
-    }
-    if (vStartMin >= vEndMin) {
-      return res.status(400).json({ success: false, error: 'Start time must be strictly before end time' });
-    }
-    if (isSlotStartInPast(String(vDate), vStart)) {
-      return res.status(400).json({ success: false, error: 'Cannot create time slot that has already passed today' });
-    }
-    {
-      const { data: same, error: dupErr } = await supabase
-        .from('expert_availability')
-        .select('id')
-        .eq('expert_id', String(vExpertId))
-        .eq('availability_date', String(vDate))
-        .eq('start_time', String(vStart))
-        .eq('end_time', String(vEnd))
-        .limit(1);
-      if (!dupErr && Array.isArray(same) && same.some((s) => s.id !== slotData.id)) {
-        return res.status(400).json({ success: false, error: 'Duplicate time slot already exists for this expert and date' });
-      }
-    }
-
-    const dbPayload = {
-      id: slotData.id || `avail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      expert_id: slotData.expert_id || slotData.expertId,
-      availability_date: slotData.availability_date || slotData.availabilityDate,
-      start_time: slotData.start_time || slotData.startTime,
-      end_time: slotData.end_time || slotData.endTime,
-      status: slotData.status || 'AVAILABLE',
-      booking_id: slotData.booking_id || slotData.bookingId || null,
-      client_id: slotData.client_id || slotData.clientId || null,
-      client_name: slotData.client_name || slotData.clientName || null
-    };
-
-    const { data: slot, error } = await supabase
-      .from('expert_availability')
-      .upsert(dbPayload)
-      .select()
-      .single();
-
-    if (error) throw error;
     res.json({ success: true, availability: slot });
   } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const list = db.availabilities || [];
-      const nowIso = new Date().toISOString();
-      const newSlot = {
-        id: req.body.id || `avail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        expertId: req.body.expertId || req.body.expert_id,
-        availabilityDate: req.body.availabilityDate || req.body.availability_date,
-        startTime: req.body.startTime || req.body.start_time,
-        endTime: req.body.endTime || req.body.end_time,
-        status: req.body.status || 'AVAILABLE',
-        bookingId: req.body.bookingId || null,
-        clientId: req.body.clientId || null,
-        clientName: req.body.clientName || null,
-        createdAt: req.body.createdAt || nowIso,
-        updatedAt: nowIso
-      };
-      list.push(newSlot);
-      db.availabilities = list;
-      fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
-      res.json({ success: true, availability: newSlot });
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
-    }
+    console.error('[availability] create failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the slot. Please try again.' });
   }
 });
 
-// Update Availability Slot
-app.put('/api/availability/:id', async (req, res) => {
+// Batch create (PDF 7.3 / E9 "Standard day"): validates each slot, ONE bulk insert, reports per slot.
+app.post('/api/availability/batch', rateLimit('availability', 120, 60_000), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const expertId = String(b.expertId || b.expert_id || '');
+    const slots = Array.isArray(b.slots) ? b.slots.slice(0, 50) : [];
+    if (!expertId || !slots.length) return res.status(400).json({ success: false, error: 'expertId and a non-empty slots array are required' });
+    const auth = await slotAuthError(req, expertId);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    const rows = []; const rejected = []; const seen = new Set();
+    for (const s of slots) {
+      const date = s.availabilityDate || s.availability_date || b.availabilityDate;
+      const start = s.startTime || s.start_time; const end = s.endTime || s.end_time;
+      const key = `${date}|${start}|${end}`;
+      const invalid = seen.has(key) ? 'Duplicate in request' : await validateNewSlot(expertId, date, start, end);
+      seen.add(key);
+      if (invalid) rejected.push({ date, startTime: start, endTime: end, error: invalid });
+      else rows.push({ id: newSlotId() + rows.length, expert_id: expertId, availability_date: date, start_time: start, end_time: end, status: 'AVAILABLE' });
+    }
+    let created = [];
+    if (rows.length) {
+      const { data, error } = await supabase.from('expert_availability').insert(rows).select();
+      if (error) throw error;
+      created = data || [];
+    }
+    res.json({ success: true, created, rejected, addedCount: created.length });
+  } catch (err) {
+    console.error('[availability] batch failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the slots. Please try again.' });
+  }
+});
+
+// Update Availability Slot (times or AVAILABLE <-> DISABLED). A BOOKED slot cannot be modified.
+app.put(['/api/availability/:id', '/api/availability/:id/patch'], async (req, res) => handleSlotUpdate(req, res));
+app.patch('/api/availability/:id', async (req, res) => handleSlotUpdate(req, res));
+async function handleSlotUpdate(req, res) {
   try {
     const { id } = req.params;
-    const updateData = req.body || {};
-
-    // PDF E9 (same checks as the dev API): role/ownership, start before end, no past date.
-    {
-      const { data: existingSlot } = await supabase
-        .from('expert_availability')
-        .select('id, expert_id, availability_date, start_time, end_time, status')
-        .eq('id', id)
-        .maybeSingle();
-      if (existingSlot) {
-        const permError = availabilityPermissionError(updateData, existingSlot.expert_id);
-        if (permError) return res.status(403).json({ success: false, error: permError });
-        const newStart = updateData.startTime || updateData.start_time || existingSlot.start_time;
-        const newEnd = updateData.endTime || updateData.end_time || existingSlot.end_time;
-        const newDate = String(updateData.availabilityDate || updateData.availability_date || existingSlot.availability_date || '');
-        const sMin = parseSlotTimeToMinutes(newStart);
-        const eMin = parseSlotTimeToMinutes(newEnd);
-        if (sMin !== null && eMin !== null && sMin >= eMin) {
-          return res.status(400).json({ success: false, error: 'Start time must be strictly before end time' });
-        }
-        if (newDate && newDate < todayDateString()) {
-          return res.status(400).json({ success: false, error: 'Cannot set availability date to a past date' });
-        }
-      }
+    const u = req.body || {};
+    const { data: slot } = await supabase.from('expert_availability').select('id, expert_id, availability_date, start_time, end_time, status').eq('id', id).maybeSingle();
+    if (!slot) return res.status(404).json({ success: false, error: 'Availability slot not found' });
+    const auth = await slotAuthError(req, slot.expert_id);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    if (slot.status === 'BOOKED') return res.status(409).json({ success: false, code: 'slot_booked', error: 'Booked slots cannot be modified directly' });
+    const patch = {};
+    const date = u.availabilityDate || u.availability_date;
+    const start = u.startTime || u.start_time;
+    const end = u.endTime || u.end_time;
+    if (date || start || end) {
+      const invalid = await validateNewSlot(slot.expert_id, date || slot.availability_date, start || slot.start_time, end || slot.end_time, slot.id);
+      if (invalid) return res.status(400).json({ success: false, error: invalid });
+      if (date) patch.availability_date = date;
+      if (start) patch.start_time = start;
+      if (end) patch.end_time = end;
     }
-
-    const dbPayload = {
-      updated_at: new Date().toISOString()
-    };
-    if (updateData.expertId || updateData.expert_id) dbPayload.expert_id = updateData.expertId || updateData.expert_id;
-    if (updateData.availabilityDate || updateData.availability_date) dbPayload.availability_date = updateData.availabilityDate || updateData.availability_date;
-    if (updateData.startTime || updateData.start_time) dbPayload.start_time = updateData.startTime || updateData.start_time;
-    if (updateData.endTime || updateData.end_time) dbPayload.end_time = updateData.endTime || updateData.end_time;
-    if (updateData.status) dbPayload.status = updateData.status;
-
-    const { data: slot, error } = await supabase
-      .from('expert_availability')
-      .update(dbPayload)
-      .eq('id', id)
-      .select()
-      .single();
-
+    if (u.status !== undefined) {
+      if (!['AVAILABLE', 'DISABLED'].includes(String(u.status))) return res.status(400).json({ success: false, error: 'status must be AVAILABLE or DISABLED (bookings set BOOKED)' });
+      patch.status = String(u.status);
+    }
+    if (!Object.keys(patch).length) return res.status(400).json({ success: false, error: 'Nothing to update' });
+    // the status guard is repeated in the WHERE clause, so a booking that lands in between wins
+    const { data, error } = await supabase.from('expert_availability').update(patch).eq('id', id).neq('status', 'BOOKED').select();
     if (error) throw error;
-    res.json({ success: true, availability: slot });
+    if (!data || !data.length) return res.status(409).json({ success: false, code: 'slot_booked', error: 'Booked slots cannot be modified directly' });
+    res.json({ success: true, availability: data[0] });
   } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const list = db.availabilities || [];
-      const idx = list.findIndex(a => a.id === req.params.id);
-      if (idx !== -1) {
-        list[idx] = {
-          ...list[idx],
-          ...req.body,
-          id: req.params.id,
-          updatedAt: new Date().toISOString()
-        };
-        db.availabilities = list;
-        fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
-        return res.json({ success: true, availability: list[idx] });
-      }
-      res.status(404).json({ success: false, error: 'Availability slot not found' });
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
-    }
+    console.error('[availability] update failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not update the slot. Please try again.' });
   }
-});
+}
 
-// Delete Availability Slot
+// Delete Availability Slot: owner or admin; a BOOKED slot cannot be deleted (409).
 app.delete('/api/availability/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { error } = await supabase
-      .from('expert_availability')
-      .delete()
-      .eq('id', id);
-
+    const { data: slot } = await supabase.from('expert_availability').select('id, expert_id, status').eq('id', id).maybeSingle();
+    if (!slot) return res.status(404).json({ success: false, error: 'Availability slot not found' });
+    const auth = await slotAuthError(req, slot.expert_id);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    if (slot.status === 'BOOKED') return res.status(409).json({ success: false, code: 'slot_booked', error: 'Booked slots cannot be deleted while active' });
+    const { data, error } = await supabase.from('expert_availability').delete().eq('id', id).neq('status', 'BOOKED').select('id');
     if (error) throw error;
+    if (!data || !data.length) return res.status(409).json({ success: false, code: 'slot_booked', error: 'Booked slots cannot be deleted while active' });
     res.json({ success: true });
   } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const list = db.availabilities || [];
-      db.availabilities = list.filter(a => a.id !== req.params.id);
-      fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
-      res.json({ success: true });
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
+    console.error('[availability] delete failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not delete the slot. Please try again.' });
+  }
+});
+
+// Cancel a booked slot (PDF E9 /cancel): back to AVAILABLE atomically. Owner expert or admin.
+app.post('/api/availability/cancel', async (req, res) => {
+  try {
+    const { slotId, reason } = req.body || {};
+    if (!slotId) return res.status(400).json({ success: false, error: 'slotId is required' });
+    const { data: slot } = await supabase.from('expert_availability').select('id, expert_id, status').eq('id', String(slotId)).maybeSingle();
+    if (!slot) return res.status(404).json({ success: false, error: 'Availability slot not found' });
+    const auth = await slotAuthError(req, slot.expert_id);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    if (slot.status !== 'BOOKED') return res.status(409).json({ success: false, error: `Slot is not booked (status: ${slot.status})` });
+    const { data, error } = await supabase.rpc('cancel_availability', { p_id: String(slotId), p_reason: String(reason || 'Cancelled by user').slice(0, 300) });
+    if (error) {
+      if (!isMissingFunction(error)) throw error;
+      const upd = await supabase.from('expert_availability').update({ status: 'AVAILABLE', booking_id: null, client_id: null, client_name: null }).eq('id', String(slotId)).eq('status', 'BOOKED').select();
+      if (upd.error) throw upd.error;
+      return res.json({ success: true, availability: upd.data?.[0] || null });
     }
+    res.json({ success: true, availability: Array.isArray(data) ? data[0] : data });
+  } catch (err) {
+    console.error('[availability] cancel failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not cancel the slot. Please try again.' });
   }
 });
 
 // Book Availability Slot
-app.post('/api/availability/book', async (req, res) => {
+app.post('/api/availability/book', rateLimit('booking', 20, 60_000), async (req, res) => {
   try {
-    const { slotId, bookingId, clientId, clientName, expertId, date } = req.body || {};
+    // (legacy two-step path; the app now uses POST /api/bookings/checkout). Session required and
+    // the client id comes from the session, not the body.
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { slotId, bookingId, clientName, expertId, date } = req.body || {};
+    const clientId = caller.role === 'admin' && req.body?.clientId ? String(req.body.clientId) : ([...caller.ids][0] || caller.email);
 
     // PDF E4 order of checks: 400 slotId missing; 404 not found; 400 expert / date mismatch;
     // 409 not AVAILABLE; otherwise the atomic AVAILABLE -> BOOKED update below.
@@ -1661,7 +1638,17 @@ app.post('/api/availability/book', async (req, res) => {
 // Release Availability Slot (Undo lock on failed booking)
 app.post('/api/availability/release', async (req, res) => {
   try {
-    const { slotId, bookingId } = req.body;
+    // only the client who holds the slot, the slot's expert, or an admin may release it
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { slotId, bookingId } = req.body || {};
+    if (slotId && caller.role !== 'admin') {
+      const { data: held } = await supabase.from('expert_availability').select('expert_id, client_id').eq('id', String(slotId)).maybeSingle();
+      if (held && !(caller.ids.has(String(held.client_id)) || caller.ids.has(String(held.expert_id)) || caller.email === String(held.client_id || '').toLowerCase())) {
+        const auth = await slotAuthError(req, held.expert_id);
+        if (auth) return res.status(403).json({ success: false, error: 'Not allowed to release this slot' });
+      }
+    }
     if (!slotId) {
       return res.status(400).json({ success: false, error: 'slotId is required' });
     }

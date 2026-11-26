@@ -952,37 +952,24 @@ export const mongoDB = {
     const isEdit = Boolean(data.id);
     const url = isEdit ? `/api/availability/${data.id}` : '/api/availability';
     const method = isEdit ? 'PUT' : 'POST';
-
-    let result: any = null;
-    try {
-      const response = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...data,
-          expert_id: data.expert_id ?? data.expertId,
-          availability_date: data.availability_date ?? data.availabilityDate,
-          start_time: data.start_time ?? data.startTime,
-          end_time: data.end_time ?? data.endTime
-        })
-      });
-      if (response.ok) {
-        result = await response.json();
-      } else {
-        const errJson = await response.json().catch(() => ({}));
-        console.warn('saveAvailability server error:', errJson);
-      }
-    } catch (e) {
-      console.warn('Network request failed for saveAvailability, falling back to local store:', e);
+    // Server errors (400 validation, 403 not yours, 409 booked) are thrown so the manager shows
+    // the server's text as a red banner (PDF 24). They used to be hidden behind a fake local save.
+    const response = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...data,
+        expert_id: data.expert_id ?? data.expertId,
+        availability_date: data.availability_date ?? data.availabilityDate,
+        start_time: data.start_time ?? data.startTime,
+        end_time: data.end_time ?? data.endTime
+      })
+    });
+    const result: any = await response.json().catch(() => ({}));
+    if (!response.ok || !result?.success) {
+      throw new Error(result?.error || `Could not save the slot (HTTP ${response.status})`);
     }
-
-    const slot: ExpertAvailabilityDoc = result?.availability
-      ? mapAvailability(result.availability)
-      : mapAvailability({
-          ...data,
-          id: data.id || `avail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          updatedAt: new Date().toISOString()
-        });
+    const slot: ExpertAvailabilityDoc = mapAvailability(result.availability);
 
     if (slot.expertId) {
       const key = `availabilities_${slot.expertId}`;
@@ -997,59 +984,30 @@ export const mongoDB = {
     return result || { success: true, availability: slot };
   },
 
+  /** Several slots in ONE request (POST /api/availability/batch) — used by "Standard day". */
+  async saveAvailabilityBatch(expertId: string, availabilityDate: string, slots: Array<{ startTime: string; endTime: string }>): Promise<{ created: any[]; rejected: any[] }> {
+    const response = await fetch('/api/availability/batch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expertId, availabilityDate, slots })
+    });
+    const result: any = await response.json().catch(() => ({}));
+    if (!response.ok || !result?.success) throw new Error(result?.error || `Could not save the slots (HTTP ${response.status})`);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mongo_db_updated'));
+    return { created: (result.created || []).map(mapAvailability), rejected: result.rejected || [] };
+  },
+
   async deleteAvailability(id: string) {
-    let apiSuccess = false;
-    let apiErrorMsg: string | null = null;
-
-    try {
-      const response = await fetch(`/api/availability/${id}`, {
-        method: 'DELETE',
-        headers: { 'x-admin-override': 'true' }
-      });
-      if (response.ok) {
-        const json = await response.json().catch(() => ({ success: true }));
-        if (json.success) {
-          apiSuccess = true;
-        } else {
-          apiErrorMsg = json.error || 'Failed to delete slot';
-        }
-      } else {
-        const errJson = await response.json().catch(() => ({}));
-        apiErrorMsg = errJson.error || `Failed to delete slot (HTTP ${response.status})`;
-      }
-    } catch (e: any) {
-      console.warn('Network request failed for deleteAvailability:', e);
-    }
-
-    // Direct Supabase delete if available
-    try {
-      await supabase.from('expert_availability').delete().eq('id', id);
-    } catch {}
-
-    // Clean up from all localStorage caches
-    let foundInLocalStorage = false;
+    // Server only: it checks owner/admin and refuses BOOKED slots (409). No direct browser delete.
+    const response = await fetch(`/api/availability/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const json: any = await response.json().catch(() => ({}));
+    if (!response.ok || !json?.success) throw new Error(json?.error || `Failed to delete slot (HTTP ${response.status})`);
     if (typeof localStorage !== 'undefined') {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.startsWith('availabilities_')) {
-          const list = readStored<any[]>(k, []);
-          const filtered = list.filter(item => (item.id || item.availability_id) !== id);
-          if (filtered.length !== list.length) {
-            writeStored(k, filtered);
-            foundInLocalStorage = true;
-          }
-        }
+        if (k && k.startsWith('availabilities_')) writeStored(k, readStored<any[]>(k, []).filter(item => (item.id || item.availability_id) !== id));
       }
     }
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('mongo_db_updated'));
-    }
-
-    if (!apiSuccess && !foundInLocalStorage && apiErrorMsg) {
-      throw new Error(apiErrorMsg);
-    }
-
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mongo_db_updated'));
     return { success: true };
   }
 };
