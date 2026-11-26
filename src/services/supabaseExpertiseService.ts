@@ -124,11 +124,6 @@ export const expertiseService = {
         const data = await response.json();
         if (Array.isArray(data) && data.length > 0) return data;
       }
-      const dbRes = await fetch('/api/db');
-      if (dbRes.ok) {
-        const db = await dbRes.json();
-        if (Array.isArray(db?.experts) && db.experts.length > 0) return db.experts;
-      }
     } catch {}
     return this.loadFromLocalStorage();
   },
@@ -264,23 +259,8 @@ export const expertiseService = {
 
   // Update expert
   async updateExpert(id: string, updates: Partial<Expert>): Promise<Expert | null> {
-    try {
-      const { data, error } = await supabase
-        .from('experts')
-        .update({ ...updates, updated_at: new Date().toISOString() })
-        .eq('id', id)
-        .select('id') // only the id comes back; the full row can be large
-        .single();
-
-      if (!error && data) {
-        invalidate('experts');
-        return (await getExpertSlimByKey(id, { force: true })) || ({ ...updates, id } as Expert);
-      }
-      logSupabaseError('updateExpert (direct, will try server API next)', error);
-    } catch (err) {
-      logSupabaseError('updateExpert (direct, will try server API next)', err);
-    }
-
+    // Writes go ONLY through the server, which checks the signed session (owner or admin) and the
+    // allowed fields. The old direct browser → Supabase update bypassed those checks.
     try {
       const res = await fetch('/api/experts/markup', {
         method: 'POST',

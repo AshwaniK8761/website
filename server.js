@@ -48,8 +48,10 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 app.use(cors());
-app.use(express.json({ limit: '20mb' }));
-app.use(express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '20mb' }));
+// Body caps: Vercel functions accept at most 4.5 MB anyway; keep JSON small so a bad client
+// cannot make an instance parse huge payloads (base64 blog covers are limited to 5 MB in the UI).
+app.use(express.json({ limit: '7mb' }));
+app.use(express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '11mb' }));
 
 // Gracefully handle malformed JSON bodies
 app.use((err, req, res, next) => {
@@ -94,6 +96,11 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
+// Rate limits for credential endpoints (per instance; see rateLimit()).
+app.use(['/api/auth/login', '/api/auth/register'], rateLimit('auth', 20, 60_000));
+app.use('/api/auth/forgot-password', rateLimit('auth-forgot', 5, 15 * 60_000));
+app.use(['/api/auth/reset-password', '/api/auth/change-password'], rateLimit('auth-reset', 10, 15 * 60_000));
+
 app.use('/api/auth', (req, res, next) => {
   req.url = `/api/auth${req.url === '/' ? '' : req.url}`;
   handleApiMiddleware(req, res, next);
@@ -112,23 +119,7 @@ app.use(['/api/blogs', '/api/admin/blogs'], (req, res, next) => {
   handleBlogApiMiddleware(req, res, next);
 });
 
-app.get('/api/db', (req, res) => {
-  // SECURITY: this returns the WHOLE local db.json (emails, bookings, notifications…). It exists only
-  // for local development. In production (Vercel) it must never be reachable.
-  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
-    return res.status(404).json({ success: false, error: 'Not available' });
-  }
-  try {
-    const dbPath = path.resolve(__dirname, 'db.json');
-    if (fs.existsSync(dbPath)) {
-      const data = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      return res.json(data);
-    }
-    res.json({ experts: [], users: [], bookings: [] });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
+// (GET /api/db removed: it returned the whole local db.json — including password hashes — in dev)
 
 // ============================================================
 // EXPERTS ENDPOINTS
@@ -178,19 +169,41 @@ app.get('/api/experts/:id', async (req, res) => {
 });
 
 // Create Expert
+// submitExpertVerification (PDF 4.3 / 21): the signed-in expert saves THEIR OWN profile so it is
+// present in the audit data. Before, this inserted the raw browser object (camelCase fields)
+// and always failed with 400. Now: owner or admin only, whitelisted fields, update of the
+// existing row (rows are created by registration, never from the browser).
 app.post('/api/experts', async (req, res) => {
   try {
-    const expertData = req.body;
-    const { data: expert, error } = await supabase
-      .from('experts')
-      .insert(expertData)
-      .select()
-      .single();
-
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const b = req.body || {};
+    const id = String(b.id || b.expertId || '').trim();
+    const { data: row } = id
+      ? await supabase.from('experts').select('id, email').eq('id', id).maybeSingle()
+      : await supabase.from('experts').select('id, email').eq('email', caller.email).maybeSingle();
+    if (!row) return res.status(404).json({ success: false, error: 'Expert profile not found' });
+    if (!callerOwns(caller, row.email, row.id)) return res.status(403).json({ success: false, error: 'You can only update your own profile.' });
+    const map = { name: 'name', title: 'title', field: 'field', phone: 'phone', bio: 'bio', img: 'img', skills: 'skills',
+      years: 'years_of_experience', years_of_experience: 'years_of_experience', projectRate: 'project_rate', project_rate: 'project_rate' };
+    const update = {};
+    for (const [k, col] of Object.entries(map)) if (b[k] !== undefined && b[k] !== null && b[k] !== '') update[col] = b[k];
+    if (update.project_rate !== undefined) {
+      const pr = Number(update.project_rate);
+      if (!Number.isFinite(pr) || pr < 0 || pr > 2000) return res.status(400).json({ success: false, error: 'Project price must be between ₹0 and ₹2,000' });
+    }
+    if (update.years_of_experience !== undefined) update.years_of_experience = Math.max(0, Math.min(70, Number(update.years_of_experience) || 0));
+    if (typeof update.name === 'string') update.name = update.name.slice(0, 200);
+    if (typeof update.bio === 'string') update.bio = update.bio.slice(0, 4000);
+    if (typeof update.img === 'string' && update.img.startsWith('data:')) delete update.img; // photos go through /api/uploads/avatar
+    if (!Object.keys(update).length) return res.json({ success: true, unchanged: true });
+    const { data: expert, error } = await supabase.from('experts').update(update).eq('id', row.id).select(COLUMNS.EXPERT_LIST).single();
     if (error) throw error;
-    res.json({ success: true, expert });
+    clearMemo('experts');
+    res.json({ success: true, expert: withCamelAliases(expert) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[experts] profile save failed:', err.message);
+    res.status(500).json({ success: false, error: 'Profile could not be saved. Please try again.' });
   }
 });
 
@@ -274,7 +287,9 @@ function callerOwns(caller, email, id) {
 // Fixed-window rate limiter (per server instance). Vercel runs several instances, so this is a
 // per-instance ceiling against bursts/abuse, not a global quota.
 const rateBuckets = new Map();
-function rateLimit(name, max, windowMs) {
+function rateLimit(name, maxPerWindow, windowMs) {
+  // RATE_LIMIT_SCALE: test environments only (multiplies every limit); unset/1 in production
+  const max = maxPerWindow * Math.max(1, Number(process.env.RATE_LIMIT_SCALE) || 1);
   return (req, res, next) => {
     // per signed-in user when a token is present (many users can share one office IP), else per IP
     const auth = String(req.headers.authorization || '');
@@ -3994,7 +4009,16 @@ app.post('/api/bookings/:id/payout', rateLimit('payout', 30, 60_000), async (req
 // ============================================================
 // On Vercel the app runs as a serverless function (api/index.js imports it), so it must NOT
 // open its own port there. Locally (`npm run server`) it listens as before.
-if (!process.env.VERCEL) {
+// Unknown /api route → JSON 404 (same answer in production and in the Vite dev server, where it
+// would otherwise fall through to index.html with status 200).
+app.use('/api', (req, res) => {
+  res.status(404).json({ success: false, code: 'not_found', error: `No API route for ${req.method} ${req.originalUrl.split('?')[0]}` });
+});
+
+// Listen only when started directly (`node server.js` / `npm run server`). When imported — by
+// api/index.js on Vercel or by the Vite dev plugin — the importer serves the requests.
+const startedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === __filename;
+if (!process.env.VERCEL && startedDirectly) {
   app.listen(PORT, () => {
     console.log(`✅ Server running on http://localhost:${PORT}`);
     console.log(`✅ Supabase connected`);

@@ -52,13 +52,14 @@ export function isAdminEmail(email = '') {
 }
 
 /** Signed session token for a user who just proved their password on the server. */
-export function issueSessionToken({ id, email, role }) {
+export function issueSessionToken({ id, email, role, tv = 0 }) {
   const now = Math.floor(Date.now() / 1000);
   const cleanEmail = String(email || '').toLowerCase().trim();
   const payload = {
     sub: String(id || ''),
     email: cleanEmail,
     role: isAdminEmail(cleanEmail) ? 'admin' : String(role || 'client'),
+    tv: Number(tv) || 0, // users.token_version at issue time; bumping it revokes this token
     iat: now,
     exp: now + SESSION_TTL_SECONDS
   };
@@ -104,18 +105,27 @@ function cacheSet(map, key, value) {
 async function identityForEmail(email) {
   const cached = cacheGet(identityCache, email);
   if (cached) return cached;
-  const [u, e] = await Promise.all([
-    supabase.from('users').select('id, role').eq('email', email).maybeSingle(),
+  const [u0, e] = await Promise.all([
+    supabase.from('users').select('id, role, token_version').eq('email', email).maybeSingle(),
     supabase.from('experts').select('id, user_id').eq('email', email).maybeSingle()
   ]);
+  // token_version exists after migration 20261126_01; before that, fall back to the old columns
+  const u = u0.error ? await supabase.from('users').select('id, role').eq('email', email).maybeSingle() : u0;
   const ids = new Set();
   if (u.data?.id) ids.add(String(u.data.id));
   if (e.data?.id) ids.add(String(e.data.id));
   if (e.data?.user_id) ids.add(String(e.data.user_id));
-  const value = { ids, dbRole: u.data?.role || (e.data ? 'expert' : null) };
+  const value = { ids, dbRole: u.data?.role || (e.data ? 'expert' : null), tv: Number(u.data?.token_version) || 0 };
   cacheSet(identityCache, email, value);
   return value;
 }
+
+/** users.token_version for this e-mail (0 when unknown). */
+export async function currentTokenVersion(email) {
+  try { return (await identityForEmail(String(email || '').toLowerCase().trim())).tv || 0; } catch { return 0; }
+}
+/** Drop the cached identity so a revocation applies immediately on this instance. */
+export function forgetIdentity(email) { identityCache.delete(String(email || '').toLowerCase().trim()); }
 
 /**
  * Who is calling? Reads `Authorization: Bearer <token>` only.
@@ -153,6 +163,8 @@ export async function resolveCaller(req) {
   }
 
   const identity = await identityForEmail(email);
+  // admin-logout / password change bump users.token_version: older signed tokens stop working
+  if (via === 'session' && identity.tv > (Number(own?.tv) || 0)) return null;
   const ids = new Set([...identity.ids, ...extraIds]);
   const finalRole = isAdminEmail(email) ? 'admin' : (role || identity.dbRole || 'client');
   return { email, role: finalRole, ids, via };

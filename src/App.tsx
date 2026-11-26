@@ -4596,40 +4596,17 @@ function AuthPage({
           return;
         }
 
-        // Fetch user profile from MongoDB / local storage using Supabase user ID or email
+        // Profile from the server for the signed-in Supabase Auth user (never the raw users table,
+        // never password_hash). GET /api/auth/me also returns a signed API session token.
         if (!userProfile) {
           try {
-            const dbRes = await fetch('/api/db');
-            if (dbRes.ok) {
-              const dbData = await dbRes.json();
-              userProfile = (dbData.users || []).find((u: any) =>
-                String(u.email || '').toLowerCase() === cleanEmail || (data?.user?.id && u.id === data.user.id)
-              );
-              if (!userProfile && Array.isArray(dbData.experts)) {
-                const foundExp = dbData.experts.find((e: any) =>
-                  String(e.email || '').toLowerCase() === cleanEmail || (data?.user?.id && e.id === data.user.id)
-                );
-                if (foundExp) {
-                  userProfile = { ...foundExp, role: 'expert' };
-                }
-              }
+            const meRes = await fetch('/api/auth/me', data?.session?.access_token ? { headers: { Authorization: `Bearer ${data.session.access_token}` } } : undefined);
+            if (meRes.ok) {
+              const me = await meRes.json();
+              if (me?.user) userProfile = me.user;
             }
-          } catch (dbErr) {
-            console.warn("Local DB fetch error:", dbErr);
-          }
-        }
-
-        if (!userProfile) {
-          try {
-            const { data: supaUser } = await supabase
-              .from('users')
-              // Never download password_hash to the browser — only the profile fields we use.
-              .select('id, email, full_name, role, phone, bio, avatar_url, is_verified')
-              .eq('email', cleanEmail)
-              .maybeSingle();
-            if (supaUser) userProfile = supaUser;
-          } catch (supaErr) {
-            console.warn("Supabase users table query error:", supaErr);
+          } catch (meErr) {
+            console.warn("Profile lookup error:", meErr);
           }
         }
 
@@ -4680,15 +4657,7 @@ function AuthPage({
             bio: data?.user?.user_metadata?.bio || (assignedRole === "client" ? "Seeking corporate advisory." : "Decades of executive expertise.")
           };
 
-          try {
-            await supabase.from('users').insert({
-              id: data?.user?.id,
-              email: cleanEmail,
-              full_name: userProfile.name,
-              role: userProfile.role,
-              phone: userProfile.phone || null
-            });
-          } catch {}
+          // (no browser-side users insert: accounts are created only by the server, POST /api/auth/register)
         }
 
         alert(`✅ Welcome Back! Signed in successfully.`);
@@ -11490,11 +11459,11 @@ export default function App() {
 
   const handleLogout = () => {
     setUserRole(null);
-    clearSessionToken(); // server session for /api calls (src/lib/apiAuth.ts)
 
     try {
       if (isAdminPortal || userRole === "admin") {
-        mongoDB.adminLogout();
+        mongoDB.adminLogout(); // revokes the server session; the token is read synchronously by fetch
+        clearSessionToken();
         localStorage.removeItem("admin_token");
         sessionStorage.removeItem("admin_token");
         localStorage.removeItem("admin_user_role");
@@ -11505,6 +11474,7 @@ export default function App() {
         setIsAdminPortal(false);
         navigateTo("login");
       } else {
+        clearSessionToken(); // server session for /api calls (src/lib/apiAuth.ts)
         localStorage.removeItem("current_user_role");
         localStorage.removeItem("current_logged_in_client");
         localStorage.removeItem("current_logged_in_expert");
@@ -11646,6 +11616,9 @@ export default function App() {
 
       // Non-blocking background sync so expert verification and fresh directory data stay up to date
       (async () => {
+        // PDF 4.3: after an expert signs in, submitExpertVerification(profile) keeps the profile
+        // present in the audit data (server-side, own profile only, whitelisted fields).
+        mongoDB.submitExpertVerification({ id: merged.id, name: merged.name, title: merged.title, field: merged.field, phone: merged.phone, bio: merged.bio }).catch(() => {});
         try {
           const freshExperts = await mongoDB.getExperts();
           if (Array.isArray(freshExperts) && freshExperts.length > 0) {

@@ -206,15 +206,7 @@ export const mongoDB = {
     };
 
     const remote = await expertiseService.getExperts(opts);
-    if (remote.length > 0) return remote.map(mapExpert);
-
-    try {
-      const response = await fetch('/api/db');
-      const db = await response.json();
-      return Array.isArray(db?.experts) ? db.experts.map(mapExpert) : [];
-    } catch {
-      return [];
-    }
+    return remote.map(mapExpert); // (old /api/db fallback removed: it exposed the whole local database)
   },
 
   // Admin KYC queue. Cached for 60 s and shared between callers so several components asking
@@ -252,42 +244,7 @@ export const mongoDB = {
       console.error('[AUDIT] Error fetching pending verifications from API:', err);
     }
 
-    try {
-      const response = await fetch('/api/db');
-      if (response.ok) {
-        const db = await response.json();
-        const pendingList = Array.isArray(db?.pendingVerifications) ? db.pendingVerifications : [];
-        const unverifiedExperts = (Array.isArray(db?.experts) ? db.experts : [])
-          .filter((e: any) => !e.verified && e.verificationStatus !== 'approved')
-          .map((e: any) => ({
-            id: e.id,
-            name: e.name,
-            email: e.email,
-            phone: e.phone,
-            field: e.field,
-            company: e.company,
-            title: e.title,
-            years: e.years ?? e.years_of_experience ?? 0,
-            baseRate: e.baseRate ?? e.base_rate ?? 600,
-            projectRate: e.projectRate ?? e.project_rate ?? 1000,
-            bio: e.bio,
-            status: 'Pending Audit',
-            verificationStatus: 'pending',
-            verified: false,
-            submittedAt: e.created_at || new Date().toISOString(),
-            documents: e.documents || {}
-          }));
-
-        const allPending = [...pendingList];
-        unverifiedExperts.forEach((ue: any) => {
-          if (!allPending.some((p: any) => p.id === ue.id || (ue.email && p.email?.toLowerCase() === ue.email?.toLowerCase()))) {
-            allPending.push(ue);
-          }
-        });
-        return allPending.filter((e: any) => !e.verified && e.verificationStatus !== 'approved');
-      }
-    } catch {}
-
+    // (the old /api/db fallback was removed: it exposed the whole local database)
     // Fallback to localStorage (old system)
     const fallback = readStored<any[]>('pending_verifications', []);
     return fallback.filter((e: any) => !e.verified && e.verificationStatus !== 'approved');
@@ -355,6 +312,8 @@ export const mongoDB = {
   },
 
   adminLogout() {
+    // PDF 3: revoke the admin session on the server (users.token_version), then clear local keys.
+    try { fetch('/api/auth/admin-logout', { method: 'POST' }).catch(() => {}); } catch {}
     localStorage.removeItem('admin_session_token');
     localStorage.removeItem('admin_logged_in');
     window.dispatchEvent(new Event('mongo_db_updated'));

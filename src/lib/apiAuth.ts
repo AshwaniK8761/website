@@ -75,7 +75,7 @@ export function installApiAuth(): void {
 
     const response = await originalFetch(input, { ...init, headers });
 
-    if (response.ok && (path === '/api/auth/login' || path === '/api/auth/register' || path === '/api/auth')) {
+    if (response.ok && (path === '/api/auth/login' || path === '/api/auth/register' || path === '/api/auth' || path === '/api/auth/me' || path === '/api/auth/change-password')) {
       response.clone().json().then((body: any) => {
         if (body?.sessionToken) setSessionToken(body.sessionToken);
       }).catch(() => {});

@@ -17,6 +17,7 @@ end $$;
 -- ---------- users -----------------------------------------------------------
 alter table public.users add column if not exists last_login timestamptz;
 alter table public.users add column if not exists subscription_tier text not null default 'free';
+alter table public.users add column if not exists company text;   -- PDF 4.1 / 13 (was only kept in db.json)
 -- bumped on logout-everywhere / password change: signed sessions carrying an older version are refused
 alter table public.users add column if not exists token_version integer not null default 0;
 create index if not exists idx_users_email_lower on public.users (lower(email));

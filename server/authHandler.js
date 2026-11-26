@@ -4,11 +4,10 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import bcrypt from 'bcryptjs';
 import { supabase } from './supabaseClient.js';
-import { issueSessionToken, verifySessionToken, isAdminEmail, resolveCaller } from './session.js';
+import { issueSessionToken, verifySessionToken, isAdminEmail, resolveCaller, currentTokenVersion, forgetIdentity } from './session.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DB_PATH = path.resolve(__dirname, '../db.json');
 
 // Admin allow-list: one source of truth in server/session.js (ADMIN_EMAILS env variable,
 // PDF 4.4 / E13). Role "admin" is only ever granted by the server comparing the e-mail.
@@ -53,21 +52,6 @@ function readBody(req) {
   });
 }
 
-function readLocalDb() {
-  try {
-    if (!fs.existsSync(DB_PATH)) return { users: [] };
-    const db = JSON.parse(fs.readFileSync(DB_PATH, 'utf-8'));
-    if (!Array.isArray(db.users)) db.users = [];
-    return db;
-  } catch {
-    return { users: [] };
-  }
-}
-
-function writeLocalDb(db) {
-  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf-8');
-}
-
 function publicUser(user, extras = {}) {
   const name = user.full_name || user.fullName || user.name || extras.name || '';
   const role = user.role || extras.role || 'client';
@@ -95,10 +79,10 @@ function publicUser(user, extras = {}) {
   };
 }
 
-function loginPayload(user, extras = {}) {
+function loginPayload(user, extras = {}, tv = 0) {
   const mapped = publicUser(user, extras);
   // Verifiable session (see server/session.js). Only issued after the password was checked.
-  const sessionToken = issueSessionToken({ id: mapped.id, email: mapped.email, role: mapped.role });
+  const sessionToken = issueSessionToken({ id: mapped.id, email: mapped.email, role: mapped.role, tv });
   if (mapped.role === 'admin') mapped.token = sessionToken; // admin_token in the browser = verifiable
   return {
     success: true,
@@ -131,51 +115,6 @@ async function passwordsMatch(password, user) {
     return user.password === password;
   }
   return false;
-}
-
-function findLocalUser(email, phone) {
-  const db = readLocalDb();
-  const cleanEmail = String(email || '').toLowerCase().trim();
-  const phoneDigits = String(phone || '').replace(/\D/g, '');
-  const user = db.users.find((entry) => {
-    const entryEmail = String(entry.email || '').toLowerCase().trim();
-    if (cleanEmail && entryEmail === cleanEmail) return true;
-    if (phoneDigits && phoneDigits.length >= 8) {
-      const entryDigits = String(entry.phone || '').replace(/\D/g, '');
-      if (entryDigits && entryDigits.length >= 8 && entryDigits === phoneDigits) return true;
-    }
-    return false;
-  });
-  return { db, user };
-}
-
-function upsertLocalUser(user) {
-  const db = readLocalDb();
-  const idx = db.users.findIndex((entry) => String(entry.email || '').toLowerCase() === String(user.email).toLowerCase());
-  if (idx >= 0) db.users[idx] = { ...db.users[idx], ...user };
-  else db.users.push(user);
-  writeLocalDb(db);
-  return user;
-}
-
-function upsertLocalExpert(expert) {
-  const db = readLocalDb();
-  if (!Array.isArray(db.experts)) db.experts = [];
-  const idx = db.experts.findIndex((entry) => String(entry.email || '').toLowerCase() === String(expert.email).toLowerCase() || (expert.id && entry.id === expert.id));
-  if (idx >= 0) db.experts[idx] = { ...db.experts[idx], ...expert };
-  else db.experts.unshift(expert);
-  writeLocalDb(db);
-  return expert;
-}
-
-function upsertLocalPending(pending) {
-  const db = readLocalDb();
-  if (!Array.isArray(db.pendingVerifications)) db.pendingVerifications = [];
-  const idx = db.pendingVerifications.findIndex((entry) => String(entry.email || '').toLowerCase() === String(pending.email).toLowerCase() || (pending.id && entry.id === pending.id));
-  if (idx >= 0) db.pendingVerifications[idx] = { ...db.pendingVerifications[idx], ...pending };
-  else db.pendingVerifications.unshift(pending);
-  writeLocalDb(db);
-  return pending;
 }
 
 async function registerUser(payload) {
@@ -225,35 +164,7 @@ async function registerUser(payload) {
     createdAt: new Date().toISOString()
   };
 
-  // 1. Check duplicate registrations in local DB
-  const { user: existingLocal } = findLocalUser(email, phone);
-  if (existingLocal) {
-    const digitsA = phone ? String(phone).replace(/\D/g, '') : '';
-    const digitsB = existingLocal.phone ? String(existingLocal.phone).replace(/\D/g, '') : '';
-    const isSamePhone = Boolean(digitsA && digitsB && digitsA.length >= 8 && digitsA === digitsB);
-    const valid = await passwordsMatch(password, existingLocal);
-    if (valid) {
-      upsertLocalUser({ ...existingLocal, ...localRecord, id: existingLocal.id });
-      return {
-        status: 200,
-        body: {
-          ...loginPayload(existingLocal, localRecord),
-          alreadyRegistered: true,
-          message: 'Account already registered. Logging in to portal...'
-        }
-      };
-    }
-    const dupField = isSamePhone ? 'phone number' : 'email address';
-    return {
-      status: 409,
-      body: {
-        success: false,
-        error: 'User already exists',
-        message: `An account with this ${dupField} is already registered. Please sign in with your password.`
-      }
-    };
-  }
-
+  // Duplicate check against the real users table only (db.json is no longer an account store).
   // 1b. SECURITY: check the REAL users table too. db.json is only a local snapshot (on Vercel
   // it is the copy bundled at build time), so an email registered after that snapshot used to
   // reach the users.upsert(onConflict: 'email') below and OVERWRITE that person's
@@ -271,18 +182,8 @@ async function registerUser(payload) {
       return { status: 503, body: { success: false, error: 'Registration temporarily unavailable', message: 'Please try again in a moment.' } };
     }
     if (existingRemote) {
-      const valid = await passwordsMatch(password, existingRemote);
-      if (valid) {
-        const mappedRole = isAdminEmail(email) ? 'admin' : (existingRemote.role || role);
-        return {
-          status: 200,
-          body: {
-            ...loginPayload({ ...existingRemote, role: mappedRole }, {}),
-            alreadyRegistered: true,
-            message: 'Account already registered. Logging in to portal...'
-          }
-        };
-      }
+      // PDF 4.1 / E2: an existing e-mail is always HTTP 409 (sign in instead). It is never
+      // overwritten and never logged in from the sign-up form.
       return {
         status: 409,
         body: {
@@ -324,6 +225,7 @@ async function registerUser(payload) {
       full_name: fullName,
       role,
       phone: phone || null,
+      company: String(payload.company || '').slice(0, 200) || null,
       is_verified: false
     }, { onConflict: 'email' });
     if (sbUserError) {
@@ -396,8 +298,6 @@ async function registerUser(payload) {
         documents: {}
       };
 
-      upsertLocalExpert(expertRecord);
-      upsertLocalPending(pendingRecord);
 
       try {
         const targetUserId = (userRowCreated && authUserId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(authUserId)) ? authUserId : null;
@@ -436,10 +336,8 @@ async function registerUser(payload) {
       }
     }
 
-    upsertLocalUser(localRecord);
     return { status: 200, body: registeredPayload(localRecord) };
   } catch (err) {
-    upsertLocalUser(localRecord);
     return { status: 200, body: registeredPayload(localRecord) };
   }
 }
@@ -459,81 +357,80 @@ function recordLastLogin(email) {
   supabase.from('users').update({ last_login: new Date().toISOString() }).eq('email', email).then(() => {}, () => {});
 }
 
-/** PDF 4.3 step 3: a legacy plain-text password is upgraded to a bcrypt hash after a correct login. */
-async function upgradeLegacyPassword(localUser, password) {
-  if (!localUser || localUser.password_hash) return;
-  if (!localUser.password || String(localUser.password).startsWith('$2')) return;
-  try {
-    const password_hash = await bcrypt.hash(password, 10);
-    upsertLocalUser({ ...localUser, password_hash, password: undefined });
-  } catch { /* read-only filesystem (Vercel) — login still succeeds */ }
+/** Revokes every signed session of this account (users.token_version + 1). Returns the new version. */
+async function bumpTokenVersion(email) {
+  const cur = await currentTokenVersion(email);
+  const next = cur + 1;
+  const { error } = await supabase.from('users').update({ token_version: next }).eq('email', email);
+  if (error) console.warn('[auth] token_version not saved (run migration 20261126_01):', error.message);
+  forgetIdentity(email);
+  return error ? cur : next;
 }
 
+/**
+ * Sets a new password in BOTH places sign-in checks (users.password_hash with bcrypt salt 12,
+ * and Supabase Auth), then signs out every other session. Returns the new token version.
+ */
+async function setPasswordEverywhere(email, newPassword) {
+  const password_hash = await bcrypt.hash(newPassword, 12);
+  const { data, error } = await supabase.from('users').update({ password_hash }).eq('email', email).select('id');
+  if (error) throw error;
+  const id = data?.[0]?.id;
+  if (id) { try { await supabase.auth.admin.updateUserById(id, { password: newPassword }); } catch { /* not a Supabase Auth user */ } }
+  return bumpTokenVersion(email);
+}
+
+/** PDF 4.3 step 3: a legacy plain-text password in users.password_hash is replaced by a bcrypt hash. */
+async function upgradeLegacyPassword(user, password) {
+  if (!user?.password_hash || String(user.password_hash).startsWith('$2')) return;
+  try {
+    const password_hash = await bcrypt.hash(password, 10);
+    await supabase.from('users').update({ password_hash }).eq('email', user.email);
+  } catch (err) { console.warn('[auth] legacy password upgrade failed:', err?.message); }
+}
+
+/**
+ * Login (PDF 4.3 / E2). Supabase public.users is the ONLY source of truth. The old fallback to
+ * the users copy inside db.json was removed: that file is bundled into every deployment, so a
+ * deleted account or an old password kept working through it.
+ */
 async function loginUser(payload) {
   const email = String(payload.email || '').toLowerCase().trim();
   const password = String(payload.password || '');
   if (!email || !password) {
     return { status: 400, body: { success: false, error: 'Email and password are required', message: 'Email and password are required' } };
   }
-
-  const { user: localUser, db } = findLocalUser(email);
-  const localExpert = (db?.experts || []).find((e) => String(e.email || '').toLowerCase() === email);
-
-  // PERF (F2): both lookups run in parallel (1 round trip instead of 2) and read only the
-  // columns publicUser()/passwordsMatch() use. The expert row used to be select('*'), which
-  // pulled the `documents` JSON (up to 282 KB of base64) just to read `verified`.
-  const [expertRes, userRes] = await Promise.allSettled([
+  // both lookups in one round trip, slim columns (the experts row can carry large documents JSON)
+  const [expertRes, userRes] = await Promise.all([
     supabase.from('experts').select(LOGIN_EXPERT_COLUMNS).eq('email', email).maybeSingle(),
     supabase.from('users').select(LOGIN_USER_COLUMNS).eq('email', email).maybeSingle()
   ]);
-  const supaExpert = (expertRes.status === 'fulfilled' && expertRes.value?.data) || null;
-
-  const isExpVerified = Boolean(supaExpert?.verified === true || localExpert?.verified === true);
-
-  try {
-    if (userRes.status !== 'fulfilled') throw userRes.reason;
-    const { data: user, error } = userRes.value;
-    if (!error && user) {
-      const valid = await passwordsMatch(password, user);
-      if (!valid) {
-        return { status: 401, body: { success: false, error: 'Invalid credentials', message: 'Invalid credentials' } };
-      }
-      const extras = { ...(localExpert || {}), ...(localUser || {}), ...(supaExpert || {}) };
-      if (isExpVerified) {
-        user.verified = true;
-        user.is_verified = true;
-        user.verificationStatus = 'approved';
-        extras.verified = true;
-        extras.is_verified = true;
-        extras.verificationStatus = 'approved';
-      }
-      const mappedRole = isAdminEmail(email) ? 'admin' : (user.role || extras.role);
-      recordLastLogin(email);
-      return { status: 200, body: loginPayload({ ...user, role: mappedRole }, extras) };
-    }
-  } catch {}
-
-  if (!localUser) {
+  if (userRes.error) {
+    console.error('[auth] login lookup failed:', userRes.error.message);
+    return { status: 503, body: { success: false, error: 'Sign-in is temporarily unavailable. Please try again.', message: 'Sign-in is temporarily unavailable. Please try again.' } };
+  }
+  const user = userRes.data;
+  if (!user) {
     // PDF 4.3 / E2: unknown e-mail → HTTP 404 asking the user to register first.
     return { status: 404, body: { success: false, error: 'MUST REGISTER FIRST', message: 'Account not found. MUST REGISTER FIRST.' } };
   }
-  const valid = await passwordsMatch(password, localUser);
+  const hash = String(user.password_hash || '');
+  const valid = hash.startsWith('$2')
+    ? await bcrypt.compare(password, hash)
+    : (hash.length > 0 && hash.length === password.length && crypto.timingSafeEqual(Buffer.from(hash), Buffer.from(password)));
   if (!valid) {
     return { status: 401, body: { success: false, error: 'Invalid credentials', message: 'Invalid credentials' } };
   }
-  await upgradeLegacyPassword(localUser, password);
-  recordLastLogin(email);
-  const mappedRole = isAdminEmail(email) ? 'admin' : localUser.role;
-  const extras = { ...(localExpert || {}), ...(localUser || {}), ...(supaExpert || {}) };
-  if (isExpVerified) {
-    localUser.verified = true;
-    localUser.is_verified = true;
-    localUser.verificationStatus = 'approved';
-    extras.verified = true;
-    extras.is_verified = true;
-    extras.verificationStatus = 'approved';
+  await upgradeLegacyPassword(user, password);
+  const supaExpert = expertRes.data || null;
+  const extras = { ...(supaExpert || {}) };
+  if (supaExpert?.verified === true) {
+    Object.assign(user, { verified: true, is_verified: true, verificationStatus: 'approved' });
+    Object.assign(extras, { verified: true, is_verified: true, verificationStatus: 'approved' });
   }
-  return { status: 200, body: loginPayload({ ...localUser, role: mappedRole }, extras) };
+  const mappedRole = isAdminEmail(email) ? 'admin' : user.role;
+  recordLastLogin(email);
+  return { status: 200, body: loginPayload({ ...user, role: mappedRole }, extras, await currentTokenVersion(email)) };
 }
 
 export async function handleApiMiddleware(req, res, next) {
@@ -579,6 +476,7 @@ export async function handleApiMiddleware(req, res, next) {
         patch.phone = phone || null;
       }
       if (payload.bio !== undefined) patch.bio = String(payload.bio || '').slice(0, 2000);
+      if (payload.company !== undefined) patch.company = String(payload.company || '').slice(0, 200) || null;
       if (Object.keys(patch).length === 0) {
         sendJson(res, 400, { success: false, error: 'Nothing to update' });
         return;
@@ -589,10 +487,6 @@ export async function handleApiMiddleware(req, res, next) {
         sendJson(res, 500, { success: false, error: error.message });
         return;
       }
-      try {
-        const { user: local } = findLocalUser(caller.email);
-        if (local) upsertLocalUser({ ...local, name: patch.full_name || local.name, full_name: patch.full_name || local.full_name, phone: patch.phone ?? local.phone, bio: patch.bio ?? local.bio, company: payload.company ?? local.company });
-      } catch { /* read-only filesystem (Vercel) */ }
       sendJson(res, 200, { success: true, message: 'Profile saved.' });
       return;
     }
@@ -624,6 +518,147 @@ export async function handleApiMiddleware(req, res, next) {
       }
       res.setHeader('Cache-Control', 'no-store');
       sendJson(res, 200, { success: true, authenticated });
+      return;
+    }
+
+    // ---- GET /api/auth/me: profile + fresh API session for the signed-in caller -------------
+    if (req.method === 'GET' && pathname === '/api/auth/me') {
+      const caller = await resolveCaller(req);
+      if (!caller?.email) { sendJson(res, 401, { success: false, error: 'Not signed in' }); return; }
+      const [u, e] = await Promise.all([
+        supabase.from('users').select('id, email, full_name, role, phone, bio, is_verified').eq('email', caller.email).maybeSingle(),
+        supabase.from('experts').select('id, name, title, field, phone, bio, verified').eq('email', caller.email).maybeSingle()
+      ]);
+      if (!u.data && !e.data) { sendJson(res, 404, { success: false, error: 'Account not found. MUST REGISTER FIRST.' }); return; }
+      const role = caller.role === 'admin' ? 'admin' : (u.data?.role || (e.data ? 'expert' : 'client'));
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, loginPayload({ ...(u.data || { email: caller.email }), role }, e.data || {}, await currentTokenVersion(caller.email)));
+      return;
+    }
+
+    // ---- PDF 4.5: POST /api/auth/forgot-password --------------------------------------------
+    // Stores only the SHA-256 of a random token (30 min, single use). The raw token is e-mailed
+    // when SMTP is configured; it is returned in the response ONLY outside production (testing).
+    // The reply is identical whether or not the e-mail exists (no account enumeration).
+    if (req.method === 'POST' && pathname === '/api/auth/forgot-password') {
+      const { email: rawEmail } = await readBody(req);
+      const email = String(rawEmail || '').toLowerCase().trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { sendJson(res, 400, { success: false, error: 'Enter a valid e-mail address.' }); return; }
+      const generic = { success: true, message: 'If an account exists for this e-mail, a reset link has been sent. It is valid for 30 minutes.' };
+      const { data: u } = await supabase.from('users').select('id').eq('email', email).maybeSingle();
+      if (!u) { sendJson(res, 200, generic); return; }
+      const raw = crypto.randomBytes(32).toString('hex');
+      const tokenHash = crypto.createHash('sha256').update(raw).digest('hex');
+      const { error } = await supabase.from('password_reset_tokens').insert({ token_hash: tokenHash, email, expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString() });
+      if (error) { console.error('[auth] reset token store failed:', error.message); sendJson(res, 503, { success: false, error: 'Password reset is temporarily unavailable.' }); return; }
+      let emailed = false;
+      // only when SMTP is configured: the module's "simulated" path would print the token into server logs
+      if (process.env.SMTP_USER && process.env.SMTP_PASSWORD) try { const mod = await import('./password-reset/shared/emailService.js'); emailed = Boolean((await mod.sendResetEmail(email, raw))?.sent); } catch { emailed = false; }
+      const devToken = process.env.NODE_ENV !== 'production' && !process.env.VERCEL && !emailed ? { resetToken: raw } : {};
+      sendJson(res, 200, { ...generic, ...devToken });
+      return;
+    }
+
+    // ---- PDF 4.5: POST /api/auth/reset-password {email, token, newPassword, confirmPassword} --
+    // Token is REQUIRED here (the PDF's "optional token" let anyone reset any account).
+    if (req.method === 'POST' && pathname === '/api/auth/reset-password') {
+      const body = await readBody(req);
+      const email = String(body.email || '').toLowerCase().trim();
+      const token = String(body.token || '').trim();
+      const newPassword = String(body.newPassword || '');
+      if (!email || !token) { sendJson(res, 400, { success: false, error: 'E-mail and reset token are required.' }); return; }
+      if (newPassword.length < 6) { sendJson(res, 400, { success: false, error: 'New password must be at least 6 characters.' }); return; }
+      if (body.confirmPassword !== undefined && body.confirmPassword !== newPassword) { sendJson(res, 400, { success: false, error: 'Passwords do not match.' }); return; }
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      // single-use: mark used atomically, only if still valid
+      const { data: used } = await supabase.from('password_reset_tokens').update({ used_at: new Date().toISOString() })
+        .eq('token_hash', tokenHash).eq('email', email).is('used_at', null).gt('expires_at', new Date().toISOString()).select('email');
+      if (!used || !used.length) { sendJson(res, 400, { success: false, error: 'This reset link is invalid or has expired. Please request a new one.' }); return; }
+      await setPasswordEverywhere(email, newPassword);
+      sendJson(res, 200, { success: true, message: 'Password updated. Please sign in with your new password.' });
+      return;
+    }
+
+    // ---- PDF 4.5: POST /api/auth/change-password {currentPassword, newPassword} (signed in) --
+    if (req.method === 'POST' && pathname === '/api/auth/change-password') {
+      const caller = await resolveCaller(req);
+      if (!caller?.email) { sendJson(res, 401, { success: false, error: 'Sign in again to change your password.' }); return; }
+      const body = await readBody(req);
+      const newPassword = String(body.newPassword || '');
+      if (newPassword.length < 6) { sendJson(res, 400, { success: false, error: 'New password must be at least 6 characters.' }); return; }
+      if (body.confirmPassword !== undefined && body.confirmPassword !== newPassword) { sendJson(res, 400, { success: false, error: 'Passwords do not match.' }); return; }
+      const { data: user } = await supabase.from('users').select('id, email, password_hash, role').eq('email', caller.email).maybeSingle();
+      if (!user || !(await passwordsMatch(String(body.currentPassword || ''), user))) { sendJson(res, 401, { success: false, error: 'Current password is incorrect.' }); return; }
+      const tv = await setPasswordEverywhere(caller.email, newPassword);
+      sendJson(res, 200, { ...loginPayload({ ...user, role: caller.role }, {}, tv), message: 'Password changed. Other sessions were signed out.' });
+      return;
+    }
+
+    // ---- PDF 3 / 4.5: POST /api/auth/admin-logout (also used for "sign out everywhere") ----
+    // Signed tokens are stateless, so logout bumps users.token_version: every token issued
+    // before this moment is refused by resolveCaller (immediately on this instance, ≤5 min elsewhere).
+    if (req.method === 'POST' && pathname === '/api/auth/admin-logout') {
+      const caller = await resolveCaller(req);
+      if (caller?.email) await bumpTokenVersion(caller.email);
+      sendJson(res, 200, { success: true, message: 'Signed out.' });
+      return;
+    }
+
+    // ---- PDF 4.5: admin user management -----------------------------------------------------
+    if (pathname === '/api/auth/users' || pathname.startsWith('/api/auth/users/')) {
+      const caller = await resolveCaller(req);
+      if (!caller || caller.role !== 'admin') { sendJson(res, caller ? 403 : 401, { success: false, error: 'Admin only' }); return; }
+      const id = decodeURIComponent(pathname.slice('/api/auth/users/'.length) || '');
+      if (req.method === 'GET' && pathname === '/api/auth/users') {
+        const url = new URL(req.url, 'http://x');
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+        let q = supabase.from('users').select('id, email, full_name, role, phone, is_verified, created_at').order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit);
+        const before = url.searchParams.get('before');
+        if (before) q = q.lt('created_at', before);
+        const role = url.searchParams.get('role');
+        if (role) q = q.eq('role', role);
+        const { data, error } = await q;
+        if (error) throw error;
+        sendJson(res, 200, { success: true, users: data || [], nextBefore: data && data.length === limit ? data[data.length - 1].created_at : null });
+        return;
+      }
+      if ((req.method === 'PUT' || req.method === 'PATCH') && id) {
+        const body = await readBody(req);
+        const patch = {};
+        if (body.name !== undefined || body.full_name !== undefined) patch.full_name = String(body.name ?? body.full_name).slice(0, 200);
+        if (body.phone !== undefined) patch.phone = String(body.phone || '').slice(0, 30) || null;
+        if (body.bio !== undefined) patch.bio = String(body.bio || '').slice(0, 2000);
+        if (body.role !== undefined && ['client', 'expert'].includes(String(body.role))) patch.role = String(body.role);
+        if (!Object.keys(patch).length) { sendJson(res, 400, { success: false, error: 'Nothing to update' }); return; }
+        const { data, error } = await supabase.from('users').update(patch).eq('id', id).select('id, email, full_name, role, phone, bio');
+        if (error) throw error;
+        if (!data || !data.length) { sendJson(res, 404, { success: false, error: 'User not found' }); return; }
+        if (patch.full_name || patch.phone !== undefined || patch.bio !== undefined) {
+          const ePatch = {};
+          if (patch.full_name) ePatch.name = patch.full_name;
+          if (patch.phone !== undefined) ePatch.phone = patch.phone;
+          if (patch.bio !== undefined) ePatch.bio = patch.bio;
+          await supabase.from('experts').update(ePatch).eq('email', data[0].email).then(() => {}, () => {});
+        }
+        sendJson(res, 200, { success: true, user: data[0] });
+        return;
+      }
+      if (req.method === 'DELETE' && id) {
+        // Removes the account from users + experts (+ its KYC queue entry, which is derived from
+        // experts) and from Supabase Auth. Bookings, reviews and the wallet ledger are kept for audit.
+        const { data: u } = await supabase.from('users').select('id, email, role').eq('id', id).maybeSingle();
+        if (!u) { sendJson(res, 404, { success: false, error: 'User not found' }); return; }
+        if (isAdminEmail(u.email)) { sendJson(res, 409, { success: false, error: 'Admin accounts cannot be deleted here.' }); return; }
+        await supabase.from('experts').delete().eq('email', u.email);
+        const { error } = await supabase.from('users').delete().eq('id', id);
+        if (error) throw error;
+        try { await supabase.auth.admin.deleteUser(id); } catch { /* not a Supabase Auth user */ }
+        forgetIdentity(u.email);
+        console.info('[auth] user deleted by admin', { id, by: caller.email });
+        sendJson(res, 200, { success: true });
+        return;
+      }
+      sendJson(res, 405, { success: false, error: 'Method not allowed' });
       return;
     }
 
