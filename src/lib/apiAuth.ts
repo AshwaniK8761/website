@@ -76,9 +76,15 @@ export function installApiAuth(): void {
     const response = await originalFetch(input, { ...init, headers });
 
     if (response.ok && (path === '/api/auth/login' || path === '/api/auth/register' || path === '/api/auth' || path === '/api/auth/me' || path === '/api/auth/change-password')) {
-      response.clone().json().then((body: any) => {
+      // Store the token BEFORE the caller sees the response: the portals fire wallet/bookings
+      // requests right after sign-in, and with a fire-and-forget capture those first calls
+      // went out without a token and answered 401.
+      try {
+        const body: any = await response.clone().json();
         if (body?.sessionToken) setSessionToken(body.sessionToken);
-      }).catch(() => {});
+      } catch {
+        /* not JSON: nothing to capture */
+      }
     }
     return response;
   };
