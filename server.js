@@ -189,6 +189,31 @@ app.get('/api/experts/:id', async (req, res) => {
   }
 });
 
+// Delete an expert profile (admin only; PDF section 12). Removes the experts row and its KYC
+// document rows. The user account, bookings, reviews and wallet ledger stay for audit (to remove
+// the account itself use DELETE /api/auth/users/:id). Refused while the expert has open sessions.
+app.delete('/api/experts/:id', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Admin only' });
+    const expert = await fetchExpertByKeySlim(String(req.params.id));
+    if (!expert) return res.status(404).json({ success: false, error: 'Expert not found' });
+    const { count: open } = await supabase.from('bookings').select('id', { count: 'exact', head: true })
+      .eq('expert_id', expert.id).in('status', ['pending', 'accepted', 'confirmed', 'live']);
+    if (open) return res.status(409).json({ success: false, code: 'open_sessions', error: `This expert still has ${open} open session(s).` });
+    await supabase.from('expert_documents').delete().eq('expert_id', expert.id);
+    const { error } = await supabase.from('experts').delete().eq('id', expert.id);
+    if (error) throw error;
+    try { await fetchExpertsListCached({ force: true }); } catch {} // refresh the cached list
+    console.info('[experts] profile deleted by admin', { id: expert.id, by: caller.email });
+    res.json({ success: true, deleted: expert.id });
+  } catch (err) {
+    console.error('[experts] delete failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not delete the expert.' });
+  }
+});
+
 // Create Expert
 // submitExpertVerification (PDF 4.3 / 21): the signed-in expert saves THEIR OWN profile so it is
 // present in the audit data. Before, this inserted the raw browser object (camelCase fields)
@@ -1984,6 +2009,25 @@ app.use('/api/project-reviews', async (req, res, next) => {
     console.error('[project-reviews] auth failed:', err.message);
     res.status(500).json({ success: false, error: 'Could not verify access.' });
   }
+});
+
+// ============================================================
+// PDF endpoint names (section 12 endpoint table) that used to answer 404. Each one re-dispatches
+// to the existing handler, which keeps its own checks (admin / owner / validation / audit log).
+// ============================================================
+const queryOf = (req) => { const i = req.originalUrl.indexOf('?'); return i >= 0 ? req.originalUrl.slice(i) : ''; };
+const redispatch = (req, res, next, url, method) => { req.url = url + queryOf(req); if (method) req.method = method; app.handle(req, res, next); };
+// GET|POST|PUT /api/project-reviews/platform-fee  ->  /api/platform-settings (POST/PUT admin only)
+app.all('/api/project-reviews/platform-fee', (req, res, next) => {
+  if (!['GET', 'POST', 'PUT'].includes(req.method)) return res.status(405).json({ success: false, error: 'Method not allowed' });
+  redispatch(req, res, next, '/api/platform-settings', req.method === 'PUT' ? 'POST' : undefined);
+});
+// GET|POST|DELETE /api/documents  ->  /api/expert-documents (owner expert or admin)
+app.get('/api/documents', (req, res, next) => redispatch(req, res, next, '/api/expert-documents'));
+app.post('/api/documents', (req, res, next) => redispatch(req, res, next, '/api/expert-documents/upload'));
+app.delete('/api/documents', (req, res, next) => {
+  req.body = { ...(req.query || {}), ...(req.body || {}) };
+  redispatch(req, res, next, '/api/expert-documents/delete', 'POST');
 });
 
 app.get('/api/project-reviews/activity', async (req, res) => {
