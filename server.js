@@ -97,6 +97,9 @@ app.get('/api/health', async (req, res) => {
 });
 
 // Rate limits for credential endpoints (per instance; see rateLimit()).
+// Default for every API response: never stored by a browser or the CDN. Public read routes
+// opt in to CDN caching by setting their own Cache-Control (experts list, domains, blogs, stats).
+app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
 app.use(['/api/auth/login', '/api/auth/register'], rateLimit('auth', 20, 60_000));
 app.use('/api/auth/forgot-password', rateLimit('auth-forgot', 5, 15 * 60_000));
 app.use(['/api/auth/reset-password', '/api/auth/change-password'], rateLimit('auth-reset', 10, 15 * 60_000));
@@ -128,17 +131,17 @@ app.use(['/api/blogs', '/api/admin/blogs'], (req, res, next) => {
 // Get All Experts
 app.get('/api/experts', async (req, res) => {
   try {
-    // Slim list (no base64 documents), cached for 10 s on the server.
-    const experts = await fetchExpertsSlim();
-    res.json(experts || []);
+    // Slim list (no base64 documents), cached on the server. Same visibility as /api/experts/list:
+    // admins get everyone; everyone else verified experts only, without phone numbers.
+    // (Was: every expert incl. unverified + phone to anyone, and a db.json fallback.)
+    const experts = (await fetchExpertsSlim()) || [];
+    const caller = await getSessionCaller(req);
+    if (caller && caller.role === 'admin') return res.json(experts);
+    res.setHeader('Cache-Control', EXPERTS_LIST_CACHE_HEADER);
+    res.json(experts.filter((e) => e && e.verified === true && e.rejected !== true).map(({ phone, documents, ...pub }) => pub));
   } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      res.json(db.experts || []);
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
-    }
+    console.error('[experts] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load experts.' });
   }
 });
 
@@ -1352,7 +1355,15 @@ app.get('/api/availability', async (req, res) => {
     // Explicit columns, stable order, capped (paged with ?limit=&offset=, default 500).
     const aLimit = clampInt(req.query.limit, 500, 1, 1000);
     const aOffset = clampInt(req.query.offset, 0, 0, 100000);
-    let query = supabase.from('expert_availability').select(COLUMNS.AVAILABILITY);
+    // Who booked a slot (booking_id / client_*) is visible to that expert and admins only.
+    const caller = await getSessionCaller(req);
+    let full = Boolean(caller && caller.role === 'admin');
+    if (!full && caller && expertId) {
+      const exp = await fetchExpertByKeySlim(String(expertId));
+      full = Boolean(exp && (callerOwns(caller, exp.email, exp.id) || (exp.user_id && caller.ids.has(String(exp.user_id)))));
+    }
+    const PUBLIC_SLOT_COLUMNS = 'id, expert_id, availability_date, start_time, end_time, status, created_at, updated_at';
+    let query = supabase.from('expert_availability').select(full ? COLUMNS.AVAILABILITY : PUBLIC_SLOT_COLUMNS);
 
     if (expertId) query = query.eq('expert_id', expertId);
     if (date) query = query.eq('availability_date', date);
@@ -1364,17 +1375,13 @@ app.get('/api/availability', async (req, res) => {
       .range(aOffset, aOffset + aLimit - 1);
     if (error) throw error;
 
+    // Public calendars: 5 s at the CDN (booking itself is checked atomically, so a stale view can
+    // at worst show a slot that then answers "just booked").
+    if (!full) res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=5, stale-while-revalidate=30');
     res.json({ success: true, availabilities });
   } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      let list = db.availabilities || [];
-      if (req.query.expertId) list = list.filter(a => a.expertId === req.query.expertId || a.expert_id === req.query.expertId);
-      res.json({ success: true, availabilities: list });
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
-    }
+    console.error('[availability] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load availability.' });
   }
 });
 
@@ -1774,6 +1781,7 @@ app.get('/api/reviews/stats', async (req, res) => {
     const { expertId, expertEmail } = req.query;
     const reviews = await approvedExpertReviews(expertId, expertEmail, 5000);
     const { avgRating, reviewCount } = calculateReviewAggregate(reviews);
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
     res.json({ success: true, avgRating, reviewCount, completedConsultations: await completedSessionsCount(expertId) });
   } catch (err) {
     res.status(500).json({ success: false, error: 'Could not load review stats.' });
