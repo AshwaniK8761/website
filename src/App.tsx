@@ -10678,7 +10678,12 @@ function parseRouteFromLocation(): { page: string; isAdmin: boolean; blogSlug?: 
         return { page: "owner", isAdmin: true };
       }
 
-      // Unauthorized access without Admin session -> Redirect to login page
+      // PDF 3: a signed-in client who opens an admin URL goes back to their own portal;
+      // everyone else without an admin session goes to the login page.
+      if (hasValidClientSession()) {
+        try { window.history.replaceState(window.history.state, "", "/client"); } catch { /* ignore */ }
+        return { page: "client", isAdmin: false };
+      }
       return { page: "login", isAdmin: false };
     }
 
