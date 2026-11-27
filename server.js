@@ -100,6 +100,44 @@ app.get('/api/health', async (req, res) => {
 // Default for every API response: never stored by a browser or the CDN. Public read routes
 // opt in to CDN caching by setting their own Cache-Control (experts list, domains, blogs, stats).
 app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
+// Micro-cache (5 s, per server instance) for ANONYMOUS public reads. 30 visitors opening the same
+// expert calendar in the same moment cost one database query instead of 30, and identical public
+// reads stay far below the egress guard's per-URL cap. Signed-in requests (Authorization header)
+// and ?fresh= are never served from it; any write on this instance (other than sign-in) clears it.
+const microCache = new Map();
+const MICRO_TTL_MS = 5000;
+const MICRO_PATHS = [/^\/api\/availability(\?|$)/, /^\/api\/blogs(\/|\?|$)/, /^\/api\/project-reviews\/pricing(\?|$)/, /^\/api\/reviews(\/stats)?(\?|$)/, /^\/api\/domains(\/|\?|$)/];
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (!req.originalUrl.startsWith('/api/auth/')) microCache.clear();
+    return next();
+  }
+  if (req.headers.authorization || req.query.fresh || !MICRO_PATHS.some((r) => r.test(req.originalUrl))) return next();
+  const key = req.originalUrl;
+  const hit = microCache.get(key);
+  if (hit && Date.now() - hit.at < MICRO_TTL_MS) {
+    if (hit.cc) res.setHeader('Cache-Control', hit.cc);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('X-Micro-Cache', 'HIT');
+    return res.status(200).end(hit.body);
+  }
+  // capture at res.end so routes using res.json() and handlers using res.end() are both covered
+  const end = res.end.bind(res);
+  res.end = (chunk, ...rest) => {
+    try {
+      const ct = String(res.getHeader('Content-Type') || '');
+      if (res.statusCode === 200 && chunk && /json/.test(ct)) {
+        const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        if (!/^\s*\{\s*"success"\s*:\s*false/.test(text)) {
+          if (microCache.size >= 2000) microCache.delete(microCache.keys().next().value);
+          microCache.set(key, { at: Date.now(), body: text, cc: res.getHeader('Cache-Control') });
+        }
+      }
+    } catch { /* caching is best-effort */ }
+    return end(chunk, ...rest);
+  };
+  next();
+});
 app.use(['/api/auth/login', '/api/auth/register'], rateLimit('auth', 20, 60_000));
 app.use('/api/auth/forgot-password', rateLimit('auth-forgot', 5, 15 * 60_000));
 app.use(['/api/auth/reset-password', '/api/auth/change-password'], rateLimit('auth-reset', 10, 15 * 60_000));
@@ -3846,13 +3884,22 @@ app.get('/api/wallet', async (req, res) => {
     const userEmail = String(req.query.userEmail || caller.email || '').toLowerCase().trim();
     if (!callerOwns(caller, userEmail, userId)) return res.status(403).json({ success: false, code: 'forbidden', error: 'You can only view your own wallet.' });
 
+    // Keyset paging: pass back nextCursor as ?cursor= to get the next (older) page.
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    let cursor = null;
+    if (req.query.cursor) {
+      const [before, ...rest] = String(req.query.cursor).split('|');
+      if (!Number.isNaN(Date.parse(before))) cursor = { before, beforeId: rest.join('|') || null };
+    }
     const [balance, transactions] = await Promise.all([
       getWalletBalance(userEmail, userId),
-      getWalletHistory(userEmail, userId, Math.min(100, Math.max(1, Number(req.query.limit) || 50)))
+      getWalletHistory(userEmail, userId, limit, cursor)
     ]);
+    const last = transactions[transactions.length - 1];
+    const nextCursor = transactions.length === limit && last ? `${last.created_at}|${last.id}` : null;
     // (the old db.json "legacy balance" fallback is gone: the ledger is the only source of truth)
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ success: true, balance, transactions });
+    res.json({ success: true, balance, transactions, nextCursor });
   } catch (err) {
     console.error('[wallet] read failed:', err.message);
     res.status(500).json({ success: false, error: 'Could not load the wallet. Please try again.' });

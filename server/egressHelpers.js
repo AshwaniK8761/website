@@ -112,6 +112,15 @@ export async function memo(key, ttlMs, loader) {
       const value = await loader();
       memoStore.set(key, { value, expiresAt: Date.now() + ttlMs });
       return value;
+    } catch (err) {
+      // stale-if-error: a failed refresh (Supabase hiccup, egress guard) keeps serving the last good
+      // value for up to 10 minutes instead of turning every page into an error. Writes still call
+      // clearMemo(), so a stale value is never served after this instance changed the data.
+      if (hit && Date.now() - hit.expiresAt < 10 * 60_000) {
+        console.warn(`[cache] ${key}: refresh failed (${err?.message || err}), serving the previous value`);
+        return hit.value;
+      }
+      throw err;
     } finally {
       memoPending.delete(key);
     }
@@ -229,12 +238,18 @@ export async function getWalletBalance(userEmail, rawUserId) {
 }
 
 /** Latest wallet transactions for the history list (newest first, capped). */
-export async function getWalletHistory(userEmail, rawUserId, limit = 50) {
+export async function getWalletHistory(userEmail, rawUserId, limit = 50, cursor = null) {
   const email = safeEmail(userEmail) || safeEmail(rawUserId) || ''; // F14
   const userId = safeId(rawUserId) || '';
   if (!email && !userId) return [];
   // Index-backed RPC (migration 20261126_02); the ilike fallback below cannot use an index.
-  const rpc = await supabase.rpc('wallet_history', { p_email: email || null, p_user_id: userId || null, p_limit: limit }, { get: true });
+  // cursor = { before: created_at, beforeId: id } of the previous page's last row (keyset paging)
+  // GET RPC args travel in the query string, where null would arrive as the text "null":
+  // send only the arguments that are set (the SQL defaults cover the rest).
+  const args = { p_email: email || null, p_user_id: userId || null, p_limit: limit };
+  if (cursor?.before) args.p_before = cursor.before;
+  if (cursor?.before && cursor?.beforeId) args.p_before_id = cursor.beforeId;
+  const rpc = await supabase.rpc('wallet_history', args, { get: true });
   if (!rpc.error) return (rpc.data || []).map(({ idempotency_key, ...row }) => row);
   if (!isMissingFunction(rpc.error)) throw rpc.error;
   let q = supabase

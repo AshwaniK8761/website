@@ -8,3 +8,4 @@ drop function if exists public.wallet_apply_transaction(jsonb);
 drop function if exists public._wallet_default_key(jsonb);
 drop function if exists public.wallet_balance(text, text);
 drop function if exists public.wallet_history(text, text, int, timestamptz);
+drop function if exists public.wallet_history(text, text, int, timestamptz, text);

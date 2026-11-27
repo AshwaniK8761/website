@@ -19,12 +19,17 @@ returns numeric language sql stable as $$
 $$;
 
 -- Latest transactions, newest first, keyset-paginated (p_before = created_at of the last row seen).
-create or replace function public.wallet_history(p_email text, p_user_id text default null, p_limit int default 50, p_before timestamptz default null)
+-- Keyset page: rows strictly after the cursor (created_at, id) of the previous page's last row.
+-- (The earlier 4-argument draft is dropped so PostgREST never sees two overloads.)
+drop function if exists public.wallet_history(text, text, int, timestamptz);
+create or replace function public.wallet_history(p_email text, p_user_id text default null, p_limit int default 50, p_before timestamptz default null, p_before_id text default null)
 returns setof public.wallet_transactions language sql stable as $$
   select t.* from public.wallet_transactions t
    where ((p_email is not null and p_email <> '' and lower(t.user_email) = lower(p_email))
        or (p_user_id is not null and p_user_id <> '' and t.user_id = p_user_id))
-     and (p_before is null or t.created_at < p_before)
+     and (p_before is null
+          or t.created_at < p_before
+          or (t.created_at = p_before and p_before_id is not null and t.id < p_before_id))
    order by t.created_at desc, t.id desc
    limit least(greatest(coalesce(p_limit, 50), 1), 100);
 $$;
@@ -207,3 +212,28 @@ returns setof public.expert_availability language sql as $$
    where id = p_id and status = 'BOOKED'
   returning *;
 $$;
+
+-- Only the server (service_role) may call these. Postgres grants EXECUTE to PUBLIC by default,
+-- which would let anyone holding the browser anon key call e.g. wallet_apply_transaction through
+-- /rest/v1/rpc before RLS (migration 03) is in place. Re-runnable.
+do $$
+declare
+  f text; r text;
+  fns text[] := array[
+    'public.wallet_balance(text, text)', 'public.wallet_history(text, text, int, timestamptz, text)',
+    'public._wallet_default_key(jsonb)', 'public.wallet_apply_transaction(jsonb)',
+    'public.book_availability(text, text, text, text)', 'public.book_slot_and_pay(jsonb)',
+    'public.credit_session_payout(text, boolean)', 'public.cancel_availability(text, text)'];
+begin
+  foreach f in array fns loop
+    execute format('revoke execute on function %s from public', f);
+    foreach r in array array['anon', 'authenticated'] loop
+      if exists (select 1 from pg_roles where rolname = r) then
+        execute format('revoke execute on function %s from %I', f, r);
+      end if;
+    end loop;
+    if exists (select 1 from pg_roles where rolname = 'service_role') then
+      execute format('grant execute on function %s to service_role', f);
+    end if;
+  end loop;
+end $$;
