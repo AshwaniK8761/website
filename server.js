@@ -147,10 +147,17 @@ app.use('/api/auth', (req, res, next) => {
   handleApiMiddleware(req, res, next);
 });
 
-app.use('/api/domains', (req, res, next) => {
+app.use('/api/domains', async (req, res, next) => {
   // Express strips the mount path ("/api/domains/x" → "/x"), but the handler matches full paths,
   // so without this every /api/domains request fell through to a 404 (same fix as /api/auth above).
   req.url = req.originalUrl;
+  // Create / rename / delete / reset are Admin-desk actions (PDF 9.x). Before, they had no check
+  // at all: anyone could wipe or rename the domain list.
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const caller = await getSessionCaller(req);
+    if (!caller) return res.status(401).json({ success: false, error: 'Sign in again to continue.' });
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+  }
   handleDomainApiMiddleware(req, res, next);
 });
 
