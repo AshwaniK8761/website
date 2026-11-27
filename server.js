@@ -3788,7 +3788,8 @@ app.get('/api/payment/status/:orderId', async (req, res) => {
 //  - keys starting with "admin_" are admin-only; values are capped at 256 KB
 //  - GET ?key=k or ?keys=k1,k2,… (max 25) → one round trip for a whole screen
 const KV_MAX_BYTES = 256 * 1024;
-const KV_KEY_RE = /^[\w@.+:-]{1,200}$/;
+// (spaces allowed: the portals build queue keys from display names, e.g. expert_requests_expert one)
+const KV_KEY_RE = /^[\w@.+: -]{1,200}$/;
 function kvOwnerOf(key) {
   const m = String(key).match(/[\w.+-]+@[\w-]+\.[\w.-]+/);
   return m ? m[0].toLowerCase() : null;
@@ -3829,8 +3830,12 @@ app.get('/api/kv', async (req, res) => {
     if (!caller) return;
     const keys = (req.query.keys ? String(req.query.keys).split(',') : [String(req.query.key || '')]).map((k) => k.trim()).filter(Boolean).slice(0, 25);
     if (!keys.length) return res.status(400).json({ success: false, error: 'key or keys is required' });
-    if (!keys.every((k) => kvAllowed(caller, k))) return res.status(403).json({ success: false, code: 'forbidden', error: 'Not allowed to read this key' });
-    const values = await kvRead(keys);
+    // A batch returns what the caller may read; refused keys come back as null instead of failing
+    // the whole batch (one bad key used to blank an entire portal screen).
+    const allowed = keys.filter((k) => kvAllowed(caller, k));
+    if (!allowed.length) return res.status(403).json({ success: false, code: 'forbidden', error: 'Not allowed to read this key' });
+    const values = await kvRead(allowed);
+    for (const k of keys) if (!(k in values)) values[k] = null;
     res.setHeader('Cache-Control', 'private, no-store');
     if (req.query.keys) return res.json({ success: true, values });
     res.json({ success: true, key: keys[0], value: values[keys[0]] ?? null });
