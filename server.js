@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import fs from 'fs';
+import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
@@ -13,10 +14,12 @@ import { supabase } from './server/supabaseClient.js';
 import {
   COLUMNS,
   fetchExpertsListCached,
+  isDemoMode,
   EXPERTS_LIST_CACHE_HEADER,
   PROJECT_REVIEW_PAGE_SIZE,
   withCamelAliases,
   isMissingFunction,
+  legacyMoneyPathsAllowed,
   clampInt,
   clearMemo,
   fetchExpertsSlim,
@@ -28,7 +31,11 @@ import {
   uploadAvatarFromDataUrl
 } from './server/egressHelpers.js';
 import { handleApiMiddleware } from './server/authHandler.js';
+import { resolveCaller, parseOwnedStoragePath } from './server/session.js';
+import { safeKey, safeId, safeEmail, absentOrSafeKey, absentOrSafeEmail } from './server/filterSafe.js';
+import { normalizeBookingStatus } from './server/bookingStatus.js';
 import { handleDomainApiMiddleware } from './server/domainHandler.js';
+import { handleBlogApiMiddleware } from './server/blogHandler.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,9 +49,23 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error('[server] Unhandled Rejection:', reason);
 });
 
-app.use(cors());
-app.use(express.json({ limit: '20mb' }));
-app.use(express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '20mb' }));
+// M12: CORS only for this site's own origin, FRONTEND_URL (comma-separated) and the Vercel
+// deployment URL; local development also allows localhost / 127.0.0.1. Others get no CORS
+// headers, so browsers block cross-site reads of the API.
+const CORS_ORIGINS = String(process.env.FRONTEND_URL || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
+const CORS_DEV = !process.env.VERCEL && process.env.NODE_ENV !== 'production';
+function corsAllowed(origin, host) {
+  if (!origin) return true; // same-origin navigation, curl, server-to-server
+  try { if (new URL(origin).host === host) return true; } catch { return false; }
+  if (CORS_ORIGINS.includes(origin)) return true;
+  if (process.env.VERCEL_URL && origin === `https://${process.env.VERCEL_URL}`) return true;
+  return CORS_DEV && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+}
+app.use(cors((req, cb) => cb(null, { origin: corsAllowed(req.headers.origin, req.headers.host) })));
+// Body caps: Vercel functions accept at most 4.5 MB anyway; keep JSON small so a bad client
+// cannot make an instance parse huge payloads (base64 blog covers are limited to 5 MB in the UI).
+app.use(express.json({ limit: '7mb' }));
+app.use(express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '11mb' }));
 
 // Gracefully handle malformed JSON bodies
 app.use((err, req, res, next) => {
@@ -81,40 +102,94 @@ console.log('🚀 Starting Mentora Server with Supabase...');
 // ============================================================
 app.get('/api/health', async (req, res) => {
   try {
-    const { error } = await supabase.from('users').select('id').limit(1);
-    if (error) throw error;
-    res.json({ success: true, message: 'Server is healthy', database: 'connected' });
+    const [db, money] = await Promise.all([
+      supabase.from('users').select('id').limit(1),
+      supabase.rpc('wallet_balance', { p_email: 'health@check.invalid', p_user_id: null }, { get: true })
+    ]);
+    if (db.error) throw db.error;
+    // Money RPCs (migration 20261126_02) missing: production refuses payments, so report unhealthy.
+    if (money.error && isMissingFunction(money.error)) {
+      return res.status(legacyMoneyPathsAllowed() ? 200 : 503).json({ success: false, message: 'Database migration 20261126_02 is not installed: payments, refunds and payouts are disabled.', database: 'connected', money: 'migration_missing' });
+    }
+    res.json({ success: true, message: 'Server is healthy', database: 'connected', money: money.error ? 'error' : 'ok' });
   } catch (err) {
-    res.status(200).json({ success: true, message: 'Server is healthy', database: 'local-fallback', warning: err.message });
+    console.error('[health] database check failed:', err.message);
+    res.status(503).json({ success: false, message: 'Database unreachable', database: 'unreachable' });
   }
 });
+
+// Rate limits for credential endpoints (per instance; see rateLimit()).
+// Default for every API response: never stored by a browser or the CDN. Public read routes
+// opt in to CDN caching by setting their own Cache-Control (experts list, domains, blogs, stats).
+app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
+// Micro-cache (5 s, per server instance) for ANONYMOUS public reads. 30 visitors opening the same
+// expert calendar in the same moment cost one database query instead of 30, and identical public
+// reads stay far below the egress guard's per-URL cap. Signed-in requests (Authorization header)
+// and ?fresh= are never served from it; any write on this instance (other than sign-in) clears it.
+const microCache = new Map();
+const MICRO_TTL_MS = 5000;
+const MICRO_PATHS = [/^\/api\/availability(\?|$)/, /^\/api\/blogs(\/|\?|$)/, /^\/api\/project-reviews\/pricing(\?|$)/, /^\/api\/reviews(\/stats)?(\?|$)/, /^\/api\/domains(\/|\?|$)/];
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (!req.originalUrl.startsWith('/api/auth/')) microCache.clear();
+    return next();
+  }
+  if (req.headers.authorization || req.query.fresh || !MICRO_PATHS.some((r) => r.test(req.originalUrl))) return next();
+  const key = req.originalUrl;
+  const hit = microCache.get(key);
+  if (hit && Date.now() - hit.at < MICRO_TTL_MS) {
+    if (hit.cc) res.setHeader('Cache-Control', hit.cc);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('X-Micro-Cache', 'HIT');
+    return res.status(200).end(hit.body);
+  }
+  // capture at res.end so routes using res.json() and handlers using res.end() are both covered
+  const end = res.end.bind(res);
+  res.end = (chunk, ...rest) => {
+    try {
+      const ct = String(res.getHeader('Content-Type') || '');
+      if (res.statusCode === 200 && chunk && /json/.test(ct)) {
+        const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        if (!/^\s*\{\s*"success"\s*:\s*false/.test(text)) {
+          if (microCache.size >= 2000) microCache.delete(microCache.keys().next().value);
+          microCache.set(key, { at: Date.now(), body: text, cc: res.getHeader('Cache-Control') });
+        }
+      }
+    } catch { /* caching is best-effort */ }
+    return end(chunk, ...rest);
+  };
+  next();
+});
+app.use(['/api/auth/login', '/api/auth/register'], rateLimit('auth', 20, 60_000));
+app.use('/api/auth/forgot-password', rateLimit('auth-forgot', 5, 15 * 60_000));
+app.use(['/api/auth/reset-password', '/api/auth/change-password'], rateLimit('auth-reset', 10, 15 * 60_000));
 
 app.use('/api/auth', (req, res, next) => {
   req.url = `/api/auth${req.url === '/' ? '' : req.url}`;
   handleApiMiddleware(req, res, next);
 });
 
-app.use('/api/domains', (req, res, next) => {
+app.use('/api/domains', async (req, res, next) => {
+  // Express strips the mount path ("/api/domains/x" → "/x"), but the handler matches full paths,
+  // so without this every /api/domains request fell through to a 404 (same fix as /api/auth above).
+  req.url = req.originalUrl;
+  // Create / rename / delete / reset are Admin-desk actions (PDF 9.x). Before, they had no check
+  // at all: anyone could wipe or rename the domain list.
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const caller = await getSessionCaller(req);
+    if (!caller) return res.status(401).json({ success: false, error: 'Sign in again to continue.' });
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+  }
   handleDomainApiMiddleware(req, res, next);
 });
 
-app.get('/api/db', (req, res) => {
-  // SECURITY: this returns the WHOLE local db.json (emails, bookings, notifications…). It exists only
-  // for local development. In production (Vercel) it must never be reachable.
-  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
-    return res.status(404).json({ success: false, error: 'Not available' });
-  }
-  try {
-    const dbPath = path.resolve(__dirname, 'db.json');
-    if (fs.existsSync(dbPath)) {
-      const data = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      return res.json(data);
-    }
-    res.json({ experts: [], users: [], bookings: [] });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
+// Blogs & Articles on Supabase (PDF 5.4 / 9.12 / E12) — same handler as the dev server.
+app.use(['/api/blogs', '/api/admin/blogs'], (req, res, next) => {
+  req.url = req.originalUrl;
+  handleBlogApiMiddleware(req, res, next);
 });
+
+// (GET /api/db removed: it returned the whole local db.json — including password hashes — in dev)
 
 // ============================================================
 // EXPERTS ENDPOINTS
@@ -123,17 +198,17 @@ app.get('/api/db', (req, res) => {
 // Get All Experts
 app.get('/api/experts', async (req, res) => {
   try {
-    // Slim list (no base64 documents), cached for 10 s on the server.
-    const experts = await fetchExpertsSlim();
-    res.json(experts || []);
+    // Slim list (no base64 documents), cached on the server. Same visibility as /api/experts/list:
+    // admins get everyone; everyone else verified experts only, without phone numbers.
+    // (Was: every expert incl. unverified + phone to anyone, and a db.json fallback.)
+    const experts = (await fetchExpertsSlim()) || [];
+    const caller = await getSessionCaller(req);
+    if (caller && caller.role === 'admin') return res.json(experts);
+    res.setHeader('Cache-Control', EXPERTS_LIST_CACHE_HEADER);
+    res.json(experts.filter((e) => e && e.verified === true && e.rejected !== true).map(({ phone, documents, ...pub }) => pub));
   } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      res.json(db.experts || []);
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
-    }
+    console.error('[experts] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load experts.' });
   }
 });
 
@@ -143,11 +218,43 @@ app.get('/api/experts', async (req, res) => {
 app.get('/api/experts/list', async (req, res) => {
   try {
     const fresh = Boolean(req.query.fresh);
-    const experts = await fetchExpertsListCached({ force: fresh });
+    const experts = (await fetchExpertsListCached({ force: fresh })) || [];
+    // ?all=1 → every expert (admin desks only, never CDN-cached). Public (CDN-cached) list:
+    // verified experts only and without phone numbers (PDF 4.2: hidden until Admin approves).
+    if (req.query.all) {
+      const caller = await getSessionCaller(req);
+      if (!caller || caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Admin only' });
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json(experts);
+    }
     res.setHeader('Cache-Control', fresh ? 'no-store' : EXPERTS_LIST_CACHE_HEADER);
-    res.json(experts || []);
+    res.json(experts.filter((e) => e && e.verified === true && e.rejected !== true).map(({ phone, ...pub }) => pub));
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PDF 9.2 "Reset sample queue": in DEMO_MODE only, admin seeds 3 clearly labelled sample KYC
+// applicants (idempotent upsert on fixed ids). Outside demo mode nothing fake is ever inserted.
+app.post('/api/admin/demo/seed-applicants', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Admin only' });
+    if (!isDemoMode()) return res.status(403).json({ success: false, code: 'demo_off', error: 'Sample applicants are only available in DEMO_MODE (never in production).' });
+    const fields = ['Finance & Taxation', 'Legal & Compliance', 'HR & Talent'];
+    const rows = fields.map((field, i) => ({
+      id: `demo-applicant-${i + 1}`, name: `[DEMO] Sample Applicant ${i + 1}`, email: `demo-applicant-${i + 1}@demo.invalid`,
+      field, title: 'Demo applicant (sample data)', years_of_experience: 25 + i * 5, base_rate: 600, admin_markup: 150, rate: 750,
+      project_rate: 1500, verified: false, rejected: false, bio: 'DEMO MODE sample applicant. Not a real person.'
+    }));
+    const { error } = await supabase.from('experts').upsert(rows, { onConflict: 'id' });
+    if (error) throw error;
+    await fetchExpertsListCached({ force: true }).catch(() => {});
+    res.json({ success: true, count: rows.length });
+  } catch (err) {
+    console.error('[demo] seed applicants failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not seed sample applicants.' });
   }
 });
 
@@ -157,60 +264,240 @@ app.get('/api/experts/:id', async (req, res) => {
     const { id } = req.params;
     const expert = await fetchExpertByKeySlim(id); // slim, no base64 documents
     if (!expert) return res.status(404).json({ success: false, error: 'Expert not found' });
-    res.json(expert);
+    // Owner or admin: full record. Everyone else: public fields of a verified expert only
+    // (was: phone + KYC documents JSON of ANY expert to anyone).
+    const caller = await getSessionCaller(req);
+    if (callerOwns(caller, expert.email, expert.id) || (caller && expert.user_id && caller.ids.has(String(expert.user_id)))) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json(expert);
+    }
+    if (expert.verified !== true || expert.rejected === true) return res.status(404).json({ success: false, error: 'Expert not found' });
+    const { phone, documents, ...pub } = expert;
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
+    res.json(pub);
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Delete an expert profile (admin only; PDF section 12). Removes the experts row and its KYC
+// document rows. The user account, bookings, reviews and wallet ledger stay for audit (to remove
+// the account itself use DELETE /api/auth/users/:id). Refused while the expert has open sessions.
+app.delete('/api/experts/:id', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Admin only' });
+    const expert = await fetchExpertByKeySlim(String(req.params.id));
+    if (!expert) return res.status(404).json({ success: false, error: 'Expert not found' });
+    const { count: open } = await supabase.from('bookings').select('id', { count: 'exact', head: true })
+      .eq('expert_id', expert.id).in('status', ['pending', 'accepted', 'confirmed', 'live']);
+    if (open) return res.status(409).json({ success: false, code: 'open_sessions', error: `This expert still has ${open} open session(s).` });
+    await supabase.from('expert_documents').delete().eq('expert_id', expert.id);
+    const { error } = await supabase.from('experts').delete().eq('id', expert.id);
+    if (error) throw error;
+    try { await fetchExpertsListCached({ force: true }); } catch {} // refresh the cached list
+    console.info('[experts] profile deleted by admin', { id: expert.id, by: caller.email });
+    res.json({ success: true, deleted: expert.id });
+  } catch (err) {
+    console.error('[experts] delete failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not delete the expert.' });
   }
 });
 
 // Create Expert
+// submitExpertVerification (PDF 4.3 / 21): the signed-in expert saves THEIR OWN profile so it is
+// present in the audit data. Before, this inserted the raw browser object (camelCase fields)
+// and always failed with 400. Now: owner or admin only, whitelisted fields, update of the
+// existing row (rows are created by registration, never from the browser).
 app.post('/api/experts', async (req, res) => {
   try {
-    const expertData = req.body;
-    const { data: expert, error } = await supabase
-      .from('experts')
-      .insert(expertData)
-      .select()
-      .single();
-
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const b = req.body || {};
+    const id = String(b.id || b.expertId || '').trim();
+    const { data: row } = id
+      ? await supabase.from('experts').select('id, email').eq('id', id).maybeSingle()
+      : await supabase.from('experts').select('id, email').eq('email', caller.email).maybeSingle();
+    if (!row) return res.status(404).json({ success: false, error: 'Expert profile not found' });
+    if (!callerOwns(caller, row.email, row.id)) return res.status(403).json({ success: false, error: 'You can only update your own profile.' });
+    const map = { name: 'name', title: 'title', field: 'field', phone: 'phone', bio: 'bio', img: 'img', skills: 'skills',
+      years: 'years_of_experience', years_of_experience: 'years_of_experience', projectRate: 'project_rate', project_rate: 'project_rate' };
+    const update = {};
+    for (const [k, col] of Object.entries(map)) if (b[k] !== undefined && b[k] !== null && b[k] !== '') update[col] = b[k];
+    if (update.project_rate !== undefined) {
+      const pr = Number(update.project_rate);
+      if (!Number.isFinite(pr) || pr < 0 || pr > 2000) return res.status(400).json({ success: false, error: 'Project price must be between ₹0 and ₹2,000' });
+    }
+    if (update.years_of_experience !== undefined) update.years_of_experience = Math.max(0, Math.min(70, Number(update.years_of_experience) || 0));
+    if (typeof update.name === 'string') update.name = update.name.slice(0, 200);
+    if (typeof update.bio === 'string') update.bio = update.bio.slice(0, 4000);
+    if (typeof update.img === 'string' && update.img.startsWith('data:')) delete update.img; // photos go through /api/uploads/avatar
+    if (!Object.keys(update).length) return res.json({ success: true, unchanged: true });
+    const { data: expert, error } = await supabase.from('experts').update(update).eq('id', row.id).select(COLUMNS.EXPERT_LIST).single();
     if (error) throw error;
-    res.json({ success: true, expert });
+    clearMemo('experts');
+    res.json({ success: true, expert: withCamelAliases(expert) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[experts] profile save failed:', err.message);
+    res.status(500).json({ success: false, error: 'Profile could not be saved. Please try again.' });
   }
 });
 
 // Update Expert Markup
+// Two callers use this route:
+//  - Admin "Expert Rates & Markups" desk: { expertId, baseRate, markup } (PDF 9.3 / E11) — admin only.
+//  - supabaseExpertiseService.updateExpert() fallback: { id, ...profile fields } — the expert
+//    themself (signed session owning that expert id) or an admin.
+// Before, it read { id, adminMarkup }, so the admin desk's save wrote NaN, and nobody was checked.
+const EXPERT_SELF_EDIT_FIELDS = new Set(['name', 'title', 'bio', 'phone', 'skills', 'field', 'domain_id', 'img', 'years_of_experience', 'project_rate', 'initials']);
+const EXPERT_ADMIN_EDIT_FIELDS = new Set([...EXPERT_SELF_EDIT_FIELDS, 'verified', 'featured_on_landing', 'hero_spotlight', 'hero_position', 'base_rate', 'admin_markup', 'rate']);
 app.post('/api/experts/markup', async (req, res) => {
   try {
-    const { id, baseRate, adminMarkup } = req.body;
-    const rate = baseRate + adminMarkup;
+    const body = req.body || {};
+    const expertId = String(body.expertId || body.id || '').trim();
+    if (!expertId) return res.status(400).json({ success: false, error: 'expertId is required' });
+    const caller = await getSessionCaller(req);
+    const isAdmin = Boolean(caller && caller.role === 'admin');
+    const ownsExpert = Boolean(caller && caller.ids && caller.ids.has(expertId));
+    if (!isAdmin && !ownsExpert) return res.status(403).json({ success: false, error: 'Unauthorized' });
+
+    const update = {};
+    const pricing = body.markup !== undefined || body.adminMarkup !== undefined || body.baseRate !== undefined;
+    if (pricing) {
+      if (!isAdmin) return res.status(403).json({ success: false, error: 'Only an admin can change rates or markup' });
+      const baseRate = Number(body.baseRate);
+      const markup = Number(body.markup ?? body.adminMarkup);
+      if (!Number.isFinite(baseRate) || !Number.isFinite(markup) || baseRate < 0 || markup < 0) {
+        return res.status(400).json({ success: false, error: 'baseRate and markup must be numbers ≥ 0' });
+      }
+      Object.assign(update, { base_rate: baseRate, admin_markup: markup, rate: baseRate + markup });
+    }
+    const allowed = isAdmin ? EXPERT_ADMIN_EDIT_FIELDS : EXPERT_SELF_EDIT_FIELDS;
+    for (const [k, v] of Object.entries(body)) {
+      if (allowed.has(k) && !(k in update)) update[k] = v;
+    }
+    if (Object.keys(update).length === 0) return res.status(400).json({ success: false, error: 'Nothing to update' });
+    if (update.hero_position !== undefined && update.hero_position !== null && !['top', 'bottom'].includes(String(update.hero_position))) {
+      return res.status(400).json({ success: false, error: 'hero_position must be top or bottom' });
+    }
+    update.updated_at = new Date().toISOString();
+
+    // PDF 9.4 / E11: a Hero Spotlight slot has ONE holder — clear the previous holder first.
+    if (isAdmin && update.hero_spotlight === true && update.hero_position) {
+      await supabase.from('experts').update({ hero_spotlight: false, hero_position: null })
+        .eq('hero_spotlight', true).eq('hero_position', String(update.hero_position)).neq('id', expertId);
+    }
 
     const { data: expert, error } = await supabase
       .from('experts')
-      .update({ base_rate: baseRate, admin_markup: adminMarkup, rate })
-      .eq('id', id)
-      .select()
+      .update(update)
+      .eq('id', expertId)
+      .select(COLUMNS.EXPERT_LIST)
       .single();
 
-    if (error) throw error;
-    res.json({ success: true, expert });
+    if (error) {
+      if (error.code === 'PGRST204') return res.status(503).json({ success: false, code: 'migration_missing', error: 'This setting needs database migration 20261126_01.' });
+      throw error;
+    }
+    clearMemo('experts'); // server cache; the CDN copy refreshes within its 60 s window
+    if (pricing) {
+      await logPricingChange({ change_type: 'markup', expert_id: expertId, actor_email: caller?.email || null, actor_role: caller?.role || null,
+        old_value: null, new_value: { baseRate: update.base_rate, markup: update.admin_markup, rate: update.rate } });
+    }
+    res.json({ success: true, expert: withCamelAliases(expert) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[experts] update failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the change.' });
   }
 });
 
-// Helper: Check admin authorization for admin endpoints
-function isAuthorizedAdmin(req) {
-  const authHeader = req.headers['authorization'] || '';
-  const adminToken = req.headers['x-admin-token'] || req.headers['admin_token'] || req.body?.adminToken || '';
-  const adminId = req.headers['x-admin-id'] || req.body?.adminId || '';
-  const role = req.headers['x-user-role'] || req.body?.role || req.body?.userRole || '';
-  
-  if (adminId === 'admin' || role === 'admin' || adminToken === 'admin-session-token') return true;
-  if (authHeader.startsWith('Bearer ') && authHeader.length > 10) return true;
-  if (typeof adminToken === 'string' && adminToken.length > 5) return true;
-  return false;
+// Helper: Check admin authorization for admin endpoints (F13).
+// Admin = the caller's SIGNED session (app session token or Supabase Auth token, verified in
+// server/session.js) belongs to an e-mail on the ADMIN_EMAILS allow-list. Request headers or
+// body fields such as x-admin-id, x-user-role, role or adminToken are no longer trusted.
+let bookingPayoutColumnsReady = true;
+async function getSessionCaller(req) {
+  try { return await resolveCaller(req); } catch { return null; }
+}
+async function isAuthorizedAdmin(req) {
+  const caller = await getSessionCaller(req);
+  return Boolean(caller && caller.role === 'admin');
+}
+
+/** KYC document access: the expert who owns the documents, or an admin (adminOnly: admin). */
+async function docAccessError(req, expertId, adminOnly) {
+  const caller = await getSessionCaller(req);
+  if (!caller) return { status: 401, error: 'Sign in again to continue.' };
+  if (caller.role === 'admin') return null;
+  if (adminOnly) return { status: 403, error: 'Admin only' };
+  if (!expertId) return { status: 400, error: 'expertId is required' };
+  if (caller.ids && caller.ids.has(String(expertId))) return null;
+  const { data: exp } = await supabase.from('experts').select('email, user_id').eq('id', String(expertId)).maybeSingle();
+  if (exp && (String(exp.email || '').toLowerCase() === caller.email || (exp.user_id && caller.ids.has(String(exp.user_id))))) return null;
+  return { status: 403, error: 'You can only access your own documents.' };
+}
+
+/** Verified caller or a 401 response (returns null after replying). */
+async function requireCaller(req, res) {
+  const caller = await getSessionCaller(req);
+  if (!caller) { res.status(401).json({ success: false, code: 'unauthenticated', error: 'Sign in again to continue.' }); return null; }
+  return caller;
+}
+/** True when the signed-in caller IS this account (by e-mail or any owned id) or is an admin. */
+function callerOwns(caller, email, id) {
+  if (!caller) return false;
+  if (caller.role === 'admin') return true;
+  const e = String(email || '').toLowerCase().trim();
+  if (e && e === caller.email) return true;
+  return Boolean(id && caller.ids && caller.ids.has(String(id)));
+}
+
+// Fixed-window rate limiter (per server instance). Vercel runs several instances, so this is a
+// per-instance ceiling against bursts/abuse, not a global quota.
+const rateBuckets = new Map();
+// M11: optional shared counter in Upstash Redis (REST API, no extra dependency), so a limit holds
+// across all Vercel instances. Set UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN to enable.
+// Not configured, slow (> 800 ms) or failing: the per-instance in-memory counter below is used.
+async function sharedCount(key, windowMs) {
+  const url = process.env.UPSTASH_REDIS_REST_URL, token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return null;
+  try {
+    const r = await fetch(`${url.replace(/\/$/, '')}/pipeline`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify([['INCR', `rl:${key}`], ['PEXPIRE', `rl:${key}`, String(windowMs), 'NX'], ['PTTL', `rl:${key}`]]),
+      signal: AbortSignal.timeout(800)
+    });
+    if (!r.ok) return null;
+    const [inc, , ttl] = await r.json();
+    const n = Number(inc?.result);
+    return Number.isFinite(n) ? { n, retryMs: Math.max(0, Number(ttl?.result) || windowMs) } : null;
+  } catch { return null; }
+}
+function rateLimit(name, maxPerWindow, windowMs) {
+  // RATE_LIMIT_SCALE: test environments only (multiplies every limit); unset/1 in production
+  const max = maxPerWindow * Math.max(1, Number(process.env.RATE_LIMIT_SCALE) || 1);
+  return async (req, res, next) => {
+    // per signed-in user when a token is present (many users can share one office IP), else per IP
+    const auth = String(req.headers.authorization || '');
+    const who = auth.length > 20 ? 't:' + crypto.createHash('sha256').update(auth).digest('base64url').slice(0, 22)
+      : 'ip:' + String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim();
+    const key = `${name}:${who}`;
+    const now = Date.now();
+    let count = await sharedCount(key, windowMs);
+    if (!count) {
+      let b = rateBuckets.get(key);
+      if (!b || now - b.start >= windowMs) { b = { start: now, n: 0 }; rateBuckets.set(key, b); }
+      b.n += 1;
+      if (rateBuckets.size > 50000) rateBuckets.clear(); // memory guard
+      count = { n: b.n, retryMs: b.start + windowMs - now };
+    }
+    if (count.n > max) {
+      res.setHeader('Retry-After', String(Math.ceil(count.retryMs / 1000)));
+      return res.status(429).json({ success: false, code: 'rate_limited', error: 'Too many requests. Please wait a moment and try again.' });
+    }
+    next();
+  };
 }
 
 // Helper: Normalize & Resolve Documents for an Expert
@@ -269,18 +556,16 @@ function determineKycStatus(exp, docCount) {
 // Get Pending Verifications (for Admin Dashboard)
 app.get('/api/admin/pending-verifications', async (req, res) => {
   try {
-    if (!isAuthorizedAdmin(req)) {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
     }
 
     const { status } = req.query;
     console.log('[ADMIN API] Fetching pending verifications, status filter:', status);
 
-    const dbPath = path.resolve(__dirname, 'db.json');
-    let db = { experts: [], pendingVerifications: [], expertDocuments: {} };
-    if (fs.existsSync(dbPath)) {
-      try { db = JSON.parse(fs.readFileSync(dbPath, 'utf8')); } catch {}
-    }
+    // Documents come from the expert_documents table (one batched query below). db.json is no
+    // longer read here: on Vercel it is a stale build-time copy (deleted applicants reappeared).
+    const db = { expertDocuments: {} };
 
     // 1. Fetch from Supabase experts table
     let supaList = [];
@@ -294,9 +579,18 @@ app.get('/api/admin/pending-verifications', async (req, res) => {
       console.warn('[ADMIN API] Supabase experts fetch note:', err.message);
     }
 
-    // 2. Fetch from db.json
-    const dbExperts = Array.isArray(db.experts) ? db.experts : [];
-    const dbPending = Array.isArray(db.pendingVerifications) ? db.pendingVerifications : [];
+    // 2. All KYC files for these applicants in ONE query (no N+1)
+    try {
+      const ids = supaList.map((e) => String(e.id)).filter(Boolean);
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data: docs } = await supabase.from('expert_documents').select(COLUMNS.EXPERT_DOCUMENT).in('expert_id', ids.slice(i, i + 200));
+        for (const d of docs || []) {
+          (db.expertDocuments[d.expert_id] ||= {})[d.doc_type] = { ...d, fileName: d.file_name, filePath: d.file_path, fileSize: d.file_size, uploadedAt: d.uploaded_at };
+        }
+      }
+    } catch (err) {
+      console.warn('[ADMIN API] expert_documents lookup note:', err.message);
+    }
 
     // Combine all unverified candidates
     const allCandidates = [];
@@ -312,8 +606,6 @@ app.get('/api/admin/pending-verifications', async (req, res) => {
     };
 
     supaList.forEach(addCandidate);
-    dbExperts.forEach(addCandidate);
-    dbPending.forEach(addCandidate);
 
     // 3. Map candidates to standard audit queue card shape
     const resultList = allCandidates.map((exp) => {
@@ -360,8 +652,12 @@ app.get('/api/admin/pending-verifications', async (req, res) => {
   }
 });
 
-// Helper: Read and Write db.json
+// Helper: Read and Write db.json: LOCAL DEVELOPMENT ONLY. Production (Vercel / NODE_ENV=production)
+// never reads it (it is not deployed: .vercelignore) and refuses to write it, so nothing can
+// silently "save" to a read-only file instead of Supabase.
+const DEV_DB_JSON = !process.env.VERCEL && process.env.NODE_ENV !== 'production';
 function readDb() {
+  if (!DEV_DB_JSON) return {};
   const dbPath = path.resolve(__dirname, 'db.json');
   if (fs.existsSync(dbPath)) {
     try {
@@ -372,6 +668,7 @@ function readDb() {
 }
 
 function writeDb(data) {
+  if (!DEV_DB_JSON) throw new Error('db.json is not used in production (Supabase is the only store)');
   const dbPath = path.resolve(__dirname, 'db.json');
   fs.writeFileSync(dbPath, JSON.stringify(data, null, 2), 'utf-8');
 }
@@ -383,7 +680,10 @@ function isUuid(val) {
   return typeof val === 'string' && UUID_REGEX.test(val.trim());
 }
 
-function getExpertFilter(expertId, cleanEmail) {
+function getExpertFilter(rawExpertId, rawEmail) {
+  // F14: only plain ids / emails may enter the PostgREST filter string (see server/filterSafe.js).
+  const expertId = safeKey(rawExpertId);
+  const cleanEmail = safeEmail(rawEmail);
   const parts = [];
   if (expertId) {
     parts.push(`id.eq.${expertId}`);
@@ -395,6 +695,15 @@ function getExpertFilter(expertId, cleanEmail) {
     parts.push(`email.ilike.${cleanEmail}`);
   }
   return parts.join(',');
+}
+
+/** F14: reject unsafe expert ids/emails before any admin update/delete builds a filter. */
+function assertSafeExpertKey(expertId, email) {
+  if (!absentOrSafeKey(expertId) || !absentOrSafeEmail(email)) {
+    const err = new Error('Invalid expert id or email');
+    err.status = 400;
+    throw err;
+  }
 }
 
 async function findSupabaseExpert(sbClient, expertId, email) {
@@ -411,6 +720,7 @@ async function findSupabaseExpert(sbClient, expertId, email) {
 
 // Helper: Execute Expert Approval
 async function executeApproveExpert({ expertId, email, adminId = 'admin' }) {
+  assertSafeExpertKey(expertId, email); // F14: no filter injection into updates/deletes
   const cleanEmail = (email || '').toLowerCase().trim();
 
   // 1. Find expert in Supabase safely
@@ -437,11 +747,13 @@ async function executeApproveExpert({ expertId, email, adminId = 'admin' }) {
     .from('experts')
     .update({
       verified: true,
+      rejected: false,
+      featured_on_landing: true, // PDF E1 step 6: approval features the expert on the landing page
       documents: updatedDocs,
       updated_at: new Date().toISOString()
     })
     .eq('id', targetExpertId)
-    .select();
+    .select('id');
 
   if (updateErr) {
     throw new Error(`Supabase approve failed: ${updateErr.message}`);
@@ -473,7 +785,9 @@ async function executeApproveExpert({ expertId, email, adminId = 'admin' }) {
   const notifMsg = 'Your documents have been audited and your account has been verified by Admin. Your profile is now live and you are ready to take work.';
   try {
     await supabase.from('notifications').insert({
-      user_id: targetUserId || targetExpertId,
+      user_id: String(matchedRow.email || '').toLowerCase() || targetUserId || targetExpertId,
+      user_role: 'expert',
+      target: 'expert',
       title: 'Credentials Approved & Profile Verified!',
       message: notifMsg,
       type: 'verification',
@@ -498,52 +812,13 @@ async function executeApproveExpert({ expertId, email, adminId = 'admin' }) {
     });
   } catch {}
 
-  // 6. Only after Supabase succeeds, sync db.json
-  const db = readDb();
-  if (Array.isArray(db.experts)) {
-    db.experts = db.experts.map(e => {
-      if (e.id === expertId || e.id === targetExpertId || (cleanEmail && e.email?.toLowerCase() === cleanEmail)) {
-        return {
-          ...e,
-          verified: true,
-          verificationStatus: 'approved',
-          status: 'Approved',
-          rejected: false,
-          rejectionReason: null,
-          documents: {
-            ...(e.documents || {}),
-            kyc_status: 'Verified',
-            status: 'Approved',
-            verificationStatus: 'approved',
-            rejectionReason: null
-          }
-        };
-      }
-      return e;
-    });
-  }
-
-  if (Array.isArray(db.users)) {
-    db.users = db.users.map(u => {
-      if (u.id === expertId || u.id === targetUserId || (cleanEmail && u.email?.toLowerCase() === cleanEmail)) {
-        return { ...u, verified: true, is_verified: true, verificationStatus: 'approved', rejected: false };
-      }
-      return u;
-    });
-  }
-
-  if (Array.isArray(db.pendingVerifications)) {
-    db.pendingVerifications = db.pendingVerifications.filter(p =>
-      p.id !== expertId && p.id !== targetExpertId && (!cleanEmail || p.email?.toLowerCase() !== cleanEmail)
-    );
-  }
-
-  writeDb(db);
+  // (db.json is no longer written: Supabase is the only store)
   return { success: true, message: 'Expert approved successfully' };
 }
 
 // Helper: Execute Expert Rejection
 async function executeRejectExpert({ expertId, email, reason, adminId = 'admin' }) {
+  assertSafeExpertKey(expertId, email); // F14: no filter injection into updates/deletes
   const cleanEmail = (email || '').toLowerCase().trim();
   const cleanReason = (reason || '').trim() || 'Your submission has been rejected because the uploaded documents were not valid. Please upload valid documents and re-apply.';
 
@@ -571,11 +846,12 @@ async function executeRejectExpert({ expertId, email, reason, adminId = 'admin' 
     .from('experts')
     .update({
       verified: false,
+      rejected: true,
       documents: updatedDocs,
       updated_at: new Date().toISOString()
     })
     .eq('id', targetExpertId)
-    .select();
+    .select('id');
 
   if (updateErr) {
     throw new Error(`Supabase reject failed: ${updateErr.message}`);
@@ -607,7 +883,9 @@ async function executeRejectExpert({ expertId, email, reason, adminId = 'admin' 
   const notifMsg = 'Your submission has been rejected because the uploaded documents were not valid. Please upload valid documents and re-apply.';
   try {
     await supabase.from('notifications').insert({
-      user_id: targetUserId || targetExpertId,
+      user_id: String(matchedRow.email || cleanEmail || '').toLowerCase() || targetUserId || targetExpertId,
+      user_role: 'expert',
+      target: 'expert',
       title: 'Credential Verification Rejected',
       message: notifMsg,
       type: 'kyc_rejection',
@@ -634,52 +912,13 @@ async function executeRejectExpert({ expertId, email, reason, adminId = 'admin' 
     });
   } catch {}
 
-  // 6. Only after Supabase succeeds, sync db.json
-  const db = readDb();
-  if (Array.isArray(db.experts)) {
-    db.experts = db.experts.map(e => {
-      if (e.id === expertId || e.id === targetExpertId || (cleanEmail && e.email?.toLowerCase() === cleanEmail)) {
-        return {
-          ...e,
-          verified: false,
-          verificationStatus: 'rejected',
-          status: 'Rejected',
-          rejected: true,
-          rejectionReason: cleanReason,
-          documents: {
-            ...(e.documents || {}),
-            kyc_status: 'Rejected',
-            status: 'Rejected',
-            verificationStatus: 'rejected',
-            rejectionReason: cleanReason
-          }
-        };
-      }
-      return e;
-    });
-  }
-
-  if (Array.isArray(db.pendingVerifications)) {
-    db.pendingVerifications = db.pendingVerifications.map(p => {
-      if (p.id === expertId || p.id === targetExpertId || (cleanEmail && p.email?.toLowerCase() === cleanEmail)) {
-        return {
-          ...p,
-          status: 'Rejected',
-          verificationStatus: 'rejected',
-          rejected: true,
-          rejectionReason: cleanReason
-        };
-      }
-      return p;
-    });
-  }
-
-  writeDb(db);
+  // (db.json is no longer written: Supabase is the only store)
   return { success: true, message: 'Expert rejected and notified successfully' };
 }
 
 // Helper: Execute Expert Permanent Deletion
 async function executePermanentDeleteExpert({ expertId, email }) {
+  assertSafeExpertKey(expertId, email); // F14: no filter injection into updates/deletes
   const cleanEmail = (email || '').toLowerCase().trim();
 
   // 1. Find expert in Supabase safely
@@ -800,34 +1039,15 @@ async function executePermanentDeleteExpert({ expertId, email }) {
     });
   } catch {}
 
-  // 9. Clean up db.json
-  const db = readDb();
-  if (Array.isArray(db.experts)) {
-    db.experts = db.experts.filter(e => e.id !== expertId && e.id !== targetExpertId && (!targetEmail || e.email?.toLowerCase() !== targetEmail));
-  }
-  if (Array.isArray(db.users)) {
-    db.users = db.users.filter(u => u.id !== expertId && u.id !== targetUserId && (!targetEmail || u.email?.toLowerCase() !== targetEmail));
-  }
-  if (Array.isArray(db.pendingVerifications)) {
-    db.pendingVerifications = db.pendingVerifications.filter(p => p.id !== expertId && p.id !== targetExpertId && (!targetEmail || p.email?.toLowerCase() !== targetEmail));
-  }
-  if (db.expertDocuments) {
-    delete db.expertDocuments[expertId];
-    delete db.expertDocuments[targetExpertId];
-    if (targetUserId) delete db.expertDocuments[targetUserId];
-  }
-  if (Array.isArray(db.availabilities)) {
-    db.availabilities = db.availabilities.filter(a => a.expertId !== expertId && a.expertId !== targetExpertId);
-  }
-
-  writeDb(db);
+  // (db.json is no longer cleaned here: it is not a store, and writing it threw EROFS on Vercel
+  //  AFTER the Supabase deletion had succeeded, so the admin saw an error for a finished delete)
   return { success: true, message: 'Expert permanently deleted from database and storage' };
 }
 
 // Admin Action: Approve Document / Approve Expert
 app.post(['/api/admin/approve-document', '/api/admin/approve-expert'], async (req, res) => {
   try {
-    if (!isAuthorizedAdmin(req)) {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
     }
     const { expertId, email, adminId = 'admin' } = req.body;
@@ -835,17 +1055,17 @@ app.post(['/api/admin/approve-document', '/api/admin/approve-expert'], async (re
       return res.status(400).json({ success: false, error: 'expertId or email is required' });
     }
 
-    const result = await executeApproveExpert({ expertId, email, adminId });
+    const result = await executeApproveExpert({ expertId, email, adminId: (await getSessionCaller(req))?.email || 'admin' });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   }
 });
 
 // Admin Action: Reject Document / Reject Expert
 app.post(['/api/admin/reject-document', '/api/admin/reject-expert'], async (req, res) => {
   try {
-    if (!isAuthorizedAdmin(req)) {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
     }
     const { expertId, email, reason, adminId = 'admin' } = req.body;
@@ -853,17 +1073,17 @@ app.post(['/api/admin/reject-document', '/api/admin/reject-expert'], async (req,
       return res.status(400).json({ success: false, error: 'expertId or email is required' });
     }
 
-    const result = await executeRejectExpert({ expertId, email, reason, adminId });
+    const result = await executeRejectExpert({ expertId, email, reason, adminId: (await getSessionCaller(req))?.email || 'admin' });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   }
 });
 
 // Admin Action: Permanently Delete Expert
 app.post(['/api/admin/remove-expert', '/api/admin/delete-expert'], async (req, res) => {
   try {
-    if (!isAuthorizedAdmin(req)) {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
     }
     const { expertId, email } = req.body;
@@ -874,13 +1094,15 @@ app.post(['/api/admin/remove-expert', '/api/admin/delete-expert'], async (req, r
     const result = await executePermanentDeleteExpert({ expertId, email });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   }
 });
 
 // Document Upload to Supabase Storage Bucket (handles binary streams, FormData & JSON)
 app.post(['/api/expert-documents/upload', '/api/documents/upload'], async (req, res) => {
   try {
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, String(req.headers['x-expert-id'] || (req.body || {}).expertId || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     let expertId = req.headers['x-expert-id'] || req.body?.expertId;
     let docType = req.headers['x-doc-type'] || req.body?.docType || req.body?.documentType;
     let fileName = req.headers['x-file-name'] ? decodeURIComponent(req.headers['x-file-name']) : req.body?.fileName;
@@ -1011,6 +1233,8 @@ app.post(['/api/expert-documents/upload', '/api/documents/upload'], async (req, 
 // GET Expert Documents endpoint (with fallback to experts table)
 app.get('/api/expert-documents', async (req, res) => {
   try {
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, String(req.query.expertId || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     const { expertId } = req.query;
     if (!expertId) return res.status(400).json({ success: false, error: 'expertId is required' });
 
@@ -1066,6 +1290,8 @@ app.get('/api/expert-documents', async (req, res) => {
 // Delete Expert Document endpoint
 app.post('/api/expert-documents/delete', async (req, res) => {
   try {
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, String((req.body || {}).expertId || (req.body || {}).expert_id || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     const { expertId, docType, filePath } = req.body;
     if (filePath) {
       await supabase.storage.from('expert-documents').remove([filePath]).catch(() => {});
@@ -1082,19 +1308,37 @@ app.post('/api/expert-documents/delete', async (req, res) => {
 // Sync Document Record endpoint
 app.post('/api/expert-documents/sync-record', async (req, res) => {
   try {
-    const docRecord = req.body;
-    try {
-      await supabase.from('expert_documents').upsert(docRecord, { onConflict: 'expert_id,doc_type' });
-    } catch {}
-    res.json({ success: true, document: docRecord });
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, String((req.body || {}).expert_id || (req.body || {}).expertId || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
+    // Metadata row for a file the expert uploaded straight to Storage (PDF 7.2). Only known
+    // fields; the path must live in the expert's own folder; status always restarts at pending.
+    const b = req.body || {};
+    const expertId = String(b.expert_id || b.expertId || '');
+    const docType = String(b.doc_type || b.docType || '');
+    const filePath = String(b.file_path || b.filePath || '');
+    if (!['work_experience_cert', 'offer_relieving_letter', 'executive_cv'].includes(docType)) return res.status(400).json({ success: false, error: 'Invalid document type' });
+    const owned = parseOwnedStoragePath(filePath);
+    if (!owned || owned.owner !== expertId) return res.status(400).json({ success: false, error: 'File path must be inside the expert\'s own folder' });
+    const docRecord = {
+      expert_id: expertId, doc_type: docType, file_path: owned.path,
+      file_name: String(b.file_name || b.fileName || 'document.pdf').slice(0, 200),
+      file_size: Math.max(0, Math.min(11 * 1024 * 1024, Number(b.file_size || b.fileSize) || 0)),
+      mime_type: 'application/pdf', status: 'pending', admin_remark: null, updated_at: new Date().toISOString()
+    };
+    const { data, error } = await supabase.from('expert_documents').upsert(docRecord, { onConflict: 'expert_id,doc_type' }).select(COLUMNS.EXPERT_DOCUMENT).single();
+    if (error) throw error;
+    res.json({ success: true, document: data });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[documents] sync-record failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the document record.' });
   }
 });
 
 // Update Expert Document Status endpoint
 app.post('/api/expert-documents/update-status', async (req, res) => {
   try {
+    // owner expert or admin only (was: no check)
+    { const g = await docAccessError(req, '', true); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     const { docId, expertId, docType, status, adminRemark } = req.body;
     if (!docId && (!expertId || !docType)) {
       return res.status(400).json({ success: false, error: 'docId or (expertId and docType) is required' });
@@ -1124,14 +1368,26 @@ app.post('/api/expert-documents/update-status', async (req, res) => {
 });
 
 // Generate Signed URL for Document Viewing (60 min expiry)
+// SECURITY: this route used to sign ANY path for ANY caller (1-hour links to private KYC files).
+// Now: a verified caller (server session or Supabase Auth token, see server/session.js) must be
+// an admin or own the folder (first path segment = one of their ids); the path must be a plain
+// "<owner>/<type>/<file>" (no traversal); links live 5 minutes (the viewer opens them at once).
+const SIGNED_URL_TTL_SECONDS = 300;
 app.get('/api/documents/signed-url', async (req, res) => {
   try {
-    const { filePath } = req.query;
-    if (!filePath) return res.status(400).json({ success: false, error: 'filePath is required' });
+    const parsed = parseOwnedStoragePath(req.query.filePath);
+    if (!parsed) return res.status(400).json({ success: false, error: 'A valid filePath is required' });
+
+    const caller = await resolveCaller(req);
+    if (!caller) return res.status(401).json({ success: false, error: 'Sign in to view documents' });
+    if (caller.role !== 'admin' && !caller.ids.has(parsed.owner)) {
+      return res.status(403).json({ success: false, error: 'You can only view your own documents' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
 
     const { data, error } = await supabase.storage
       .from('expert-documents')
-      .createSignedUrl(String(filePath), 3600);
+      .createSignedUrl(parsed.path, SIGNED_URL_TTL_SECONDS);
 
     if (error) throw error;
     res.json({ success: true, signedUrl: data.signedUrl });
@@ -1189,6 +1445,9 @@ app.post('/api/expert/profile-change', async (req, res) => {
 // Admin Action: Start Review
 app.post('/api/admin/start-review', async (req, res) => {
   try {
+    if (!(await isAuthorizedAdmin(req))) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: Admin privileges required' });
+    }
     const { expertId, adminId } = req.body;
 
     const { data, error } = await supabase
@@ -1216,15 +1475,24 @@ app.post('/api/admin/start-review', async (req, res) => {
 // Get Availability
 app.get('/api/availability', async (req, res) => {
   try {
-    const { expertId, date, status } = req.query;
+    const { expertId, date, status, from } = req.query;
     // Explicit columns, stable order, capped (paged with ?limit=&offset=, default 500).
     const aLimit = clampInt(req.query.limit, 500, 1, 1000);
     const aOffset = clampInt(req.query.offset, 0, 0, 100000);
-    let query = supabase.from('expert_availability').select(COLUMNS.AVAILABILITY);
+    // Who booked a slot (booking_id / client_*) is visible to that expert and admins only.
+    const caller = await getSessionCaller(req);
+    let full = Boolean(caller && caller.role === 'admin');
+    if (!full && caller && expertId) {
+      const exp = await fetchExpertByKeySlim(String(expertId));
+      full = Boolean(exp && (callerOwns(caller, exp.email, exp.id) || (exp.user_id && caller.ids.has(String(exp.user_id)))));
+    }
+    const PUBLIC_SLOT_COLUMNS = 'id, expert_id, availability_date, start_time, end_time, status, created_at, updated_at';
+    let query = supabase.from('expert_availability').select(full ? COLUMNS.AVAILABILITY : PUBLIC_SLOT_COLUMNS);
 
     if (expertId) query = query.eq('expert_id', expertId);
     if (date) query = query.eq('availability_date', date);
     if (status) query = query.eq('status', status);
+    if (from && /^\d{4}-\d{2}-\d{2}$/.test(String(from))) query = query.gte('availability_date', String(from)); // upcoming only (admin desk)
 
     const { data: availabilities, error } = await query
       .order('availability_date', { ascending: true })
@@ -1232,149 +1500,255 @@ app.get('/api/availability', async (req, res) => {
       .range(aOffset, aOffset + aLimit - 1);
     if (error) throw error;
 
+    // Public calendars: 5 s at the CDN (booking itself is checked atomically, so a stale view can
+    // at worst show a slot that then answers "just booked").
+    if (!full) res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=5, stale-while-revalidate=30');
     res.json({ success: true, availabilities });
   } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      let list = db.availabilities || [];
-      if (req.query.expertId) list = list.filter(a => a.expertId === req.query.expertId || a.expert_id === req.query.expertId);
-      res.json({ success: true, availabilities: list });
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
-    }
+    console.error('[availability] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load availability.' });
   }
 });
 
-// Create Availability Slot
-app.post('/api/availability', async (req, res) => {
+// ---- availability rules (PDF 7.3, 24 and E9) — same checks as the dev API in vite.config.ts ----
+function parseSlotTimeToMinutes(timeStr) {
+  if (!timeStr) return null;
+  const clean = String(timeStr).trim();
+  const m12 = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m12) {
+    let h = parseInt(m12[1], 10);
+    const min = parseInt(m12[2], 10);
+    const ampm = m12[3].toUpperCase();
+    if (ampm === 'PM' && h < 12) h += 12;
+    if (ampm === 'AM' && h === 12) h = 0;
+    return h * 60 + min;
+  }
+  const m24 = clean.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (m24) return parseInt(m24[1], 10) * 60 + parseInt(m24[2], 10);
+  return null;
+}
+
+function todayDateString() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function isSlotStartInPast(dateStr, startTime) {
+  const today = todayDateString();
+  if (dateStr < today) return true;
+  if (dateStr > today) return false;
+  const startMin = parseSlotTimeToMinutes(startTime);
+  if (startMin === null) return false;
+  const now = new Date();
+  return startMin <= now.getHours() * 60 + now.getMinutes();
+}
+
+/** 403 checks of PDF E9: clients may not manage slots; an expert only their own. Returns an error text or null. */
+// Who may manage an expert's slots (PDF 7.3 / E9): the expert themself or an admin — decided
+// from the signed session, never from requesterRole/requesterId in the body. Clients get 403.
+async function slotAuthError(req, ownerExpertId) {
+  const caller = await getSessionCaller(req);
+  if (!caller) return { status: 401, error: 'Sign in again to manage availability.' };
+  if (caller.role === 'admin') return null;
+  if (caller.role === 'client') return { status: 403, error: 'Clients are not permitted to manage availability' };
+  if (caller.ids && caller.ids.has(String(ownerExpertId))) return null;
+  const { data: exp } = await supabase.from('experts').select('email').eq('id', String(ownerExpertId)).maybeSingle();
+  if (exp && String(exp.email || '').toLowerCase() === caller.email) return null;
+  return { status: 403, error: 'Experts can only manage their own availability' };
+}
+
+/** Validates one slot; returns an error string or null. */
+async function validateNewSlot(expertId, date, start, end, ignoreId) {
+  if (!expertId || !date || !start || !end) return 'expertId, availabilityDate, startTime, and endTime are required';
+  if (String(date) < todayDateString()) return 'Cannot configure availability for past dates';
+  const s = parseSlotTimeToMinutes(start), e = parseSlotTimeToMinutes(end);
+  if (s === null || e === null) return 'Invalid time format';
+  if (s >= e) return 'Start time must be strictly before end time';
+  if (isSlotStartInPast(String(date), start)) return 'Cannot create time slot that has already passed today';
+  const { data: same } = await supabase.from('expert_availability').select('id')
+    .eq('expert_id', String(expertId)).eq('availability_date', String(date)).eq('start_time', String(start)).eq('end_time', String(end)).limit(2);
+  if (Array.isArray(same) && same.some((x) => x.id !== ignoreId)) return 'Duplicate time slot already exists for this expert and date';
+  return null;
+}
+const newSlotId = () => `avail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+
+// Create Availability Slot (PDF E9: 400 missing / past / order / duplicate, 401/403 role & owner)
+app.post('/api/availability', rateLimit('availability', 120, 60_000), async (req, res) => {
   try {
-    const slotData = req.body;
-    const dbPayload = {
-      id: slotData.id || `avail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      expert_id: slotData.expert_id || slotData.expertId,
-      availability_date: slotData.availability_date || slotData.availabilityDate,
-      start_time: slotData.start_time || slotData.startTime,
-      end_time: slotData.end_time || slotData.endTime,
-      status: slotData.status || 'AVAILABLE',
-      booking_id: slotData.booking_id || slotData.bookingId || null,
-      client_id: slotData.client_id || slotData.clientId || null,
-      client_name: slotData.client_name || slotData.clientName || null
-    };
-
-    const { data: slot, error } = await supabase
-      .from('expert_availability')
-      .upsert(dbPayload)
-      .select()
-      .single();
-
-    if (error) throw error;
+    const b = req.body || {};
+    const expertId = String(b.expert_id || b.expertId || '');
+    const date = b.availability_date || b.availabilityDate;
+    const start = b.start_time || b.startTime;
+    const end = b.end_time || b.endTime;
+    if (!expertId || !date || !start || !end) return res.status(400).json({ success: false, error: 'expertId, availabilityDate, startTime, and endTime are required' });
+    const auth = await slotAuthError(req, expertId);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    const invalid = await validateNewSlot(expertId, date, start, end);
+    if (invalid) return res.status(400).json({ success: false, error: invalid });
+    // insert (never upsert): an existing slot — possibly BOOKED — can never be overwritten from here
+    const { data: slot, error } = await supabase.from('expert_availability')
+      .insert({ id: newSlotId(), expert_id: expertId, availability_date: date, start_time: start, end_time: end, status: 'AVAILABLE' })
+      .select().single();
+    if (error) {
+      if (error.code === '23505') return res.status(400).json({ success: false, error: 'Duplicate time slot already exists for this expert and date' });
+      throw error;
+    }
     res.json({ success: true, availability: slot });
   } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const list = db.availabilities || [];
-      const nowIso = new Date().toISOString();
-      const newSlot = {
-        id: req.body.id || `avail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        expertId: req.body.expertId || req.body.expert_id,
-        availabilityDate: req.body.availabilityDate || req.body.availability_date,
-        startTime: req.body.startTime || req.body.start_time,
-        endTime: req.body.endTime || req.body.end_time,
-        status: req.body.status || 'AVAILABLE',
-        bookingId: req.body.bookingId || null,
-        clientId: req.body.clientId || null,
-        clientName: req.body.clientName || null,
-        createdAt: req.body.createdAt || nowIso,
-        updatedAt: nowIso
-      };
-      list.push(newSlot);
-      db.availabilities = list;
-      fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
-      res.json({ success: true, availability: newSlot });
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
-    }
+    console.error('[availability] create failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the slot. Please try again.' });
   }
 });
 
-// Update Availability Slot
-app.put('/api/availability/:id', async (req, res) => {
+// Batch create (PDF 7.3 / E9 "Standard day"): validates each slot, ONE bulk insert, reports per slot.
+app.post('/api/availability/batch', rateLimit('availability', 120, 60_000), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const expertId = String(b.expertId || b.expert_id || '');
+    const slots = Array.isArray(b.slots) ? b.slots.slice(0, 50) : [];
+    if (!expertId || !slots.length) return res.status(400).json({ success: false, error: 'expertId and a non-empty slots array are required' });
+    const auth = await slotAuthError(req, expertId);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    const rows = []; const rejected = []; const seen = new Set();
+    for (const s of slots) {
+      const date = s.availabilityDate || s.availability_date || b.availabilityDate;
+      const start = s.startTime || s.start_time; const end = s.endTime || s.end_time;
+      const key = `${date}|${start}|${end}`;
+      const invalid = seen.has(key) ? 'Duplicate in request' : await validateNewSlot(expertId, date, start, end);
+      seen.add(key);
+      if (invalid) rejected.push({ date, startTime: start, endTime: end, error: invalid });
+      else rows.push({ id: newSlotId() + rows.length, expert_id: expertId, availability_date: date, start_time: start, end_time: end, status: 'AVAILABLE' });
+    }
+    let created = [];
+    if (rows.length) {
+      const { data, error } = await supabase.from('expert_availability').insert(rows).select();
+      if (error) throw error;
+      created = data || [];
+    }
+    res.json({ success: true, created, rejected, addedCount: created.length });
+  } catch (err) {
+    console.error('[availability] batch failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the slots. Please try again.' });
+  }
+});
+
+// Update Availability Slot (times or AVAILABLE <-> DISABLED). A BOOKED slot cannot be modified.
+app.put(['/api/availability/:id', '/api/availability/:id/patch'], async (req, res) => handleSlotUpdate(req, res));
+app.patch('/api/availability/:id', async (req, res) => handleSlotUpdate(req, res));
+async function handleSlotUpdate(req, res) {
   try {
     const { id } = req.params;
-    const updateData = req.body;
-    const dbPayload = {
-      updated_at: new Date().toISOString()
-    };
-    if (updateData.expertId || updateData.expert_id) dbPayload.expert_id = updateData.expertId || updateData.expert_id;
-    if (updateData.availabilityDate || updateData.availability_date) dbPayload.availability_date = updateData.availabilityDate || updateData.availability_date;
-    if (updateData.startTime || updateData.start_time) dbPayload.start_time = updateData.startTime || updateData.start_time;
-    if (updateData.endTime || updateData.end_time) dbPayload.end_time = updateData.endTime || updateData.end_time;
-    if (updateData.status) dbPayload.status = updateData.status;
-
-    const { data: slot, error } = await supabase
-      .from('expert_availability')
-      .update(dbPayload)
-      .eq('id', id)
-      .select()
-      .single();
-
-    if (error) throw error;
-    res.json({ success: true, availability: slot });
-  } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const list = db.availabilities || [];
-      const idx = list.findIndex(a => a.id === req.params.id);
-      if (idx !== -1) {
-        list[idx] = {
-          ...list[idx],
-          ...req.body,
-          id: req.params.id,
-          updatedAt: new Date().toISOString()
-        };
-        db.availabilities = list;
-        fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
-        return res.json({ success: true, availability: list[idx] });
-      }
-      res.status(404).json({ success: false, error: 'Availability slot not found' });
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
+    const u = req.body || {};
+    const { data: slot } = await supabase.from('expert_availability').select('id, expert_id, availability_date, start_time, end_time, status').eq('id', id).maybeSingle();
+    if (!slot) return res.status(404).json({ success: false, error: 'Availability slot not found' });
+    const auth = await slotAuthError(req, slot.expert_id);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    if (slot.status === 'BOOKED') return res.status(409).json({ success: false, code: 'slot_booked', error: 'Booked slots cannot be modified directly' });
+    const patch = {};
+    const date = u.availabilityDate || u.availability_date;
+    const start = u.startTime || u.start_time;
+    const end = u.endTime || u.end_time;
+    if (date || start || end) {
+      const invalid = await validateNewSlot(slot.expert_id, date || slot.availability_date, start || slot.start_time, end || slot.end_time, slot.id);
+      if (invalid) return res.status(400).json({ success: false, error: invalid });
+      if (date) patch.availability_date = date;
+      if (start) patch.start_time = start;
+      if (end) patch.end_time = end;
     }
+    if (u.status !== undefined) {
+      if (!['AVAILABLE', 'DISABLED'].includes(String(u.status))) return res.status(400).json({ success: false, error: 'status must be AVAILABLE or DISABLED (bookings set BOOKED)' });
+      patch.status = String(u.status);
+    }
+    if (!Object.keys(patch).length) return res.status(400).json({ success: false, error: 'Nothing to update' });
+    // the status guard is repeated in the WHERE clause, so a booking that lands in between wins
+    const { data, error } = await supabase.from('expert_availability').update(patch).eq('id', id).neq('status', 'BOOKED').select();
+    if (error) throw error;
+    if (!data || !data.length) return res.status(409).json({ success: false, code: 'slot_booked', error: 'Booked slots cannot be modified directly' });
+    res.json({ success: true, availability: data[0] });
+  } catch (err) {
+    console.error('[availability] update failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not update the slot. Please try again.' });
   }
-});
+}
 
-// Delete Availability Slot
+// Delete Availability Slot: owner or admin; a BOOKED slot cannot be deleted (409).
 app.delete('/api/availability/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { error } = await supabase
-      .from('expert_availability')
-      .delete()
-      .eq('id', id);
-
+    const { data: slot } = await supabase.from('expert_availability').select('id, expert_id, status').eq('id', id).maybeSingle();
+    if (!slot) return res.status(404).json({ success: false, error: 'Availability slot not found' });
+    const auth = await slotAuthError(req, slot.expert_id);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    if (slot.status === 'BOOKED') return res.status(409).json({ success: false, code: 'slot_booked', error: 'Booked slots cannot be deleted while active' });
+    const { data, error } = await supabase.from('expert_availability').delete().eq('id', id).neq('status', 'BOOKED').select('id');
     if (error) throw error;
+    if (!data || !data.length) return res.status(409).json({ success: false, code: 'slot_booked', error: 'Booked slots cannot be deleted while active' });
     res.json({ success: true });
   } catch (err) {
-    try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const list = db.availabilities || [];
-      db.availabilities = list.filter(a => a.id !== req.params.id);
-      fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
-      res.json({ success: true });
-    } catch {
-      res.status(500).json({ success: false, error: err.message });
+    console.error('[availability] delete failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not delete the slot. Please try again.' });
+  }
+});
+
+// Cancel a booked slot (PDF E9 /cancel): back to AVAILABLE atomically. Owner expert or admin.
+app.post('/api/availability/cancel', async (req, res) => {
+  try {
+    const { slotId, reason } = req.body || {};
+    if (!slotId) return res.status(400).json({ success: false, error: 'slotId is required' });
+    const { data: slot } = await supabase.from('expert_availability').select('id, expert_id, status').eq('id', String(slotId)).maybeSingle();
+    if (!slot) return res.status(404).json({ success: false, error: 'Availability slot not found' });
+    const auth = await slotAuthError(req, slot.expert_id);
+    if (auth) return res.status(auth.status).json({ success: false, error: auth.error });
+    if (slot.status !== 'BOOKED') return res.status(409).json({ success: false, error: `Slot is not booked (status: ${slot.status})` });
+    const { data, error } = await supabase.rpc('cancel_availability', { p_id: String(slotId), p_reason: String(reason || 'Cancelled by user').slice(0, 300) });
+    if (error) {
+      if (!isMissingFunction(error)) throw error;
+      if (!legacyMoneyPathsAllowed()) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Cancelling is unavailable until database migration 20261126_02 is installed.' });
+      const upd = await supabase.from('expert_availability').update({ status: 'AVAILABLE', booking_id: null, client_id: null, client_name: null }).eq('id', String(slotId)).eq('status', 'BOOKED').select();
+      if (upd.error) throw upd.error;
+      return res.json({ success: true, availability: upd.data?.[0] || null });
     }
+    res.json({ success: true, availability: Array.isArray(data) ? data[0] : data });
+  } catch (err) {
+    console.error('[availability] cancel failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not cancel the slot. Please try again.' });
   }
 });
 
 // Book Availability Slot
-app.post('/api/availability/book', async (req, res) => {
+app.post('/api/availability/book', rateLimit('booking', 20, 60_000), async (req, res) => {
   try {
-    const { slotId, bookingId, clientId, clientName } = req.body;
+    // (legacy two-step path; the app now uses POST /api/bookings/checkout). Session required and
+    // the client id comes from the session, not the body.
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { slotId, bookingId, clientName, expertId, date } = req.body || {};
+    const clientId = caller.role === 'admin' && req.body?.clientId ? String(req.body.clientId) : ([...caller.ids][0] || caller.email);
+
+    // PDF E4 order of checks: 400 slotId missing; 404 not found; 400 expert / date mismatch;
+    // 409 not AVAILABLE; otherwise the atomic AVAILABLE -> BOOKED update below.
+    if (!slotId) {
+      return res.status(400).json({ success: false, error: 'slotId is required for booking' });
+    }
+    const { data: currentSlot, error: lookupErr } = await supabase
+      .from('expert_availability')
+      .select('id, expert_id, availability_date, status')
+      .eq('id', String(slotId))
+      .maybeSingle();
+    if (!lookupErr) {
+      if (!currentSlot) {
+        return res.status(404).json({ success: false, error: 'Availability slot not found' });
+      }
+      if (expertId && String(currentSlot.expert_id) !== String(expertId)) {
+        return res.status(400).json({ success: false, error: 'Availability slot does not belong to the specified expert' });
+      }
+      if (date && String(currentSlot.availability_date) !== String(date)) {
+        return res.status(400).json({ success: false, error: 'Availability slot date does not match the booking date' });
+      }
+      if (currentSlot.status !== 'AVAILABLE') {
+        return res.status(409).json({ success: false, error: `Availability slot is no longer available (current status: ${currentSlot.status})` });
+      }
+    }
 
     const { data: slot, error } = await supabase
       .from('expert_availability')
@@ -1403,7 +1777,17 @@ app.post('/api/availability/book', async (req, res) => {
 // Release Availability Slot (Undo lock on failed booking)
 app.post('/api/availability/release', async (req, res) => {
   try {
-    const { slotId, bookingId } = req.body;
+    // only the client who holds the slot, the slot's expert, or an admin may release it
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { slotId, bookingId } = req.body || {};
+    if (slotId && caller.role !== 'admin') {
+      const { data: held } = await supabase.from('expert_availability').select('expert_id, client_id').eq('id', String(slotId)).maybeSingle();
+      if (held && !(caller.ids.has(String(held.client_id)) || caller.ids.has(String(held.expert_id)) || caller.email === String(held.client_id || '').toLowerCase())) {
+        const auth = await slotAuthError(req, held.expert_id);
+        if (auth) return res.status(403).json({ success: false, error: 'Not allowed to release this slot' });
+      }
+    }
     if (!slotId) {
       return res.status(400).json({ success: false, error: 'slotId is required' });
     }
@@ -1448,313 +1832,191 @@ function calculateReviewAggregate(reviewsList) {
   return { avgRating: avg, reviewCount: valid.length };
 }
 
-// Helper: Find all reviews matching an expert from db.json and Supabase
-async function getExpertReviewsFromStores(expertId, expertEmail, expertName) {
-  const normId = (expertId || '').toLowerCase().trim();
-  const normEmail = (expertEmail || '').toLowerCase().trim();
-  const normName = (expertName || '').toLowerCase().trim();
-
-  let allReviews = [];
-
-  // Try Supabase reviews table first
+// ============================================================
+// REVIEWS (PDF 6.4 / 7.6 / 9.5 / E6) — table public.reviews (migration 20261126_01).
+// Client rates their own COMPLETED session → pending + hidden. Admin approves (visible to expert)
+// or deletes. Experts and the public only ever see approved reviews; ratings count approved only.
+// ============================================================
+const REVIEW_COLS = 'id, expert_id, expert_email, expert_name, client_id, client_email, client_name, session_id, rating, comment, status, visible_to_expert, featured_on_landing, approved_at, created_at';
+function toApiReview(r) {
+  if (!r) return r;
+  return {
+    ...r,
+    expertId: r.expert_id, expertEmail: r.expert_email, expertName: r.expert_name,
+    clientId: r.client_id, clientEmail: r.client_email, clientName: r.client_name,
+    sessionId: r.session_id, visibleToExpert: r.visible_to_expert, featuredOnLanding: r.featured_on_landing,
+    date: String(r.created_at || '').slice(0, 10)
+  };
+}
+function expertReviewFilter(q, expertId, expertEmail) {
+  const fId = safeKey(expertId); const fEmail = safeEmail(expertEmail);
+  if (fId && fEmail) return q.or(`expert_id.eq.${fId},expert_email.eq.${fEmail}`);
+  if (fId) return q.eq('expert_id', fId);
+  if (fEmail) return q.eq('expert_email', fEmail);
+  return null;
+}
+async function approvedExpertReviews(expertId, expertEmail, limit = 50) {
+  const q = expertReviewFilter(supabase.from('reviews').select(REVIEW_COLS).eq('visible_to_expert', true), expertId, expertEmail);
+  if (!q) return [];
+  const { data, error } = await q.order('created_at', { ascending: false }).limit(limit);
+  if (error) throw error;
+  return data || [];
+}
+async function completedSessionsCount(expertId) {
+  if (!expertId) return 0;
+  const { count } = await supabase.from('bookings').select('id', { count: 'exact', head: true }).eq('expert_id', String(expertId)).eq('status', 'completed');
+  return count || 0;
+}
+/** Recompute experts.rating / total_sessions from APPROVED reviews only. */
+async function recomputeExpertRating(expertId, expertEmail) {
   try {
-    // NOTE: the `reviews` table does not exist in the database yet (404) — see EGRESS_FIX_GUIDE.md.
-    let query = supabase.from('reviews').select(COLUMNS.REVIEW);
-    if (expertId) query = query.or(`expert_id.eq.${expertId},expert_email.ilike.${expertEmail || expertId}`);
-    const { data: sbRevs, error } = await query.order('created_at', { ascending: false }).limit(500);
-    if (!error && Array.isArray(sbRevs)) {
-      allReviews = sbRevs;
-    }
-  } catch {}
-
-  // Merge with db.json reviews and db.kv.app_platform_reviews
-  try {
-    const dbPath = path.resolve(__dirname, 'db.json');
-    if (fs.existsSync(dbPath)) {
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const localRevs = [
-        ...(Array.isArray(db.reviews) ? db.reviews : []),
-        ...(Array.isArray(db.kv?.app_platform_reviews) ? db.kv.app_platform_reviews : [])
-      ];
-
-      const seenIds = new Set(allReviews.map(r => r.id));
-      for (const r of localRevs) {
-        if (!r || !r.id || seenIds.has(r.id)) continue;
-        const rId = (r.expert_id || r.expertId || '').toLowerCase().trim();
-        const rEmail = (r.expert_email || r.expertEmail || '').toLowerCase().trim();
-        const rName = (r.expert_name || r.expertName || '').toLowerCase().trim();
-
-        const match = (normId && rId && normId === rId) ||
-                      (normEmail && rEmail && normEmail === rEmail) ||
-                      (normName && rName && (normName === rName || normName.includes(rName) || rName.includes(normName)));
-
-        if (match) {
-          allReviews.push(r);
-          seenIds.add(r.id);
-        }
-      }
-    }
-  } catch {}
-
-  return allReviews;
+    const q = expertReviewFilter(supabase.from('reviews').select('rating').eq('visible_to_expert', true), expertId, expertEmail);
+    if (!q) return;
+    const { data } = await q.limit(5000);
+    const agg = calculateReviewAggregate(data || []);
+    const sessions = await completedSessionsCount(expertId);
+    const upd = { rating: agg.avgRating, total_sessions: sessions };
+    if (expertId) await supabase.from('experts').update(upd).eq('id', String(expertId));
+    else if (expertEmail) await supabase.from('experts').update(upd).eq('email', String(expertEmail).toLowerCase());
+    clearMemo('experts');
+  } catch (err) { console.warn('[reviews] rating recompute failed:', err.message); }
 }
 
-// Helper: Count completed sessions for an expert
-async function getExpertCompletedSessionsCount(expertId, expertEmail, expertName) {
-  const normId = (expertId || '').toLowerCase().trim();
-  const normEmail = (expertEmail || '').toLowerCase().trim();
-  const normName = (expertName || '').toLowerCase().trim();
-
-  const completedSessionIds = new Set();
-
-  // 1. Any session with a verified client review is completed by definition
-  try {
-    const reviews = await getExpertReviewsFromStores(expertId, expertEmail, expertName);
-    reviews.forEach(r => {
-      const sId = r.sessionId || r.session_id;
-      if (sId) completedSessionIds.add(String(sId).trim());
-    });
-  } catch {}
-
-  // 2. Check Supabase bookings
-  try {
-    let query = supabase.from('bookings').select('id, status');
-    if (expertId) query = query.eq('expert_id', expertId);
-    const { data: bData } = await query;
-    if (Array.isArray(bData)) {
-      bData.forEach(b => {
-        if (b.status?.toLowerCase() === 'completed') completedSessionIds.add(b.id);
-      });
-    }
-  } catch {}
-
-  // 2. Check db.json bookings, availabilities, and kv sessions
-  try {
-    const dbPath = path.resolve(__dirname, 'db.json');
-    if (fs.existsSync(dbPath)) {
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-
-      if (Array.isArray(db.bookings)) {
-        db.bookings.forEach(b => {
-          if (!b || !b.id) return;
-          const bId = (b.expertId || b.expert_id || '').toLowerCase().trim();
-          const bEmail = (b.expertEmail || b.expert_email || '').toLowerCase().trim();
-          const bName = (b.expertName || b.expert || '').toLowerCase().trim();
-          const match = (normId && bId && normId === bId) ||
-                        (normEmail && bEmail && normEmail === bEmail) ||
-                        (normName && bName && (normName === bName || normName.includes(bName) || bName.includes(normName)));
-          if (match && (b.status?.toLowerCase() === 'completed' || b.completed)) {
-            completedSessionIds.add(b.id);
-          }
-        });
-      }
-
-      if (db.kv && typeof db.kv === 'object') {
-        Object.keys(db.kv).forEach(k => {
-          if (k.startsWith('expert_accepted_sessions_') || k.startsWith('client_upcoming_')) {
-            const arr = db.kv[k];
-            if (Array.isArray(arr)) {
-              arr.forEach(s => {
-                if (!s || !s.id) return;
-                const isCompleted = s.status === 'Completed' || s.completed === true || s.status === 'COMPLETED';
-                if (!isCompleted) return;
-                const sId = (s.expertId || '').toLowerCase().trim();
-                const sEmail = (s.expertEmail || '').toLowerCase().trim();
-                const sName = (s.expert || s.expertName || '').toLowerCase().trim();
-                const match = (normId && sId && normId === sId) ||
-                              (normEmail && sEmail && normEmail === sEmail) ||
-                              (normName && sName && (normName === sName || normName.includes(sName) || sName.includes(normName)));
-                if (match) {
-                  completedSessionIds.add(s.id);
-                }
-              });
-            }
-          }
-        });
-      }
-    }
-  } catch {}
-
-  return completedSessionIds.size;
-}
-
-// Get Reviews
+// Public / expert view: approved reviews + aggregate (?featured=1 → landing testimonials)
 app.get('/api/reviews', async (req, res) => {
   try {
-    const { expertId, expertEmail, expertName } = req.query;
-    const reviews = await getExpertReviewsFromStores(expertId, expertEmail, expertName);
+    const { expertId, expertEmail, featured } = req.query;
+    if (featured) {
+      const { data, error } = await supabase.from('reviews').select(REVIEW_COLS).eq('featured_on_landing', true).eq('visible_to_expert', true).order('created_at', { ascending: false }).limit(12);
+      if (error) throw error;
+      res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+      return res.json({ success: true, reviews: (data || []).map(toApiReview) });
+    }
+    const reviews = await approvedExpertReviews(expertId, expertEmail);
     const { avgRating, reviewCount } = calculateReviewAggregate(reviews);
-    const completedConsultations = await getExpertCompletedSessionsCount(expertId, expertEmail, expertName);
-
-    res.json({
-      success: true,
-      reviews,
-      avgRating,
-      reviewCount,
-      completedConsultations
-    });
+    const completedConsultations = await completedSessionsCount(expertId);
+    res.json({ success: true, reviews: reviews.map(toApiReview), avgRating, reviewCount, completedConsultations });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[reviews] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load reviews.' });
   }
 });
 
-// Get Live Review Stats for an Expert
 app.get('/api/reviews/stats', async (req, res) => {
   try {
-    const { expertId, expertEmail, expertName } = req.query;
-    const reviews = await getExpertReviewsFromStores(expertId, expertEmail, expertName);
+    const { expertId, expertEmail } = req.query;
+    const reviews = await approvedExpertReviews(expertId, expertEmail, 5000);
     const { avgRating, reviewCount } = calculateReviewAggregate(reviews);
-    const completedConsultations = await getExpertCompletedSessionsCount(expertId, expertEmail, expertName);
-
-    res.json({
-      success: true,
-      avgRating,
-      reviewCount,
-      completedConsultations
-    });
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
+    res.json({ success: true, avgRating, reviewCount, completedConsultations: await completedSessionsCount(expertId) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Could not load review stats.' });
   }
 });
 
-// Submit Client Review for a Completed Consultation Session
-app.post('/api/reviews', async (req, res) => {
+// Client submits a rating for their own completed session (PDF E6 steps 1-4)
+app.post('/api/reviews', rateLimit('reviews', 20, 60_000), async (req, res) => {
   try {
-    const {
-      expertId,
-      expertEmail,
-      expertName,
-      clientId,
-      clientEmail,
-      clientName,
-      sessionId,
-      rating,
-      comment
-    } = req.body;
-
-    const numRating = Number(rating);
-    if (isNaN(numRating) || numRating < 1 || numRating > 5) {
-      return res.status(400).json({ success: false, error: 'Rating must be a number between 1 and 5' });
-    }
-
-    if (!sessionId) {
-      return res.status(400).json({ success: false, error: 'Completed session ID is required to submit a review' });
-    }
-
-    const normSessionId = String(sessionId).trim();
-    const normClientEmail = String(clientEmail || clientId || '').toLowerCase().trim();
-
-    // 1. Check for duplicate review for this session by this client
-    const existingReviews = await getExpertReviewsFromStores(expertId, expertEmail, expertName);
-    const isDuplicate = existingReviews.some(r => {
-      const sId = String(r.sessionId || r.session_id || '').trim();
-      const cEmail = String(r.clientEmail || r.client_email || r.clientId || r.client_id || '').toLowerCase().trim();
-      return sId === normSessionId && (cEmail === normClientEmail || !cEmail);
-    });
-
-    if (isDuplicate) {
-      return res.status(400).json({
-        success: false,
-        error: 'A review has already been submitted for this consultation session.'
-      });
-    }
-
-    // 2. Build review record
-    const reviewId = `rev-${Date.now()}`;
-    const newReview = {
-      id: reviewId,
-      expert_id: expertId || '',
-      expert_email: expertEmail || '',
-      expert_name: expertName || '',
-      client_id: clientId || '',
-      client_email: clientEmail || '',
-      client_name: clientName || 'Corporate Client',
-      session_id: normSessionId,
-      rating: Math.round(numRating),
-      comment: (comment || '').trim(),
-      created_at: new Date().toISOString(),
-      date: new Date().toISOString().split('T')[0],
-      status: 'approved',
-      visibleToExpert: true,
-      featuredOnLanding: false
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { sessionId, rating, comment } = req.body || {};
+    const numRating = Math.round(Number(rating));
+    if (!Number.isFinite(numRating) || numRating < 1 || numRating > 5) return res.status(400).json({ success: false, error: 'Rating must be a number between 1 and 5' });
+    const text = String(comment || '').trim();
+    if (!text) return res.status(400).json({ success: false, error: 'Please enter review comments.' });
+    if (!sessionId) return res.status(400).json({ success: false, error: 'Completed session ID is required to submit a review' });
+    const { data: bk } = await supabase.from('bookings').select('id, client_id, client_email, client_name, expert_id, expert_email, expert_name, status').eq('id', String(sessionId)).maybeSingle();
+    if (!bk) return res.status(404).json({ success: false, error: 'Session not found' });
+    if (caller.role !== 'admin' && !callerOwns(caller, bk.client_email, bk.client_id)) return res.status(403).json({ success: false, error: 'You can only review your own sessions.' });
+    if (String(bk.status).toLowerCase() !== 'completed') return res.status(409).json({ success: false, code: 'not_completed', error: 'You can rate a session after it is completed.' });
+    const row = {
+      id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      expert_id: bk.expert_id || '', expert_email: String(bk.expert_email || '').toLowerCase(), expert_name: bk.expert_name || '',
+      client_id: bk.client_id || '', client_email: String(bk.client_email || caller.email).toLowerCase(), client_name: String(req.body.clientName || bk.client_name || '').slice(0, 120),
+      session_id: bk.id, rating: numRating, comment: text.slice(0, 4000), status: 'pending', visible_to_expert: false, featured_on_landing: false
     };
-
-    // 3. Save to Supabase reviews table if available
-    try {
-      await supabase.from('reviews').insert(newReview);
-    } catch (sbErr) {
-      console.warn('[REVIEWS] Supabase table note:', sbErr.message);
+    const { data, error } = await supabase.from('reviews').insert(row).select(REVIEW_COLS).single();
+    if (error) {
+      if (error.code === '23505') return res.status(409).json({ success: false, code: 'duplicate', error: 'A review has already been submitted for this consultation session.' });
+      throw error;
     }
-
-    // 4. Save to db.json (db.reviews and db.kv.app_platform_reviews)
-    const dbPath = path.resolve(__dirname, 'db.json');
-    let db = {};
-    if (fs.existsSync(dbPath)) {
-      db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-    }
-
-    if (!Array.isArray(db.reviews)) db.reviews = [];
-    db.reviews.unshift(newReview);
-
-    if (!db.kv) db.kv = {};
-    if (!Array.isArray(db.kv.app_platform_reviews)) db.kv.app_platform_reviews = [];
-    db.kv.app_platform_reviews.unshift({
-      ...newReview,
-      expertName: expertName || newReview.expert_name,
-      expertEmail: expertEmail || newReview.expert_email,
-      clientName: clientName || newReview.client_name,
-      clientEmail: clientEmail || newReview.client_email,
-      sessionId: normSessionId
-    });
-
-    // 5. Calculate new dynamic aggregate
-    const allExpertReviews = [...existingReviews, newReview];
-    const { avgRating, reviewCount } = calculateReviewAggregate(allExpertReviews);
-    let completedConsultations = await getExpertCompletedSessionsCount(expertId, expertEmail, expertName);
-    if (completedConsultations === 0) completedConsultations = 1; // session was completed
-
-    // 6. Update expert in db.json
-    if (Array.isArray(db.experts)) {
-      db.experts.forEach(exp => {
-        const matches = (expertId && exp.id === expertId) ||
-                        (expertEmail && exp.email?.toLowerCase().trim() === expertEmail.toLowerCase().trim()) ||
-                        (expertName && exp.name?.toLowerCase().trim() === expertName.toLowerCase().trim());
-        if (matches) {
-          exp.rating = avgRating;
-          exp.sessions = completedConsultations;
-          exp.total_sessions = completedConsultations;
-        }
-      });
-    }
-
-    fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf8');
-
-    // 7. Update expert in Supabase
-    try {
-      if (expertId) {
-        await supabase
-          .from('experts')
-          .update({ rating: avgRating, total_sessions: completedConsultations })
-          .eq('id', expertId);
-      } else if (expertEmail) {
-        await supabase
-          .from('experts')
-          .update({ rating: avgRating, total_sessions: completedConsultations })
-          .ilike('email', expertEmail);
-      }
-    } catch (sbUpdateErr) {
-      console.warn('[REVIEWS] Supabase expert rating update note:', sbUpdateErr.message);
-    }
-
-    res.json({
-      success: true,
-      review: newReview,
-      avgRating,
-      reviewCount,
-      completedConsultations
-    });
+    // admin bell: "needs moderation" (PDF 6.4)
+    supabase.from('notifications').insert({ user_id: 'admin', user_role: 'admin', target: 'admin', type: 'review', title: 'New Client Review Awaiting Moderation',
+      message: `${row.client_name || 'A client'} rated ${row.expert_name || 'an expert'} ${numRating}★.`, link: 'owner', is_read: false }).then(() => {}, () => {});
+    res.json({ success: true, review: toApiReview(data) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[reviews] submit failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save your review. Please try again.' });
+  }
+});
+
+// ---- Admin moderation desk (PDF 9.5) ----
+async function requireAdmin(req, res) {
+  const caller = await requireCaller(req, res);
+  if (!caller) return null;
+  if (caller.role !== 'admin') { res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' }); return null; }
+  return caller;
+}
+app.get('/api/admin/reviews', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    let q = supabase.from('reviews').select(REVIEW_COLS).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit);
+    if (req.query.status === 'pending' || req.query.status === 'approved') q = q.eq('status', req.query.status);
+    if (req.query.before) q = q.lt('created_at', String(req.query.before));
+    const [{ data, error }, pending] = await Promise.all([
+      q,
+      supabase.from('reviews').select('id', { count: 'exact', head: true }).eq('status', 'pending')
+    ]);
+    if (error) throw error;
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, reviews: (data || []).map(toApiReview), pendingCount: pending.count || 0, nextBefore: data && data.length === limit ? data[data.length - 1].created_at : null });
+  } catch (err) {
+    console.error('[reviews] admin list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load reviews.' });
+  }
+});
+app.patch('/api/admin/reviews/:id', async (req, res) => {
+  try {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    const { visibleToExpert, featuredOnLanding } = req.body || {};
+    const { data: cur } = await supabase.from('reviews').select(REVIEW_COLS).eq('id', req.params.id).maybeSingle();
+    if (!cur) return res.status(404).json({ success: false, error: 'Review not found' });
+    const patch = {};
+    if (typeof visibleToExpert === 'boolean') {
+      patch.visible_to_expert = visibleToExpert;
+      patch.status = visibleToExpert ? 'approved' : 'pending';
+      patch.approved_at = visibleToExpert ? new Date().toISOString() : null;
+      patch.approved_by = visibleToExpert ? admin.email : null;
+    }
+    if (typeof featuredOnLanding === 'boolean') patch.featured_on_landing = featuredOnLanding;
+    if (!Object.keys(patch).length) return res.status(400).json({ success: false, error: 'Nothing to update' });
+    const { data, error } = await supabase.from('reviews').update(patch).eq('id', cur.id).select(REVIEW_COLS).single();
+    if (error) throw error;
+    if (typeof visibleToExpert === 'boolean' && visibleToExpert !== cur.visible_to_expert) {
+      await recomputeExpertRating(cur.expert_id, cur.expert_email);
+      if (visibleToExpert) {
+        await supabase.from('notifications').insert({ user_id: cur.expert_email || cur.expert_id, user_role: 'expert', target: 'expert', type: 'review',
+          title: 'Client Review Approved & Published!', message: `${cur.client_name || 'A client'}'s ${cur.rating}★ review is now on your profile.`, link: 'expert', is_read: false }).then(() => {}, () => {});
+      }
+    }
+    res.json({ success: true, review: toApiReview(data) });
+  } catch (err) {
+    console.error('[reviews] moderation failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not update the review.' });
+  }
+});
+app.delete('/api/admin/reviews/:id', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const { data, error } = await supabase.from('reviews').delete().eq('id', req.params.id).select('expert_id, expert_email, visible_to_expert');
+    if (error) throw error;
+    if (!data || !data.length) return res.status(404).json({ success: false, error: 'Review not found' });
+    if (data[0].visible_to_expert) await recomputeExpertRating(data[0].expert_id, data[0].expert_email);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Could not delete the review.' });
   }
 });
 
@@ -1767,12 +2029,108 @@ app.post('/api/reviews', async (req, res) => {
 // PROJECT REVIEWS — read routes (egress-safe)
 // ------------------------------------------------------------
 // - LIST (no ?id): summary columns only (no chat / activity_timeline / proposed_times),
-//   plus a chat_count, paged with ?limit= (max 20) & ?offset=. Response has hasMore/nextOffset.
+//   plus a chat_count, paged with ?limit= (max 50) & ?offset=. Response has hasMore/nextOffset.
 // - ONE (?id=…): the full row, only when a review is opened.
 // - /activity: the latest N audit events, computed in the database.
 // Rows include camelCase copies of each field (projectReviewId, clientName…) because the
 // screens read camelCase names.
 // ============================================================
+// ============================================================
+// PROJECT REVIEW AUTHORIZATION (PDF 8 endpoint table "Who" column; section 14 risk).
+// One guard for every /api/project-reviews route: the caller comes from the signed session and
+// the side (client / expert / admin) from the review row. Role / sender / responder fields in the
+// body are overwritten with the verified side, so they can no longer be spoofed.
+// ============================================================
+const PR_ACTION_SIDE = {
+  respond: 'expert', pay: 'client', 'submit-project': 'client', chat: 'either',
+  'propose-time': 'either', 'respond-time': 'either', 'send-meet-link': 'expert',
+  'complete-meeting': 'expert', 'complete-review': 'expert', archive: 'either'
+};
+async function prSideFor(caller, reviewId) {
+  const { data: row } = await supabase.from('project_reviews').select('client_id, client_email, expert_id, expert_email').eq('project_review_id', String(reviewId)).maybeSingle();
+  if (!row) return { row: null, side: null };
+  if (caller.role === 'admin') return { row, side: 'admin' };
+  if (callerOwns(caller, row.expert_email, row.expert_id)) return { row, side: 'expert' };
+  if (callerOwns(caller, row.client_email, row.client_id)) return { row, side: 'client' };
+  return { row, side: null };
+}
+app.use('/api/project-reviews', async (req, res, next) => {
+  try {
+    const parts = req.path.split('/').filter(Boolean); // e.g. ['pr-123', 'chat']
+    if (req.method === 'GET' && parts[0] === 'pricing') return next();           // public price list
+    if (req.method === 'POST' && parts[0] === 'pricing') return next();          // route checks owner/admin
+    if (parts[0] === 'platform-fee') return next();                              // alias route checks admin
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    req.prCaller = caller;
+    if (parts[0] === 'activity') {
+      return caller.role === 'admin' ? next() : res.status(403).json({ success: false, error: 'Admin only' });
+    }
+    if (req.method === 'POST' && parts[0] === 'request') {
+      if (caller.role !== 'admin') {
+        if (caller.role !== 'client') return res.status(403).json({ success: false, error: 'Only client accounts can request a Project Review.' });
+        req.body = { ...(req.body || {}), clientEmail: caller.email, clientId: [...caller.ids][0] || caller.email };
+      }
+      return next();
+    }
+    if (req.method === 'GET' && parts.length === 0) {
+      if (caller.role === 'admin') return next();
+      if (req.query.id) {
+        const { side } = await prSideFor(caller, req.query.id);
+        return side ? next() : res.status(403).json({ success: false, error: 'Not your Project Review' });
+      }
+      // own reviews only, whatever filters were sent
+      const ids = [...caller.ids];
+      if (caller.role === 'expert') {
+        req.query.expertEmail = caller.email; req.query.expertId = ids[0] || ''; delete req.query.clientId; delete req.query.clientEmail; req.query.role = 'expert';
+      } else {
+        req.query.clientEmail = caller.email; req.query.clientId = ids[0] || ''; delete req.query.expertId; delete req.query.expertEmail; req.query.role = 'client';
+      }
+      return next();
+    }
+    if (parts.length >= 1 && parts[0] !== 'request') {
+      const action = parts[1] || '';
+      const { row, side } = await prSideFor(caller, parts[0]);
+      if (!row) return next(); // the route answers 404
+      if (!side) return res.status(403).json({ success: false, error: 'Not your Project Review' });
+      if (!action) {
+        if (req.method === 'GET' || side === 'admin') return next();
+        return res.status(403).json({ success: false, error: 'Admin only' });
+      }
+      const need = PR_ACTION_SIDE[action];
+      if (need && side !== 'admin' && need !== 'either' && need !== side) {
+        return res.status(403).json({ success: false, error: `Only the ${need} can do this.` });
+      }
+      const verifiedRole = side === 'admin' ? (req.body?.role || req.body?.senderRole || 'admin') : side;
+      req.body = { ...(req.body || {}), role: verifiedRole, senderRole: verifiedRole, responderRole: verifiedRole, proposedBy: verifiedRole, senderId: caller.email };
+      return next();
+    }
+    return next();
+  } catch (err) {
+    console.error('[project-reviews] auth failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not verify access.' });
+  }
+});
+
+// ============================================================
+// PDF endpoint names (section 12 endpoint table) that used to answer 404. Each one re-dispatches
+// to the existing handler, which keeps its own checks (admin / owner / validation / audit log).
+// ============================================================
+const queryOf = (req) => { const i = req.originalUrl.indexOf('?'); return i >= 0 ? req.originalUrl.slice(i) : ''; };
+const redispatch = (req, res, next, url, method) => { req.url = url + queryOf(req); if (method) req.method = method; app.handle(req, res, next); };
+// GET|POST|PUT /api/project-reviews/platform-fee  ->  /api/platform-settings (POST/PUT admin only)
+app.all('/api/project-reviews/platform-fee', (req, res, next) => {
+  if (!['GET', 'POST', 'PUT'].includes(req.method)) return res.status(405).json({ success: false, error: 'Method not allowed' });
+  redispatch(req, res, next, '/api/platform-settings', req.method === 'PUT' ? 'POST' : undefined);
+});
+// GET|POST|DELETE /api/documents  ->  /api/expert-documents (owner expert or admin)
+app.get('/api/documents', (req, res, next) => redispatch(req, res, next, '/api/expert-documents'));
+app.post('/api/documents', (req, res, next) => redispatch(req, res, next, '/api/expert-documents/upload'));
+app.delete('/api/documents', (req, res, next) => {
+  req.body = { ...(req.query || {}), ...(req.body || {}) };
+  redispatch(req, res, next, '/api/expert-documents/delete', 'POST');
+});
+
 app.get('/api/project-reviews/activity', async (req, res) => {
   try {
     const limit = clampInt(req.query.limit, 100, 1, 200);
@@ -1789,7 +2147,8 @@ app.get('/api/project-reviews/activity', async (req, res) => {
 
 app.get('/api/project-reviews', async (req, res) => {
   try {
-    const { id, clientId, expertId, status } = req.query;
+    const { id, clientId, expertId, status, role } = req.query;
+    const includeArchived = req.query.includeArchived === 'true';
 
     // One opened review → full row.
     if (id) {
@@ -1800,17 +2159,35 @@ app.get('/api/project-reviews', async (req, res) => {
         .maybeSingle();
       if (error) throw error;
       if (!data) return res.status(404).json({ success: false, error: 'Project Review not found' });
-      return res.json({ success: true, projectReview: withCamelAliases(data) });
+      return res.json({ success: true, projectReview: toClientReview(data) });
     }
+
+    // Match the client / expert by id OR e-mail (same as the dev API), so a review is found even
+    // when the stored id differs from the profile id. Only validated values enter the .or() string.
+    const clientIdSafe = safeKey(clientId);
+    const clientEmailSafe = safeEmail(req.query.clientEmail);
+    const expertIdSafe = safeKey(expertId);
+    const expertEmailSafe = safeEmail(req.query.expertEmail);
 
     // List → slim summary page.
     const limit = clampInt(req.query.limit, PROJECT_REVIEW_PAGE_SIZE, 1, PROJECT_REVIEW_PAGE_SIZE);
     const offset = clampInt(req.query.offset, 0, 0, 100000);
     const runList = async (columns) => {
       let query = supabase.from('project_reviews').select(columns);
-      if (clientId) query = query.eq('client_id', clientId);
-      if (expertId) query = query.eq('expert_id', expertId);
+      let usedOr = false;
+      if (clientIdSafe && clientEmailSafe) {
+        query = query.or(`client_id.eq.${clientIdSafe},client_email.eq.${clientEmailSafe}`);
+        usedOr = true;
+      } else if (clientId) query = query.eq('client_id', clientId);
+      else if (clientEmailSafe) query = query.eq('client_email', clientEmailSafe);
+      if (expertIdSafe && expertEmailSafe && !usedOr) {
+        query = query.or(`expert_id.eq.${expertIdSafe},expert_email.eq.${expertEmailSafe}`);
+      } else if (expertId) query = query.eq('expert_id', expertId);
+      else if (expertEmailSafe) query = query.eq('expert_email', expertEmailSafe);
       if (status) query = query.eq('status', status);
+      // PDF 8 (archive): an archived review disappears from that user's own history list.
+      if (!includeArchived && role === 'client') query = query.eq('client_archived', false);
+      if (!includeArchived && role === 'expert') query = query.eq('expert_archived', false);
       // Stable order (updated_at, then id) so pages never skip or repeat rows.
       // We ask for one extra row to know whether another page exists.
       return query
@@ -1835,115 +2212,1000 @@ app.get('/api/project-reviews', async (req, res) => {
   }
 });
 
-// Create Project Review Request
-app.post('/api/project-reviews/request', async (req, res) => {
+// ============================================================
+// PROJECT REVIEWS — write routes (Workflow B: PDF sections 8, 12 and E8)
+// ------------------------------------------------------------
+// Same behaviour as the dev API in vite.config.ts, stored in Supabase:
+//  - one row per review in project_reviews; chat / proposed_times / meetings / submission /
+//    activity_timeline are jsonb with camelCase entries (same shape as the live rows),
+//  - money goes through the wallet (wallet_transactions via applyWalletTransaction), which is
+//    idempotent per user + type + project review, so a retry never charges, refunds or pays twice:
+//      request          → client DEBIT  (escrow = expert charge + platform fee)
+//      respond decline  → client CREDIT (full refund)
+//      complete-review  → expert CREDIT (expert charge), once
+//  - requests are serialised per server instance (PDF: projectReviewLock).
+// ============================================================
+const PR_ACTIVE_STATUSES = ['PendingExpertAcceptance', 'Accepted', 'ProjectSubmitted', 'InReview', 'MeetingRequested', 'MeetingScheduled'];
+const PR_GOOGLE_MEET_URL = /^https:\/\/meet\.google\.com\/[a-z0-9][a-z0-9_-]*(\?.*)?$/i;
+const PR_DEFAULT_FEE = { feeType: 'fixed', feeValue: 200, currency: 'INR' };
+
+let projectReviewQueue = Promise.resolve();
+function withProjectReviewLock(handler) {
+  return (req, res) => {
+    const run = projectReviewQueue.then(() => handler(req, res));
+    projectReviewQueue = run.catch(() => {});
+    return run;
+  };
+}
+
+const prNow = () => new Date().toISOString();
+const prUid = (prefix) => `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+const prMoney = (n) => `₹${(Number(n) || 0).toLocaleString('en-IN')}`;
+
+async function getPlatformFeeConfig() {
+  const { data } = await supabase.from('platform_settings').select('value').eq('key', 'platform_charge').maybeSingle();
+  return data?.value || PR_DEFAULT_FEE;
+}
+
+function computePlatformFee(expertCharge, feeConfig) {
+  if ((feeConfig?.feeType || 'fixed') === 'fixed') {
+    return Math.max(0, Math.round(Number(feeConfig?.feeValue ?? 200) || 0));
+  }
+  const pct = Number(feeConfig?.feeValue) || 15;
+  return Math.round(expertCharge * (pct / 100));
+}
+
+/** Expert charge: projectRate (0–2,000); without one, 3 × hourly rate (capped); default 1,500. */
+function projectChargeFor(expert) {
+  const pr = expert?.project_rate ?? expert?.projectRate;
+  if (pr !== null && pr !== undefined && String(pr).trim() !== '' && Number.isFinite(Number(pr))) {
+    return Math.min(2000, Math.max(0, Math.round(Number(pr))));
+  }
+  const rate = Number(expert?.rate);
+  if (Number.isFinite(rate) && rate > 0) return Math.min(2000, Math.max(0, Math.round(rate * 3)));
+  return 1500;
+}
+
+async function findExpertForReview(expertId, expertEmail) {
+  const cols = 'id, name, email, field, rate, base_rate, project_rate, updated_at';
+  const id = String(expertId || '').trim();
+  if (id) {
+    const { data } = await supabase.from('experts').select(cols).eq('id', id).maybeSingle();
+    if (data) return data;
+  }
+  const email = safeEmail(expertEmail) || safeEmail(expertId);
+  if (email) {
+    const { data } = await supabase.from('experts').select(cols).eq('email', email).limit(1);
+    if (Array.isArray(data) && data[0]) return data[0];
+  }
+  return null;
+}
+
+/** Same balance the client portal shows (GET /api/wallet): the ledger only (no db.json KV value). */
+const resolveWalletBalance = (email, userId) => getWalletBalance(email, userId);
+
+
+/** API shape: snake_case columns + camelCase copies (+ the dev field names expertCharge / platformCharge). */
+function toClientReview(row) {
+  if (!row) return row;
+  const r = withCamelAliases(row);
+  return {
+    ...r,
+    expertCharge: r.expertCharge ?? r.expertEarning,
+    platformCharge: r.platformCharge ?? r.platformFee
+  };
+}
+
+async function loadProjectReviewRow(id) {
+  const { data, error } = await supabase
+    .from('project_reviews')
+    .select(COLUMNS.PROJECT_REVIEW_FULL)
+    .eq('project_review_id', String(id || ''))
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+async function saveProjectReview(id, patch) {
+  const { data, error } = await supabase
+    .from('project_reviews')
+    .update({ ...patch, updated_at: prNow() })
+    .eq('project_review_id', id)
+    .select(COLUMNS.PROJECT_REVIEW_FULL)
+    .single();
+  if (error) throw error;
+  return toClientReview(data);
+}
+
+const prList = (value) => (Array.isArray(value) ? [...value] : []);
+
+/** Loads the review named in :id, or answers 404 and returns null. */
+async function loadReviewOr404(req, res) {
+  const row = await loadProjectReviewRow(req.params.id);
+  if (!row) {
+    res.status(404).json({ success: false, error: 'Project Review not found' });
+    return null;
+  }
+  return row;
+}
+
+// GET /api/project-reviews/pricing — live expert charge + platform fee = client price (PDF 6.5 / 23).
+app.get('/api/project-reviews/pricing', async (req, res) => {
   try {
-    const payload = req.body;
+    const { expertId, all, role } = req.query;
+    const feeConfig = await getPlatformFeeConfig();
+    res.setHeader('Cache-Control', 'no-store');
 
-    // Get platform settings
-    const { data: settings } = await supabase
-      .from('platform_settings')
-      .select('value')
-      .eq('key', 'platform_charge')
-      .single();
-
-    const feeConfig = settings?.value || { feeType: 'fixed', feeValue: 200, currency: 'INR' };
-
-    // Get expert rate
-    const { data: expert } = await supabase
-      .from('experts')
-      .select('project_rate, rate')
-      .eq('id', payload.expertId)
-      .single();
-
-    const rawPrice = expert?.project_rate || (expert?.rate ? expert.rate * 3 : 1000);
-    const expertCharge = Math.min(2000, Math.max(0, Math.round(rawPrice)));
-
-    let platformFee = 0;
-    if (feeConfig.feeType === 'fixed') {
-      platformFee = Math.max(0, Number(feeConfig.feeValue) ?? 200);
-    } else {
-      platformFee = Math.round(expertCharge * ((Number(feeConfig.feeValue) || 15) / 100));
+    if (expertId) {
+      const exp = await findExpertForReview(expertId, null);
+      if (!exp) return res.status(404).json({ success: false, error: 'Expert not found' });
+      const projectRate = projectChargeFor(exp);
+      const platformFee = computePlatformFee(projectRate, feeConfig);
+      return res.json({
+        success: true,
+        expertId: exp.id,
+        expertName: exp.name,
+        projectRate,
+        platformFee,
+        platformCharge: platformFee,
+        platformFeeConfig: feeConfig,
+        platformChargeConfig: feeConfig,
+        clientPrice: projectRate + platformFee,
+        minPrice: 0,
+        maxPrice: 2000
+      });
     }
 
+    if (all === 'true' || role === 'admin') {
+      const { data, error } = await supabase
+        .from('experts')
+        .select('id, name, field, rate, base_rate, project_rate, updated_at')
+        .order('name', { ascending: true })
+        .limit(500);
+      if (error) throw error;
+      const experts = (data || []).map((e) => {
+        const projectRate = projectChargeFor(e);
+        const platformFee = computePlatformFee(projectRate, feeConfig);
+        return {
+          id: e.id,
+          name: e.name,
+          field: e.field,
+          rate: e.rate,
+          baseRate: e.base_rate,
+          projectRate,
+          platformFee,
+          platformCharge: platformFee,
+          clientPrice: projectRate + platformFee,
+          updatedAt: e.updated_at
+        };
+      });
+      return res.json({ success: true, experts, platformFeeConfig: feeConfig, platformCharge: feeConfig, minPrice: 0, maxPrice: 2000 });
+    }
+
+    res.status(400).json({ success: false, error: 'expertId or all=true query parameter is required' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/project-reviews/pricing — expert (or admin) sets the project price, 0–2,000 (PDF 7.5).
+app.post('/api/project-reviews/pricing', async (req, res) => {
+  try {
+    const { expertId, projectRate, price, role } = req.body || {};
+    const target = projectRate !== undefined ? projectRate : price;
+    // Only a signed admin, or the expert who owns this expert id, may change the price.
+    void role;
+    const priceCaller = await getSessionCaller(req);
+    const mayEditPrice = Boolean(priceCaller && (priceCaller.role === 'admin' || (expertId && priceCaller.ids?.has(String(expertId)))));
+    if (!mayEditPrice) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: only the expert or an admin can change this price' });
+    }
+    if (typeof target !== 'number' || !Number.isFinite(target)) {
+      return res.status(400).json({ success: false, error: 'Project Review price must be a valid number' });
+    }
+    if (target < 0 || target > 2000) {
+      return res.status(400).json({ success: false, error: 'Project Review price must be between ₹0 and ₹2,000.' });
+    }
+    if (!expertId) return res.status(400).json({ success: false, error: 'expertId is required' });
+
+    const { data: oldRow } = await supabase.from('experts').select('project_rate').eq('id', String(expertId)).maybeSingle();
+    const { data, error } = await supabase
+      .from('experts')
+      .update({ project_rate: Math.round(target), updated_at: prNow() })
+      .eq('id', String(expertId))
+      .select('id, project_rate');
+    if (error) throw error;
+    if (!data || data.length === 0) return res.status(404).json({ success: false, error: 'Expert not found' });
+    await logPricingChange({ change_type: 'project_price', expert_id: String(expertId), actor_email: priceCaller.email, actor_role: priceCaller.role,
+      old_value: { projectRate: oldRow ? Number(oldRow.project_rate) : null }, new_value: { projectRate: Math.round(target) } });
+    res.json({ success: true, expertId: data[0].id, projectRate: Number(data[0].project_rate) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 1. POST /api/project-reviews/request — client requests and pays into escrow.
+app.post('/api/project-reviews/request', withProjectReviewLock(async (req, res) => {
+  try {
+    const p = req.body || {};
+    const clientId = String(p.clientId || '').trim();
+    const clientEmail = String(p.clientEmail || '').toLowerCase().trim();
+    const expertIdIn = String(p.expertId || '').trim();
+    if (!clientId || !clientEmail || !expertIdIn) {
+      return res.status(400).json({ success: false, error: 'clientId, clientEmail, and expertId are required' });
+    }
+    if (!safeEmail(clientEmail)) {
+      return res.status(400).json({ success: false, error: 'A valid clientEmail is required' });
+    }
+
+    const expert = await findExpertForReview(expertIdIn, p.expertEmail);
+    const expertId = expert?.id || expertIdIn;
+    const expertName = expert?.name || p.expertName || 'Expert';
+    const expertEmail = String(expert?.email || p.expertEmail || '').toLowerCase().trim();
+
+    // Duplicate prevention: one active review per client + expert (HTTP 409).
+    const safeClientId = safeKey(clientId);
+    let dupQuery = supabase
+      .from('project_reviews')
+      .select(COLUMNS.PROJECT_REVIEW_SUMMARY)
+      .eq('expert_id', expertId)
+      .in('status', PR_ACTIVE_STATUSES)
+      .limit(1);
+    dupQuery = safeClientId
+      ? dupQuery.or(`client_email.eq.${clientEmail},client_id.eq.${safeClientId}`)
+      : dupQuery.eq('client_email', clientEmail);
+    const { data: dup, error: dupErr } = await dupQuery;
+    if (dupErr) throw dupErr;
+    if (Array.isArray(dup) && dup.length > 0) {
+      return res.status(409).json({
+        success: false,
+        error: 'An active or pending Project Review already exists with this expert',
+        projectReview: toClientReview(dup[0])
+      });
+    }
+
+    // Authoritative price.
+    const feeConfig = await getPlatformFeeConfig();
+    const expertCharge = projectChargeFor(expert);
+    const platformFee = computePlatformFee(expertCharge, feeConfig);
     const price = expertCharge + platformFee;
+
+    // Wallet must cover the total (PDF E8 validation).
+    const balance = await resolveWalletBalance(clientEmail, clientId);
+    if (balance < price) {
+      return res.status(400).json({
+        success: false,
+        error: `Insufficient wallet balance (${prMoney(balance)}). Required: ${prMoney(price)}. Please top up your wallet.`,
+        clientWalletBalance: balance
+      });
+    }
+
+    const nowIso = prNow();
     const projectReviewId = `pr-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const clientWalletTxId = `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    const nowIso = new Date().toISOString();
+    const clientName = p.clientName || 'Client';
 
-    const { data: review, error } = await supabase
-      .from('project_reviews')
-      .insert({
-        ...payload,
-        project_review_id: projectReviewId,
-        price,
-        expert_earning: expertCharge,
-        platform_fee: platformFee,
-        platform_charge_type: feeConfig.feeType,
-        client_wallet_tx_id: clientWalletTxId,
-        status: 'PendingExpertAcceptance',
-        payment_status: 'PaymentSuccessful',
-        expert_earning_status: 'EarningPending',
-        chat: [{
-          id: `msg-${Date.now()}-sys`,
-          project_review_id: projectReviewId,
-          sender_id: 'system',
-          sender_role: 'system',
-          sender_name: 'System',
-          content: `Project Review request initiated for ₹${price.toLocaleString('en-IN')}. Escrow payment confirmed (Tx: ${clientWalletTxId}). Awaiting Expert decision.`,
-          timestamp: nowIso,
-          read: true
-        }],
-        activity_timeline: [{
-          activity_id: `act-${Date.now()}`,
-          project_review_id: projectReviewId,
-          user_id: payload.clientId,
-          user_name: payload.clientName || 'Client',
+    const row = {
+      project_review_id: projectReviewId,
+      client_id: clientId,
+      client_name: clientName,
+      client_email: clientEmail,
+      expert_id: expertId,
+      expert_name: expertName,
+      expert_email: expertEmail,
+      package_id: 'project_review',
+      package_name: 'Dedicated Project Review',
+      price,
+      expert_earning: expertCharge,
+      platform_fee: platformFee,
+      platform_charge_type: feeConfig.feeType || 'fixed',
+      status: 'PendingExpertAcceptance',
+      payment_status: 'PaymentSuccessful',
+      expert_earning_status: 'EarningPending',
+      request_notes: p.requestNotes || '',
+      expected_scope: p.expectedScope || 'Comprehensive Project Audit & 2 Strategic Calls',
+      review_type: p.reviewType || 'Technical & Architecture Review',
+      submission: null,
+      chat: [{
+        id: `msg-${Date.now()}-sys`,
+        projectReviewId,
+        senderId: 'system',
+        senderRole: 'system',
+        senderName: 'System',
+        content: `Project Review request initiated for ${prMoney(price)}. Escrow payment of ${prMoney(price)} confirmed from Client Wallet (Tx: ${clientWalletTxId}). Awaiting Expert decision.`,
+        timestamp: nowIso,
+        read: true
+      }],
+      proposed_times: [],
+      meetings: [],
+      completed_meeting_count: 0,
+      client_wallet_tx_id: clientWalletTxId,
+      client_archived: false,
+      expert_archived: false,
+      activity_timeline: [
+        {
+          activityId: `act-${Date.now()}`,
+          projectReviewId,
+          userId: clientId,
+          userName: clientName,
           role: 'client',
-          event_type: 'request_created',
-          description: `Client requested Project Review (₹${price.toLocaleString('en-IN')})`,
-          new_status: 'PendingExpertAcceptance',
+          eventType: 'request_created',
+          description: `Client requested Project Review with ${expertName} (${prMoney(price)})`,
+          newStatus: 'PendingExpertAcceptance',
           timestamp: nowIso
-        }]
-      })
-      .select()
-      .single();
-
-    if (error) throw error;
-    res.json({ success: true, projectReview: review });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// Respond to Project Review
-app.post('/api/project-reviews/:id/respond', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { action, reason, responderId, responderRole } = req.body;
-
-    const updateData = {
-      status: action === 'accept' ? 'ExpertAccepted' : 'ExpertRejected',
-      updated_at: new Date().toISOString()
+        },
+        {
+          activityId: `act-${Date.now()}-pay`,
+          projectReviewId,
+          userId: clientId,
+          userName: clientName,
+          role: 'client',
+          eventType: 'payment_confirmed',
+          description: `Payment of ${prMoney(price)} deducted from Client Wallet and held in escrow (Tx: ${clientWalletTxId}).`,
+          newStatus: 'PaymentSuccessful',
+          timestamp: nowIso
+        }
+      ],
+      created_at: nowIso,
+      updated_at: nowIso
     };
 
-    if (reason) {
-      updateData.request_notes = reason;
+    const { data: inserted, error: insErr } = await supabase
+      .from('project_reviews')
+      .insert(row)
+      .select(COLUMNS.PROJECT_REVIEW_FULL)
+      .single();
+    if (insErr) throw insErr;
+
+    // Escrow debit. If it fails, the request is removed again so no unpaid review remains.
+    let wallet;
+    try {
+      wallet = await applyWalletTransaction({
+        id: clientWalletTxId,
+        user_id: clientId,
+        user_email: clientEmail,
+        user_role: 'client',
+        amount: price,
+        type: 'DEBIT',
+        status: 'SUCCESS',
+        description: `Project Review escrow: ${expertName}`,
+        related_booking_id: null,
+        related_project_review_id: projectReviewId
+      });
+    } catch (walletErr) {
+      await supabase.from('project_reviews').delete().eq('project_review_id', projectReviewId);
+      throw walletErr;
     }
 
-    const { data: review, error } = await supabase
-      .from('project_reviews')
-      .update(updateData)
-      .eq('project_review_id', id)
-      .select()
-      .single();
+    res.json({ success: true, projectReview: toClientReview(inserted), clientWalletBalance: wallet.balance });
+  } catch (err) {
+    console.error('[project-reviews] request failed:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
 
-    if (error) throw error;
-    res.json({ success: true, projectReview: review });
+// 2. POST /api/project-reviews/:id/respond {action} — expert accepts, or declines with a full refund.
+app.post('/api/project-reviews/:id/respond', withProjectReviewLock(async (req, res) => {
+  try {
+    const { action, reason, responderId, responderRole } = req.body || {};
+    if (action !== 'accept' && action !== 'decline') {
+      return res.status(400).json({ success: false, error: 'action must be "accept" or "decline"' });
+    }
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    if (row.status !== 'PendingExpertAcceptance') {
+      return res.status(409).json({
+        success: false,
+        error: `This Project Review was already answered (status: ${row.status}).`,
+        projectReview: toClientReview(row)
+      });
+    }
+
+    const nowIso = prNow();
+    const chat = prList(row.chat);
+    const timeline = prList(row.activity_timeline);
+    const patch = {};
+    let clientWalletBalance;
+
+    if (action === 'decline') {
+      patch.status = 'Declined';
+      let refundAmount = 0;
+      if (row.payment_status === 'PaymentSuccessful') {
+        refundAmount = Number(row.price) || 0;
+        const refundTxId = prUid('ref');
+        if (refundAmount > 0) {
+          const refund = await applyWalletTransaction({
+            id: refundTxId,
+            user_id: row.client_id,
+            user_email: row.client_email,
+            user_role: 'client',
+            amount: refundAmount,
+            type: 'CREDIT',
+            status: 'SUCCESS',
+            description: `Project Review refund (declined by ${row.expert_name || 'expert'})`,
+            related_booking_id: null,
+            related_project_review_id: row.project_review_id
+          });
+          clientWalletBalance = refund.balance;
+        }
+        patch.payment_status = 'Refunded';
+        timeline.push({
+          activityId: `act-${Date.now()}-ref`,
+          projectReviewId: row.project_review_id,
+          userId: 'system',
+          userName: 'Financial Escrow',
+          role: 'system',
+          eventType: 'refund_processed',
+          description: `Escrow refund of ${prMoney(refundAmount)} credited back to Client Wallet (Tx: ${refundTxId}) following expert decline.`,
+          previousStatus: 'PaymentSuccessful',
+          newStatus: 'Refunded',
+          refundTxId,
+          timestamp: nowIso
+        });
+      }
+      timeline.push({
+        activityId: `act-${Date.now()}`,
+        projectReviewId: row.project_review_id,
+        userId: responderId || row.expert_id,
+        userName: row.expert_name,
+        role: responderRole || 'expert',
+        eventType: 'request_declined',
+        description: `Expert declined the Project Review request${reason ? ': ' + reason : ''}.`,
+        previousStatus: 'PendingExpertAcceptance',
+        newStatus: 'Declined',
+        timestamp: nowIso
+      });
+      chat.push({
+        id: `msg-${Date.now()}-declined`,
+        projectReviewId: row.project_review_id,
+        senderId: 'system',
+        senderRole: 'system',
+        senderName: 'System',
+        content: `Expert declined this Project Review request${reason ? ' (' + reason + ')' : ''}.${refundAmount > 0 ? ` Full escrow refund of ${prMoney(refundAmount)} has been returned to your wallet.` : ''}`,
+        timestamp: nowIso,
+        read: true
+      });
+    } else {
+      patch.status = 'Accepted';
+      timeline.push({
+        activityId: `act-${Date.now()}`,
+        projectReviewId: row.project_review_id,
+        userId: responderId || row.expert_id,
+        userName: row.expert_name,
+        role: responderRole || 'expert',
+        eventType: 'request_accepted',
+        description: 'Expert accepted the Project Review request. Dedicated Workspace activated.',
+        previousStatus: 'PendingExpertAcceptance',
+        newStatus: 'Accepted',
+        timestamp: nowIso
+      });
+      chat.push({
+        id: `msg-${Date.now()}-accepted`,
+        projectReviewId: row.project_review_id,
+        senderId: 'system',
+        senderRole: 'system',
+        senderName: 'System',
+        content: 'Project Review accepted! The dedicated workspace, document submission, and private chat are now live.',
+        timestamp: nowIso,
+        read: true
+      });
+    }
+
+    patch.chat = chat;
+    patch.activity_timeline = timeline;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview, ...(clientWalletBalance !== undefined ? { clientWalletBalance } : {}) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
-});
+}));
+
+// 3. POST /api/project-reviews/:id/pay — idempotent payment confirmation.
+app.post('/api/project-reviews/:id/pay', withProjectReviewLock(async (req, res) => {
+  try {
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    if (row.payment_status === 'PaymentSuccessful') {
+      return res.json({ success: true, message: 'Already paid', projectReview: toClientReview(row) });
+    }
+    if (row.status === 'Declined') {
+      return res.status(409).json({ success: false, error: 'A declined Project Review cannot be paid. Please create a new request.' });
+    }
+
+    const price = Number(row.price) || 0;
+    const method = (req.body || {}).paymentMethod;
+    const txId = (req.body || {}).transactionId || prUid('tx');
+    let clientWalletBalance;
+    if (method === 'wallet') {
+      const balance = await resolveWalletBalance(row.client_email, row.client_id);
+      if (balance < price) {
+        return res.status(400).json({ success: false, error: `Insufficient wallet balance (${prMoney(balance)}). Required: ${prMoney(price)}` });
+      }
+      const debit = await applyWalletTransaction({
+        id: txId,
+        user_id: row.client_id,
+        user_email: row.client_email,
+        user_role: 'client',
+        amount: price,
+        type: 'DEBIT',
+        status: 'SUCCESS',
+        description: `Project Review payment: ${row.expert_name || 'expert'}`,
+        related_booking_id: null,
+        related_project_review_id: row.project_review_id
+      });
+      clientWalletBalance = debit.balance;
+    }
+
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}-paid`,
+      projectReviewId: row.project_review_id,
+      userId: row.client_id,
+      userName: row.client_name,
+      role: 'client',
+      eventType: 'payment_confirmed',
+      description: `Payment of ${prMoney(price)} confirmed via ${method || 'Wallet'}.`,
+      previousStatus: 'PaymentPending',
+      newStatus: 'PaymentSuccessful',
+      timestamp: prNow()
+    });
+    const projectReview = await saveProjectReview(row.project_review_id, {
+      payment_status: 'PaymentSuccessful',
+      client_wallet_tx_id: txId,
+      activity_timeline: timeline
+    });
+    res.json({ success: true, projectReview, ...(clientWalletBalance !== undefined ? { clientWalletBalance } : {}) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 4. POST /api/project-reviews/:id/submit-project — client submits project material (versioned).
+app.post('/api/project-reviews/:id/submit-project', withProjectReviewLock(async (req, res) => {
+  try {
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const { description, questions, repositoryUrl, demoUrl, files } = req.body || {};
+    const nowIso = prNow();
+    const version = (Number(row.submission?.version) || 0) + 1;
+    const submission = {
+      submissionId: `sub-${Date.now()}`,
+      files: Array.isArray(files) ? files : (row.submission?.files || []),
+      repositoryUrl: repositoryUrl || '',
+      demoUrl: demoUrl || '',
+      description: description || '',
+      questions: questions || '',
+      submittedAt: nowIso,
+      version
+    };
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: row.client_id,
+      userName: row.client_name,
+      role: 'client',
+      eventType: 'submission_received',
+      description: `Client submitted project materials (v${version}): ${String(description || '').slice(0, 60) || 'Project uploaded'}`,
+      previousStatus: row.status,
+      newStatus: 'ProjectSubmitted',
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-submission`,
+      projectReviewId: row.project_review_id,
+      senderId: row.client_id,
+      senderRole: 'client',
+      senderName: row.client_name,
+      content: `📁 New Project Submission (v${version}) uploaded for review.${repositoryUrl ? ' Repository: ' + repositoryUrl : ''}`,
+      timestamp: nowIso,
+      read: false
+    });
+    const projectReview = await saveProjectReview(row.project_review_id, {
+      submission,
+      status: 'ProjectSubmitted',
+      activity_timeline: timeline,
+      chat
+    });
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 5. POST /api/project-reviews/:id/chat — message from client, expert or admin.
+app.post('/api/project-reviews/:id/chat', withProjectReviewLock(async (req, res) => {
+  try {
+    const { senderId, senderRole, senderName, content, attachmentUrl, attachmentName } = req.body || {};
+    if (!content && !attachmentUrl) {
+      return res.status(400).json({ success: false, error: 'Message content or attachment is required' });
+    }
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const message = {
+      id: prUid('msg'),
+      projectReviewId: row.project_review_id,
+      senderId: senderId || 'user',
+      senderRole: senderRole || 'client',
+      senderName: senderName || 'User',
+      content: content || '',
+      ...(attachmentUrl ? { attachmentUrl } : {}),
+      ...(attachmentName ? { attachmentName } : {}),
+      timestamp: prNow(),
+      read: false
+    };
+    const chat = prList(row.chat);
+    chat.push(message);
+    const projectReview = await saveProjectReview(row.project_review_id, { chat });
+    res.json({ success: true, message, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 6. POST /api/project-reviews/:id/propose-time — either side proposes a meeting time.
+app.post('/api/project-reviews/:id/propose-time', withProjectReviewLock(async (req, res) => {
+  try {
+    const { proposedBy, date, startTime, endTime, durationMinutes, reason } = req.body || {};
+    if (!date || !startTime || !endTime) {
+      return res.status(400).json({ success: false, error: 'date, startTime, and endTime are required' });
+    }
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const nowIso = prNow();
+    const byExpert = proposedBy === 'expert';
+    const proposedTimes = prList(row.proposed_times);
+    proposedTimes.push({
+      id: prUid('prop'),
+      proposedBy: proposedBy || 'client',
+      date,
+      startTime,
+      endTime,
+      durationMinutes: durationMinutes || 60,
+      reason: reason || '',
+      status: 'pending',
+      createdAt: nowIso
+    });
+    const patch = { proposed_times: proposedTimes };
+    if (row.status === 'ProjectSubmitted' || row.status === 'Accepted') patch.status = 'MeetingRequested';
+
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: byExpert ? row.expert_id : row.client_id,
+      userName: byExpert ? row.expert_name : row.client_name,
+      role: proposedBy || 'client',
+      eventType: 'meeting_proposed',
+      description: `${byExpert ? 'Expert' : 'Client'} proposed meeting on ${date} (${startTime} - ${endTime})`,
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-prop`,
+      projectReviewId: row.project_review_id,
+      senderId: byExpert ? row.expert_id : row.client_id,
+      senderRole: proposedBy || 'client',
+      senderName: byExpert ? row.expert_name : row.client_name,
+      content: `📅 Meeting Proposed: ${date} at ${startTime} - ${endTime}${reason ? ' (' + reason + ')' : ''}. Awaiting confirmation.`,
+      timestamp: nowIso,
+      read: false
+    });
+    patch.activity_timeline = timeline;
+    patch.chat = chat;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 7. POST /api/project-reviews/:id/respond-time — the other side accepts (creates a meeting,
+//    refused once 2 meetings are completed) or declines a proposal.
+app.post('/api/project-reviews/:id/respond-time', withProjectReviewLock(async (req, res) => {
+  try {
+    const { proposedTimeId, action, responderRole } = req.body || {};
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const proposedTimes = prList(row.proposed_times).map((p) => ({ ...p }));
+    const prop = proposedTimes.find((p) => p.id === proposedTimeId);
+    if (!prop) return res.status(404).json({ success: false, error: 'Proposed time slot not found' });
+
+    const nowIso = prNow();
+    const byExpert = responderRole === 'expert';
+    const timeline = prList(row.activity_timeline);
+    const chat = prList(row.chat);
+    const patch = {};
+
+    if (action === 'accept') {
+      if ((Number(row.completed_meeting_count) || 0) >= 2) {
+        return res.status(400).json({ success: false, error: 'Maximum 2 completed meetings limit already reached for this Project Review' });
+      }
+      prop.status = 'accepted';
+      const meetings = prList(row.meetings);
+      const meetingNumber = meetings.filter((m) => m.meetingStatus !== 'Cancelled').length + 1;
+      meetings.push({
+        meetingId: prUid('prm'),
+        projectReviewId: row.project_review_id,
+        meetingNumber,
+        clientId: row.client_id,
+        clientName: row.client_name,
+        expertId: row.expert_id,
+        expertName: row.expert_name,
+        date: prop.date,
+        startTime: prop.startTime,
+        endTime: prop.endTime,
+        googleMeetLink: '',
+        meetingStatus: 'Scheduled',
+        createdAt: nowIso
+      });
+      patch.meetings = meetings;
+      patch.status = 'MeetingScheduled';
+      timeline.push({
+        activityId: `act-${Date.now()}`,
+        projectReviewId: row.project_review_id,
+        userId: byExpert ? row.expert_id : row.client_id,
+        userName: byExpert ? row.expert_name : row.client_name,
+        role: responderRole || 'expert',
+        eventType: 'meeting_scheduled',
+        description: `Meeting #${meetingNumber} scheduled for ${prop.date} (${prop.startTime} - ${prop.endTime})`,
+        previousStatus: row.status,
+        newStatus: 'MeetingScheduled',
+        timestamp: nowIso
+      });
+      chat.push({
+        id: `msg-${Date.now()}-sched`,
+        projectReviewId: row.project_review_id,
+        senderId: 'system',
+        senderRole: 'system',
+        senderName: 'System',
+        content: `✅ Meeting #${meetingNumber} confirmed for ${prop.date} at ${prop.startTime} - ${prop.endTime}. Awaiting Google Meet link generation.`,
+        timestamp: nowIso,
+        read: true
+      });
+    } else if (action === 'decline') {
+      prop.status = 'declined';
+      timeline.push({
+        activityId: `act-${Date.now()}`,
+        projectReviewId: row.project_review_id,
+        userId: byExpert ? row.expert_id : row.client_id,
+        userName: byExpert ? row.expert_name : row.client_name,
+        role: responderRole || 'expert',
+        eventType: 'meeting_proposal_declined',
+        description: `Proposed time for ${prop.date} was declined`,
+        timestamp: nowIso
+      });
+    } else {
+      return res.status(400).json({ success: false, error: 'action must be "accept" or "decline"' });
+    }
+
+    patch.proposed_times = proposedTimes;
+    patch.activity_timeline = timeline;
+    patch.chat = chat;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 8. POST /api/project-reviews/:id/send-meet-link — expert attaches a valid Google Meet URL.
+app.post('/api/project-reviews/:id/send-meet-link', withProjectReviewLock(async (req, res) => {
+  try {
+    const { meetingId } = req.body || {};
+    const rawLink = String((req.body || {}).googleMeetLink || (req.body || {}).link || '').trim();
+    if (!rawLink) return res.status(400).json({ success: false, error: 'A valid Google Meet link is required' });
+    const link = /^https?:\/\//i.test(rawLink) ? rawLink.replace(/^http:\/\//i, 'https://') : `https://${rawLink}`;
+    if (!PR_GOOGLE_MEET_URL.test(link)) {
+      return res.status(400).json({ success: false, error: 'Please enter a valid Google Meet URL (https://meet.google.com/xxx-yyyy-zzz)' });
+    }
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const meetings = prList(row.meetings).map((m) => ({ ...m }));
+    const meeting = meetings.find((m) => m.meetingId === meetingId);
+    if (!meeting) return res.status(404).json({ success: false, error: 'Meeting not found' });
+
+    const nowIso = prNow();
+    meeting.googleMeetLink = link;
+    meeting.meetingStatus = 'Upcoming';
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: row.expert_id,
+      userName: row.expert_name,
+      role: 'expert',
+      eventType: 'meet_link_sent',
+      description: `Google Meet link added for Meeting #${meeting.meetingNumber}: ${link}`,
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-meet`,
+      projectReviewId: row.project_review_id,
+      senderId: row.expert_id,
+      senderRole: 'expert',
+      senderName: row.expert_name,
+      content: `📹 Google Meet link ready for Meeting #${meeting.meetingNumber}: ${link}\nJoin on ${meeting.date} at ${meeting.startTime}.`,
+      timestamp: nowIso,
+      read: false
+    });
+    const projectReview = await saveProjectReview(row.project_review_id, { meetings, activity_timeline: timeline, chat });
+    res.json({ success: true, projectReview, meeting });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 9. POST /api/project-reviews/:id/complete-meeting — completedMeetingCount = min(2, completed).
+app.post('/api/project-reviews/:id/complete-meeting', withProjectReviewLock(async (req, res) => {
+  try {
+    const { meetingId } = req.body || {};
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const meetings = prList(row.meetings).map((m) => ({ ...m }));
+    const meeting = meetings.find((m) => m.meetingId === meetingId);
+    if (!meeting) return res.status(404).json({ success: false, error: 'Meeting not found' });
+
+    if (meeting.meetingStatus === 'Completed') {
+      return res.json({ success: true, projectReview: toClientReview(row), meeting });
+    }
+    const nowIso = prNow();
+    meeting.meetingStatus = 'Completed';
+    meeting.completedAt = nowIso;
+    const completedMeetingCount = Math.min(2, meetings.filter((m) => m.meetingStatus === 'Completed').length);
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: row.expert_id,
+      userName: row.expert_name,
+      role: 'expert',
+      eventType: 'meeting_completed',
+      description: `Meeting #${meeting.meetingNumber} completed. Meetings used: ${completedMeetingCount} / 2`,
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-completed`,
+      projectReviewId: row.project_review_id,
+      senderId: 'system',
+      senderRole: 'system',
+      senderName: 'System',
+      content: `🏁 Meeting #${meeting.meetingNumber} marked Completed. Total Completed Meetings: ${completedMeetingCount} of 2.`,
+      timestamp: nowIso,
+      read: true
+    });
+    const projectReview = await saveProjectReview(row.project_review_id, {
+      meetings,
+      completed_meeting_count: completedMeetingCount,
+      activity_timeline: timeline,
+      chat
+    });
+    res.json({ success: true, projectReview, meeting });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 10. POST /api/project-reviews/:id/complete-review — findings stored, status Completed, expert
+//     earning released to the expert wallet exactly once.
+app.post('/api/project-reviews/:id/complete-review', withProjectReviewLock(async (req, res) => {
+  try {
+    const { summary, recommendations, strengths, issues } = req.body || {};
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    if (row.status === 'Declined') {
+      return res.status(409).json({ success: false, error: 'A declined Project Review cannot be completed.' });
+    }
+
+    const nowIso = prNow();
+    const previousStatus = row.status;
+    const timeline = prList(row.activity_timeline);
+    const patch = {
+      status: 'Completed',
+      review_feedback: {
+        summary: summary || 'Comprehensive Project Review successfully finalized.',
+        recommendations: Array.isArray(recommendations) ? recommendations : (recommendations ? [recommendations] : []),
+        strengths: strengths || '',
+        issues: issues || '',
+        completedAt: nowIso
+      }
+    };
+
+    if (row.expert_earning_status !== 'EarningReleased') {
+      const earning = Number(row.expert_earning) || 0;
+      const payoutTxId = `payout-${Date.now()}`;
+      if (earning > 0) {
+        await applyWalletTransaction({
+          id: payoutTxId,
+          user_id: row.expert_id,
+          user_email: row.expert_email || '',
+          user_role: 'expert',
+          amount: earning,
+          type: 'CREDIT',
+          status: 'SUCCESS',
+          description: `Project Review earning released (${row.project_review_id})`,
+          related_booking_id: null,
+          related_project_review_id: row.project_review_id
+        });
+      }
+      patch.expert_earning_status = 'EarningReleased';
+      patch.expert_wallet_tx_id = payoutTxId;
+      timeline.push({
+        activityId: `act-${Date.now()}-payout`,
+        projectReviewId: row.project_review_id,
+        userId: row.expert_id,
+        userName: row.expert_name,
+        role: 'system',
+        eventType: 'earning_released',
+        description: `Project Review Completed. Expert Earning of ${prMoney(earning)} released to Expert Wallet.`,
+        previousStatus: 'EarningPending',
+        newStatus: 'EarningReleased',
+        timestamp: nowIso
+      });
+    }
+
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: row.expert_id,
+      userName: row.expert_name,
+      role: 'expert',
+      eventType: 'review_completed',
+      description: 'Expert submitted final review findings and marked Project Review completed.',
+      previousStatus,
+      newStatus: 'Completed',
+      timestamp: nowIso
+    });
+    const chat = prList(row.chat);
+    chat.push({
+      id: `msg-${Date.now()}-final`,
+      projectReviewId: row.project_review_id,
+      senderId: 'system',
+      senderRole: 'system',
+      senderName: 'System',
+      content: '🏆 Project Review Completed! Final review audit report and recommendations have been published.',
+      timestamp: nowIso,
+      read: true
+    });
+    patch.activity_timeline = timeline;
+    patch.chat = chat;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
+
+// 11. POST /api/project-reviews/:id/archive — soft delete from the client's or expert's history.
+app.post('/api/project-reviews/:id/archive', withProjectReviewLock(async (req, res) => {
+  try {
+    const { role } = req.body || {};
+    const row = await loadReviewOr404(req, res);
+    if (!row) return;
+    const patch = {};
+    if (role === 'client') patch.client_archived = true;
+    else if (role === 'expert') patch.expert_archived = true;
+    const timeline = prList(row.activity_timeline);
+    timeline.push({
+      activityId: `act-${Date.now()}`,
+      projectReviewId: row.project_review_id,
+      userId: role === 'expert' ? row.expert_id : row.client_id,
+      userName: role === 'expert' ? row.expert_name : row.client_name,
+      role: role || 'client',
+      eventType: 'history_archived',
+      description: `Project Review archived from ${role || 'user'} history view. Financial and audit records preserved.`,
+      timestamp: prNow()
+    });
+    patch.activity_timeline = timeline;
+    const projectReview = await saveProjectReview(row.project_review_id, patch);
+    res.json({ success: true, projectReview });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+}));
 
 // ============================================================
 // PLATFORM SETTINGS ENDPOINTS
@@ -1959,12 +3221,14 @@ app.get('/api/platform-settings', async (req, res) => {
     const config = settings?.find(s => s.key === 'platform_charge')?.value ||
                   { feeType: 'fixed', feeValue: 200, currency: 'INR' };
 
+    // PERF (F11): public fee config → CDN copy for 30 s; ?fresh=… bypasses it after an admin save.
+    res.setHeader('Cache-Control', req.query.fresh ? 'no-store' : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120');
     res.json({ success: true, config, platformCharge: config });
   } catch (err) {
     try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const config = db.platformCharge || { feeType: 'fixed', feeValue: 200, currency: 'INR' };
+      const db = readDb(); // local development only (empty in production)
+      if (!db.platformCharge) throw err;
+      const config = db.platformCharge;
       res.json({ success: true, config, platformCharge: config });
     } catch {
       res.status(500).json({ success: false, error: err.message });
@@ -1973,20 +3237,74 @@ app.get('/api/platform-settings', async (req, res) => {
 });
 
 // Update Platform Settings
+// Pricing audit trail (PDF 7.5 / 9.11 / 25.4) — table public.pricing_audit_logs (migration 01).
+async function logPricingChange(entry) {
+  try {
+    const { error } = await supabase.from('pricing_audit_logs').insert(entry);
+    if (error && error.code !== 'PGRST205') console.warn('[pricing-audit] not stored:', error.message);
+  } catch (err) { console.warn('[pricing-audit] not stored:', err.message); }
+}
+// Admin overview KPIs (real numbers from the ledger; migration 20261201_04). Admin only.
+app.get('/api/admin/kpis', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' });
+    const { data, error } = await supabase.rpc('admin_kpis');
+    if (error) {
+      if (isMissingFunction(error)) return res.json({ success: true, available: false });
+      throw error;
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, available: true, clients: Number(data.clients) || 0, clientPayments: Number(data.client_payments) || 0, expertPayouts: Number(data.expert_payouts) || 0 });
+  } catch (err) {
+    console.error('[admin] kpis failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load the figures.' });
+  }
+});
+
+app.get('/api/admin/pricing-audit', async (req, res) => {
+  try {
+    const caller = await getSessionCaller(req);
+    if (!caller || caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Admin only' });
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    let q = supabase.from('pricing_audit_logs').select('id, change_type, expert_id, actor_email, actor_role, old_value, new_value, created_at')
+      .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(limit);
+    if (req.query.before) q = q.lt('created_at', String(req.query.before));
+    if (req.query.expertId) q = q.eq('expert_id', String(req.query.expertId));
+    const { data, error } = await q;
+    if (error) {
+      if (error.code === 'PGRST205') return res.json({ success: true, logs: [], note: 'migration 20261126_01 not installed' });
+      throw error;
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, logs: data || [], nextBefore: data && data.length === limit ? data[data.length - 1].created_at : null });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Could not load the audit trail.' });
+  }
+});
+
 app.post('/api/platform-settings', async (req, res) => {
   try {
-    const { feeType, feeValue, role } = req.body;
+    const { feeType, feeValue } = req.body;
 
-    if (role !== 'admin') {
+    if (!(await isAuthorizedAdmin(req))) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
     }
 
+    if (!['fixed', 'percentage'].includes(String(feeType))) return res.status(400).json({ success: false, error: 'feeType must be fixed or percentage' });
+    const numFee = Number(feeValue);
+    if (!Number.isFinite(numFee) || numFee < 0 || (feeType === 'percentage' && numFee > 100) || numFee > 100000) {
+      return res.status(400).json({ success: false, error: 'Fee value must be ≥ 0 (and ≤ 100 for a percentage)' });
+    }
     const config = {
       feeType,
-      feeValue: Number(feeValue),
+      feeValue: numFee,
       currency: 'INR',
       updatedAt: new Date().toISOString()
     };
+    const feeCaller = await getSessionCaller(req);
+    const { data: oldFee } = await supabase.from('platform_settings').select('value').eq('key', 'platform_charge').maybeSingle();
 
     const { data: settings, error } = await supabase
       .from('platform_settings')
@@ -1996,6 +3314,7 @@ app.post('/api/platform-settings', async (req, res) => {
       .single();
 
     if (error) throw error;
+    await logPricingChange({ change_type: 'platform_fee', actor_email: feeCaller?.email || null, actor_role: feeCaller?.role || null, old_value: oldFee?.value || null, new_value: config });
     res.json({ success: true, config, platformCharge: config });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -2007,56 +3326,354 @@ app.post('/api/platform-settings', async (req, res) => {
 // ============================================================
 
 // Get User Notifications
+// ============================================================
+// NOTIFICATIONS (PDF 10 / 19 / E10) — table public.notifications (live columns + `target`).
+//  - individual notification: user_id = recipient e-mail/id, target = client|expert|admin
+//  - broadcast: ONE row with user_id = '*' and target = all|landing|client|expert (no per-user
+//    fan-out rows, so a broadcast to 100k users is one insert)
+//  - GET supports ?since=<iso> so the bell only downloads what is new
+// ============================================================
+const NOTIF_COLS = 'id, user_id, user_role, title, message, type, link, is_read, metadata, created_at, target';
+const NOTIF_TARGETS = new Set(['client', 'expert', 'admin', 'all', 'landing']);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function toAppNotification(r) {
+  const meta = r.metadata || {};
+  return {
+    id: meta.client_id || r.id, serverId: r.id,
+    target: r.target || r.user_role || 'all', audienceType: r.target || r.user_role,
+    recipientId: r.user_id === '*' ? undefined : r.user_id, recipientName: meta.recipientName,
+    recipientType: r.user_role, type: r.type, title: r.title, message: r.message,
+    actionLink: r.link || undefined, read: Boolean(r.is_read), status: r.is_read ? 'read' : 'delivered',
+    createdAt: r.created_at, timestamp: r.created_at, channel: 'in_app', eventName: meta.eventName, metadata: meta
+  };
+}
+function notifRow(n, sender) {
+  const target = NOTIF_TARGETS.has(String(n.target)) ? String(n.target) : 'all';
+  const recipient = String(n.recipientId || '').toLowerCase().trim().slice(0, 200);
+  const broadcast = !recipient || recipient === 'all' || recipient === 'expert-user' || recipient === 'client-user';
+  return {
+    user_id: broadcast ? (target === 'admin' ? 'admin' : '*') : recipient,
+    user_role: target === 'landing' || target === 'all' ? 'all' : target,
+    target,
+    title: String(n.title || '').slice(0, 255) || 'Notification',
+    message: String(n.message || '').slice(0, 4000) || ' ',
+    type: String(n.type || 'system').slice(0, 50),
+    link: n.actionLink ? String(n.actionLink).slice(0, 300) : null,
+    is_read: false,
+    // sender last: the server-stamped sender cannot be overwritten by client-supplied metadata
+    metadata: { client_id: n.id ? String(n.id).slice(0, 100) : undefined, recipientName: n.recipientName, eventName: n.eventName, ...(n.metadata && typeof n.metadata === 'object' ? n.metadata : {}), sender: sender || undefined }
+  };
+}
+function sinceFilter(q, since) {
+  if (!since) return q;
+  const d = new Date(String(since));
+  return Number.isNaN(d.getTime()) ? q : q.gt('created_at', d.toISOString());
+}
+
 app.get('/api/notifications', async (req, res) => {
   try {
-    const { userId } = req.query;
-    const { data: notifications, error } = await supabase
-      .from('notifications')
-      // Only the fields the notification centre shows, newest 50 (egress fix).
-      .select('id, user_id, user_role, title, message, type, link, is_read, metadata, created_at')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false })
-      .limit(50);
-
-    if (error) throw error;
-    res.json({ success: true, notifications: notifications || [] });
+    const role = String(req.query.role || 'landing').toLowerCase();
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    // Public landing feed: broadcasts only, CDN-cacheable for 30 s
+    if (role === 'landing') {
+      const { data, error } = await sinceFilter(supabase.from('notifications').select(NOTIF_COLS).eq('user_id', '*').in('target', ['landing', 'all']), req.query.since)
+        .order('created_at', { ascending: false }).limit(20);
+      if (error) throw error;
+      res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30, stale-while-revalidate=120');
+      return res.json({ success: true, notifications: (data || []).map(toAppNotification) });
+    }
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const effRole = caller.role === 'admin' ? 'admin' : caller.role;
+    const mine = new Set([caller.email, ...caller.ids].map((x) => String(x).toLowerCase()).filter(Boolean));
+    if (effRole === 'admin') mine.add('admin');
+    const ownQ = sinceFilter(supabase.from('notifications').select(NOTIF_COLS).in('user_id', [...mine].slice(0, 20)), req.query.since)
+      .order('created_at', { ascending: false }).limit(limit);
+    const bcQ = sinceFilter(supabase.from('notifications').select(NOTIF_COLS).eq('user_id', '*').in('target', effRole === 'admin' ? ['all', 'landing', 'client', 'expert'] : ['all', effRole]), req.query.since)
+      .order('created_at', { ascending: false }).limit(20);
+    const [own, bc] = await Promise.all([ownQ, bcQ]);
+    if (own.error) throw own.error;
+    if (bc.error) throw bc.error;
+    const st = await broadcastState(caller.email, (bc.data || []).map((r) => r.id));
+    const bcRows = (bc.data || [])
+      .filter((r) => !st.clearedBefore || new Date(r.created_at) > new Date(st.clearedBefore))
+      .map((r) => (st.reads.has(r.id) ? { ...r, is_read: true } : r));
+    const rows = [...(own.data || []), ...bcRows].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, notifications: rows.map(toAppNotification), serverTime: new Date().toISOString() });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[notifications] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load notifications.' });
   }
 });
 
-// Create Notification
-app.post('/api/notifications', async (req, res) => {
+// Non-admin senders (the app notifies the other party of a booking / review):
+//  - at most 10 notifications per request (30 requests a minute per sender for everyone, per instance)
+//  - each recipient must be a real account (users/experts by e-mail or id), yourself, or 'admin'
+//  - at most 20 notifications an hour from one sender to one recipient, counted in the database
+//    so the cap holds across every server instance
+//  - no links to other sites (phishing); in-app paths only
+const NOTIF_PAIR_LIMIT_PER_HOUR = 20;
+async function notifRecipientExists(recipient) {
+  const email = safeEmail(recipient);
+  const id = email ? null : safeId(recipient);
+  if (!email && !id) return false;
+  const [u, e] = await Promise.all([
+    supabase.from('users').select('id').eq(email ? 'email' : 'id', email || id).limit(1),
+    email ? supabase.from('experts').select('id').eq('email', email).limit(1) : supabase.from('experts').select('id').or(`id.eq.${id},user_id.eq.${id}`).limit(1)
+  ]);
+  return Boolean(u.data?.length || e.data?.length);
+}
+async function notifSenderError(caller, rows) {
+  if (rows.length > 10) return { status: 400, code: 'too_many', error: 'At most 10 notifications per request.' };
+  if (rows.some((r) => r.link && (/^[a-z][\w+.-]*:/i.test(r.link) || r.link.startsWith('//')))) return { status: 400, code: 'invalid_link', error: 'Links must point inside the app.' };
+  const since = new Date(Date.now() - 3600_000).toISOString();
+  for (const recipient of new Set(rows.map((r) => r.user_id))) {
+    if (recipient === 'admin' || kvIsSelf(caller, recipient)) continue;
+    if (!(await notifRecipientExists(recipient))) return { status: 400, code: 'unknown_recipient', error: 'The recipient is not a registered user.' };
+    const { data } = await supabase.from('notifications').select('id').eq('user_id', recipient).eq('metadata->>sender', caller.email).gte('created_at', since).limit(NOTIF_PAIR_LIMIT_PER_HOUR + 1);
+    const pending = rows.filter((r) => r.user_id === recipient).length;
+    if ((data?.length || 0) + pending > NOTIF_PAIR_LIMIT_PER_HOUR) return { status: 429, code: 'rate_limited', error: 'Too many notifications to this person. Please try again later.' };
+  }
+  return null;
+}
+
+// Create one or many (array) notifications in ONE bulk insert. Signed-in users may notify a
+// specific recipient (the app notifies the other party of a booking); broadcasts are admin-only.
+app.post('/api/notifications', rateLimit('notifications', 30, 60_000), async (req, res) => {
   try {
-    const notificationData = req.body;
-    const { data: notification, error } = await supabase
-      .from('notifications')
-      .insert(notificationData)
-      .select()
-      .single();
-
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const items = (Array.isArray(req.body) ? req.body : [req.body || {}]).slice(0, 100);
+    const rows = items.map((n) => notifRow(n, caller.email));
+    if (caller.role !== 'admin' && rows.some((r) => r.user_id === '*')) {
+      return res.status(403).json({ success: false, code: 'forbidden', error: 'Only an admin can send platform broadcasts.' });
+    }
+    if (caller.role !== 'admin') {
+      const bad = await notifSenderError(caller, rows);
+      if (bad) return res.status(bad.status).json({ success: false, code: bad.code, error: bad.error });
+    }
+    const { data, error } = await supabase.from('notifications').insert(rows).select(NOTIF_COLS);
     if (error) throw error;
-    res.json({ success: true, notification });
+    const mapped = (data || []).map(toAppNotification);
+    res.json({ success: true, notification: mapped[0], notifications: mapped });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[notifications] create failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save the notification.' });
   }
 });
 
-// Mark Notification as Read
+// Broadcasts are one shared row: "read" and "clear all" are kept per user (migration 20261202_06).
+// Before that migration the tables are missing: everything below quietly does nothing.
+const tableMissing = (e) => e && (e.code === 'PGRST205' || e.code === '42P01');
+async function broadcastState(userKey, ids) {
+  const out = { reads: new Set(), clearedBefore: null };
+  const [r, c] = await Promise.all([
+    ids.length ? supabase.from('notification_reads').select('notification_id').eq('user_key', userKey).in('notification_id', ids) : { data: [] },
+    supabase.from('notification_clears').select('cleared_before').eq('user_key', userKey).maybeSingle()
+  ]);
+  if (r.error && !tableMissing(r.error)) throw r.error;
+  if (c.error && !tableMissing(c.error)) throw c.error;
+  for (const x of r.data || []) out.reads.add(x.notification_id);
+  out.clearedBefore = c.data?.cleared_before || null;
+  return out;
+}
+function broadcastsFor(caller) {
+  const targets = caller.role === 'admin' ? ['all', 'landing', 'client', 'expert'] : ['all', caller.role];
+  return supabase.from('notifications').select('id').eq('user_id', '*').in('target', targets);
+}
+async function markBroadcastsRead(userKey, ids) {
+  if (!ids.length) return 0;
+  const { error } = await supabase.from('notification_reads').upsert(ids.map((id) => ({ user_key: userKey, notification_id: id })), { onConflict: 'user_key,notification_id', ignoreDuplicates: true });
+  if (error && !tableMissing(error)) throw error;
+  return error ? 0 : ids.length;
+}
+
+function ownNotifQuery(q, caller, id) {
+  const mine = [caller.email, ...caller.ids].map((x) => String(x).toLowerCase()).filter(Boolean);
+  if (caller.role === 'admin') mine.push('admin');
+  q = q.in('user_id', mine.slice(0, 20));
+  if (id) q = UUID_RE.test(id) ? q.eq('id', id) : q.eq('metadata->>client_id', id);
+  return q;
+}
+app.post(['/api/notifications/mark-read', '/api/notifications/:id/read'], async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const id = String(req.params.id || (req.body || {}).id || '');
+    if (!id) return res.status(400).json({ success: false, error: 'id is required' });
+    const { data, error } = await ownNotifQuery(supabase.from('notifications').update({ is_read: true }), caller, id).select('id');
+    if (error) throw error;
+    let updated = (data || []).length;
+    if (!updated) { // a broadcast: remember "read" for this user
+      const { data: bcRow } = await (UUID_RE.test(id) ? broadcastsFor(caller).eq('id', id) : broadcastsFor(caller).eq('metadata->>client_id', id)).limit(1);
+      if (bcRow?.length) updated = await markBroadcastsRead(caller.email, [bcRow[0].id]);
+    }
+    res.json({ success: true, updated });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Could not update the notification.' });
+  }
+});
 app.put('/api/notifications/:id/read', async (req, res) => {
+  const caller = await requireCaller(req, res);
+  if (!caller) return;
+  const { data, error } = await ownNotifQuery(supabase.from('notifications').update({ is_read: true }), caller, String(req.params.id)).select('id');
+  if (error) return res.status(500).json({ success: false, error: 'Could not update the notification.' });
+  res.json({ success: true, updated: (data || []).length });
+});
+app.post('/api/notifications/mark-all-read', async (req, res) => {
   try {
-    const { id } = req.params;
-    const { data: notification, error } = await supabase
-      .from('notifications')
-      .update({ is_read: true })
-      .eq('id', id)
-      .select()
-      .single();
-
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { data, error } = await ownNotifQuery(supabase.from('notifications').update({ is_read: true }), caller).eq('is_read', false).select('id');
     if (error) throw error;
-    res.json({ success: true, notification });
+    const { data: bcRows } = await broadcastsFor(caller).order('created_at', { ascending: false }).limit(50);
+    const bcRead = await markBroadcastsRead(caller.email, (bcRows || []).map((r) => r.id));
+    res.json({ success: true, updated: (data || []).length + bcRead });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'Could not update notifications.' });
+  }
+});
+app.post('/api/notifications/clear', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { data, error } = await ownNotifQuery(supabase.from('notifications').delete(), caller).select('id');
+    if (error) throw error;
+    // broadcasts are shared rows: hide those up to now for this user only
+    const c = await supabase.from('notification_clears').upsert({ user_key: caller.email, cleared_before: new Date().toISOString() }, { onConflict: 'user_key' });
+    if (c.error && !tableMissing(c.error)) throw c.error;
+    res.json({ success: true, deleted: (data || []).length });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Could not clear notifications.' });
+  }
+});
+
+// ============================================================
+// NOTIFICATION MANAGEMENT (PDF 9.7, issue H7): rules / templates / settings live in kv_settings
+// (admin_notification_*), scheduled sends in scheduled_notifications, delivery logs are the
+// notifications rows themselves. Sending on schedule and session reminders run in the database
+// (migration 20261202_05 + pg_cron), so no browser tab has to stay open.
+// ============================================================
+const NOTIF_CONFIG_KEYS = { rules: 'admin_notification_rules', templates: 'admin_notification_templates', settings: 'admin_notification_settings' };
+
+// Any signed-in user: the portals render notifications with the admin's templates and rules.
+app.get('/api/notification-config', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const v = await kvRead(Object.values(NOTIF_CONFIG_KEYS));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, rules: v[NOTIF_CONFIG_KEYS.rules] ?? null, templates: v[NOTIF_CONFIG_KEYS.templates] ?? null, settings: v[NOTIF_CONFIG_KEYS.settings] ?? null });
+  } catch (err) {
+    console.error('[notif-config] read failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load notification settings.' });
+  }
+});
+
+app.put('/api/admin/notification-config', rateLimit('kv', 120, 60_000), async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' });
+    const body = req.body || {};
+    const entries = [];
+    for (const [field, key] of Object.entries(NOTIF_CONFIG_KEYS)) {
+      if (body[field] === undefined) continue;
+      const ok = field === 'settings' ? body[field] && typeof body[field] === 'object' && !Array.isArray(body[field]) : Array.isArray(body[field]) && body[field].length <= 200;
+      if (!ok) return res.status(400).json({ success: false, code: 'invalid', error: `${field} has the wrong shape` });
+      if (Buffer.byteLength(JSON.stringify(body[field])) > KV_MAX_BYTES) return res.status(413).json({ success: false, code: 'too_large', error: `${field} is larger than 256 KB` });
+      entries.push([key, body[field]]);
+    }
+    if (!entries.length) return res.status(400).json({ success: false, error: 'rules, templates or settings is required' });
+    await kvWrite(entries);
+    res.json({ success: true, saved: entries.map(([k]) => k) });
+  } catch (err) {
+    console.error('[notif-config] write failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save notification settings.' });
+  }
+});
+
+// Delivery log = the latest notification rows (in-app is the only channel that is really sent).
+app.get('/api/admin/notification-logs', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' });
+    const { data, error } = await supabase.from('notifications').select(NOTIF_COLS).order('created_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, logs: (data || []).map((r) => ({
+      id: r.id, eventId: r.id, eventName: r.metadata?.eventName || r.type, recipientId: r.user_id === '*' ? `${r.target}-broadcast` : r.user_id,
+      recipientName: r.metadata?.recipientName || (r.user_id === '*' ? `All ${r.target}` : r.user_id), recipientType: r.target || r.user_role,
+      channel: 'in_app', title: r.title, message: r.message, status: r.is_read ? 'read' : 'delivered', deliveredAt: r.created_at,
+      createdAt: r.created_at, metadata: { ...(r.metadata || {}), sender: r.metadata?.sender }
+    })) });
+  } catch (err) {
+    console.error('[notif-logs] failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load the delivery log.' });
+  }
+});
+
+const toScheduled = (r) => ({ id: r.id, eventName: r.event_name, title: r.title, message: r.message, recipientType: r.target, recipientId: r.recipient_id || undefined,
+  channels: r.channels || ['in_app'], scheduledTime: r.send_at, status: r.status === 'sent' ? 'completed' : r.status, createdAt: r.created_at, sentAt: r.sent_at });
+async function scheduledAdmin(req, res) {
+  const caller = await requireCaller(req, res);
+  if (!caller) return null;
+  if (caller.role !== 'admin') { res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' }); return null; }
+  return caller;
+}
+const schedMissing = (res) => res.status(503).json({ success: false, code: 'migration_missing', error: 'Scheduled sending needs migration 20261202_05.' });
+
+app.get('/api/admin/scheduled-notifications', async (req, res) => {
+  try {
+    if (!(await scheduledAdmin(req, res))) return;
+    // also send anything already due (covers a missing / paused pg_cron job; the SQL is once-only)
+    await supabase.rpc('run_scheduled_notifications').then(() => {}, () => {});
+    const { data, error } = await supabase.from('scheduled_notifications').select('*').order('send_at', { ascending: false }).limit(200);
+    if (error) { if (error.code === 'PGRST205' || error.code === '42P01') return schedMissing(res); throw error; }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, scheduled: (data || []).map(toScheduled) });
+  } catch (err) {
+    console.error('[scheduled] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load scheduled notifications.' });
+  }
+});
+
+app.post('/api/admin/scheduled-notifications', rateLimit('notifications', 30, 60_000), async (req, res) => {
+  try {
+    const caller = await scheduledAdmin(req, res);
+    if (!caller) return;
+    const b = req.body || {};
+    const sendAt = new Date(String(b.scheduledTime || ''));
+    const title = String(b.title || '').trim().slice(0, 255), message = String(b.message || '').trim().slice(0, 4000);
+    if (!title || !message) return res.status(400).json({ success: false, code: 'invalid', error: 'Title and message are required.' });
+    if (Number.isNaN(sendAt.getTime())) return res.status(400).json({ success: false, code: 'invalid', error: 'A valid date and time is required.' });
+    const target = NOTIF_TARGETS.has(String(b.recipientType)) ? String(b.recipientType) : 'all';
+    const recipient = b.recipientId ? String(b.recipientId).toLowerCase().trim().slice(0, 200) : null;
+    const { data, error } = await supabase.from('scheduled_notifications').insert({
+      title, message, target, recipient_id: recipient, event_name: String(b.eventName || 'platform_broadcast').slice(0, 80),
+      channels: Array.isArray(b.channels) ? b.channels.slice(0, 3) : ['in_app'], send_at: sendAt.toISOString(), created_by: caller.email
+    }).select('*').single();
+    if (error) { if (error.code === 'PGRST205' || error.code === '42P01') return schedMissing(res); throw error; }
+    res.json({ success: true, scheduled: toScheduled(data) });
+  } catch (err) {
+    console.error('[scheduled] create failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not schedule the notification.' });
+  }
+});
+
+app.post('/api/admin/scheduled-notifications/:id/cancel', async (req, res) => {
+  try {
+    if (!(await scheduledAdmin(req, res))) return;
+    // only a still-queued row can be cancelled (a sent one stays sent)
+    const { data, error } = await supabase.from('scheduled_notifications').update({ status: 'cancelled' }).eq('id', String(req.params.id)).eq('status', 'scheduled').select('*');
+    if (error) throw error;
+    if (!data?.length) return res.status(409).json({ success: false, code: 'conflict', error: 'Already sent or cancelled.' });
+    res.json({ success: true, scheduled: toScheduled(data[0]) });
+  } catch (err) {
+    console.error('[scheduled] cancel failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not cancel.' });
   }
 });
 
@@ -2064,401 +3681,209 @@ app.put('/api/notifications/:id/read', async (req, res) => {
 // BOOKINGS ENDPOINTS
 // ============================================================
 
-// Helper to retrieve and filter bookings from db.json
-function getBookingsFromDb(dbObj, filters) {
-  let list = [];
-  if (Array.isArray(dbObj.bookings) && dbObj.bookings.length > 0) {
-    list = dbObj.bookings;
-  } else if (Array.isArray(dbObj.kv?.app_platform_sessions) && dbObj.kv.app_platform_sessions.length > 0) {
-    list = dbObj.kv.app_platform_sessions;
-  }
-
-  const cEmail = (filters.clientEmail || '').toLowerCase().trim();
-  const cId = String(filters.clientId || '').trim();
-  const eEmail = (filters.expertEmail || '').toLowerCase().trim();
-  const eId = String(filters.expertId || '').trim();
-  const st = (filters.status || '').toLowerCase().trim();
-  const softDeletes = dbObj.bookingSoftDeletes || {};
-
-  return list.filter(b => {
-    if (!b || !b.id) return false;
-    const bClientEmail = (b.client_email || b.clientEmail || '').toLowerCase().trim();
-    const bClientId = String(b.client_id || b.clientId || '').trim();
-    const bExpertEmail = (b.expert_email || b.expertEmail || '').toLowerCase().trim();
-    const bExpertId = String(b.expert_id || b.expertId || '').trim();
-    const bStatus = (b.status || '').toLowerCase().trim();
-
-    if (cEmail && cId) {
-      if (bClientEmail !== cEmail && bClientId !== cId) return false;
-    } else if (cEmail) {
-      if (bClientEmail !== cEmail) return false;
-    } else if (cId) {
-      if (bClientId !== cId) return false;
-    }
-
-    if (eEmail && eId) {
-      if (bExpertEmail !== eEmail && bExpertId !== eId) return false;
-    } else if (eEmail) {
-      if (bExpertEmail !== eEmail) return false;
-    } else if (eId) {
-      if (bExpertId !== eId) return false;
-    }
-
-    if (st && !bStatus.includes(st)) {
-      return false;
-    }
-
-    const sd = softDeletes[b.id] || {};
-    const delByClient = b.deleted_by_client === true || b.deletedByClient === true || sd.client === true;
-    const delByExpert = b.deleted_by_expert === true || b.deletedByExpert === true || sd.expert === true;
-    const delByAdmin = b.deleted_by_admin === true || b.deletedByAdmin === true || sd.admin === true;
-
-    if (filters.role === 'client' && delByClient) return false;
-    if (filters.role === 'expert' && delByExpert) return false;
-    if (filters.role === 'admin' && delByAdmin) return false;
-
-    return true;
-  }).map(b => {
-    const sd = softDeletes[b.id] || {};
-    return {
-      ...b,
-      deleted_by_client: b.deleted_by_client === true || b.deletedByClient === true || sd.client === true,
-      deleted_by_expert: b.deleted_by_expert === true || b.deletedByExpert === true || sd.expert === true,
-      deleted_by_admin: b.deleted_by_admin === true || b.deletedByAdmin === true || sd.admin === true,
-      deletedByClient: b.deleted_by_client === true || b.deletedByClient === true || sd.client === true,
-      deletedByExpert: b.deleted_by_expert === true || b.deletedByExpert === true || sd.expert === true,
-      deletedByAdmin: b.deleted_by_admin === true || b.deletedByAdmin === true || sd.admin === true
-    };
-  });
-}
 
 // Get Bookings
 app.get('/api/bookings', async (req, res) => {
   try {
-    const { clientId, clientEmail, expertId, expertEmail, status, role } = req.query;
-
-    let bookings = [];
-    try {
-      // Only real booking columns (never select('*')); paged with ?limit=&offset= (default 200).
-      const bLimit = clampInt(req.query.limit, 200, 1, 500);
-      const bOffset = clampInt(req.query.offset, 0, 0, 100000);
-      let query = supabase.from('bookings').select(COLUMNS.BOOKING);
-
-      if (clientId && clientEmail) {
-        query = query.or(`client_id.eq.${clientId},client_email.ilike.${clientEmail.toLowerCase()}`);
-      } else if (clientId) {
-        query = query.eq('client_id', clientId);
-      } else if (clientEmail) {
-        query = query.ilike('client_email', clientEmail.toLowerCase());
-      }
-
-      if (expertId && expertEmail) {
-        query = query.or(`expert_id.eq.${expertId},expert_email.ilike.${expertEmail.toLowerCase()}`);
-      } else if (expertId) {
-        query = query.eq('expert_id', expertId);
-      } else if (expertEmail) {
-        query = query.ilike('expert_email', expertEmail.toLowerCase());
-      }
-
-      if (status) {
-        query = query.ilike('status', `%${status}%`);
-      }
-
-      query = query.order('created_at', { ascending: false }).order('id', { ascending: true }).range(bOffset, bOffset + bLimit - 1);
-
-      const { data, error } = await query;
-      if (!error && Array.isArray(data) && data.length > 0) {
-        bookings = data;
-      }
-    } catch {}
-
-    if (bookings.length === 0) {
-      const db = readDb();
-      bookings = getBookingsFromDb(db, { clientId, clientEmail, expertId, expertEmail, status, role });
+    // Who may see which bookings is decided by the signed session: admin = all (with filters),
+    // client = own bookings, expert = bookings assigned to them. (Was: no check at all.)
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { clientId, clientEmail, expertId, expertEmail, status } = req.query;
+    if (!absentOrSafeKey(clientId) || !absentOrSafeKey(expertId) || !absentOrSafeEmail(clientEmail) || !absentOrSafeEmail(expertEmail)) {
+      return res.status(400).json({ success: false, error: 'Invalid id or email filter' });
     }
-
-    res.json({ success: true, data: bookings, bookings });
+    const bLimit = clampInt(req.query.limit, 200, 1, 500);
+    const bOffset = clampInt(req.query.offset, 0, 0, 100000);
+    const cols = bookingPayoutColumnsReady ? COLUMNS.BOOKING + ', expert_payout, payout_transferred, payout_at, deleted_by_client, deleted_by_expert, deleted_by_admin' : COLUMNS.BOOKING;
+    let query = supabase.from('bookings').select(cols);
+    const ids = [...caller.ids].map(String).filter((x) => /^[\w.@-]{1,100}$/.test(x)).slice(0, 10);
+    if (caller.role === 'admin') {
+      if (clientId) query = query.eq('client_id', String(clientId));
+      if (clientEmail) query = query.eq('client_email', String(clientEmail).toLowerCase());
+      if (expertId) query = query.eq('expert_id', String(expertId));
+      if (expertEmail) query = query.eq('expert_email', String(expertEmail).toLowerCase());
+    } else if (caller.role === 'expert') {
+      query = query.or([`expert_email.eq.${caller.email}`, ...ids.map((x) => `expert_id.eq.${x}`)].join(','));
+    } else {
+      query = query.or([`client_email.eq.${caller.email}`, ...ids.map((x) => `client_id.eq.${x}`)].join(','));
+    }
+    if (status) query = query.eq('status', normalizeBookingStatus(String(status)));
+    query = query.order('created_at', { ascending: false }).order('id', { ascending: true }).range(bOffset, bOffset + bLimit - 1);
+    let { data, error } = await query;
+    if (error && /expert_payout|payout_transferred|payout_at|deleted_by_/.test(error.message || '')) {
+      bookingPayoutColumnsReady = false; // migration 20261126_01 not installed yet
+      return res.status(503).json({ success: false, error: 'Please retry.' });
+    }
+    if (error) throw error;
+    // "reviewed" comes from the reviews table (was kept only in the client's browser, so the
+    // Rate & Review prompt came back on another device). One review per booking (PDF E6).
+    const rows = data || [];
+    const reviewed = new Set();
+    const done = rows.filter((r) => r.status === 'completed'); // only a completed session can be rated
+    for (let i = 0; i < done.length; i += 150) {
+      const { data: rv, error: rvErr } = await supabase.from('reviews').select('session_id').in('session_id', done.slice(i, i + 150).map((r) => r.id));
+      if (rvErr) break; // reviews table missing: leave the flag off
+      for (const r of rv || []) reviewed.add(r.session_id);
+    }
+    const out = rows.map((r) => (reviewed.has(r.id) ? { ...r, reviewed: true } : r));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, data: out, bookings: out });
   } catch (err) {
-    const db = readDb();
-    const fallback = getBookingsFromDb(db, req.query);
-    res.json({ success: true, data: fallback, bookings: fallback });
+    console.error('[bookings] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load bookings.' });
   }
 });
 
 // Helper: Extract caller identity from request headers/body
-function getCallerIdentity(req) {
-  const userId = req.headers['x-user-id'] || req.body?.callerId || req.body?.clientId || '';
-  const userEmail = (req.headers['x-user-email'] || req.body?.callerEmail || req.body?.clientEmail || '').toLowerCase().trim();
-  const userRole = (req.headers['x-user-role'] || req.body?.callerRole || req.body?.role || '').toLowerCase().trim();
-  const isAdmin = isAuthorizedAdmin(req);
-  return { userId, userEmail, userRole: isAdmin ? 'admin' : userRole, isAdmin };
+async function getCallerIdentity(req) {
+  // Identity from the signed session only; x-user-* headers and body fields are ignored.
+  const caller = await getSessionCaller(req);
+  if (!caller) return { userId: '', userEmail: '', userRole: '', isAdmin: false, ids: new Set() };
+  return { userId: [...caller.ids][0] || '', userEmail: caller.email, userRole: caller.role, isAdmin: caller.role === 'admin', ids: caller.ids };
 }
 
-// Create Booking (Backend Protected Endpoint using Service Role Key)
-app.post('/api/bookings', async (req, res) => {
+// Booking writes (PDF 6.3 / 7.4 / 26 / E5). Supabase is the only store (db.json writes used to
+// run FIRST and throw on Vercel's read-only disk, so status changes were never saved there).
+// Identity comes from the signed session; x-user-* headers are ignored.
+const BOOKING_TRANSITIONS = {
+  pending: ['accepted', 'rejected', 'cancelled'],
+  accepted: ['live', 'completed', 'cancelled'],
+  live: ['completed', 'cancelled'],
+  completed: [],
+  rejected: [],
+  cancelled: []
+};
+function bookingRoleFor(caller, b) {
+  if (!caller) return null;
+  if (caller.role === 'admin') return 'admin';
+  const owns = (email, id) => (email && String(email).toLowerCase() === caller.email) || (id && caller.ids.has(String(id)));
+  if (owns(b.expert_email, b.expert_id)) return 'expert';
+  if (owns(b.client_email, b.client_id)) return 'client';
+  return null;
+}
+
+// Legacy create (the app uses POST /api/bookings/checkout, which also takes the payment).
+// Kept for older clients: session required, the client identity comes from the session.
+app.post('/api/bookings', rateLimit('booking', 20, 60_000), async (req, res) => {
   try {
-    const caller = getCallerIdentity(req);
-    const bookingData = req.body;
-
-    // Security Check 1: User identity required
-    if (!caller.isAdmin && !caller.userId && !caller.userEmail) {
-      return res.status(401).json({ success: false, error: 'Unauthenticated: User identity is required to create a booking' });
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const b = { ...(req.body || {}) };
+    if (caller.role !== 'admin') {
+      b.client_email = caller.email;
+      b.client_id = [...caller.ids][0] || caller.email;
+      if (normalizeBookingStatus(b.status) !== 'pending') return res.status(400).json({ success: false, error: "New consultations must start as 'pending'" });
     }
-
-    // Security Check 2: A client cannot insert with another client's id
-    if (!caller.isAdmin && caller.userId && bookingData.client_id && String(caller.userId) !== String(bookingData.client_id)) {
-      return res.status(403).json({ success: false, error: 'Forbidden: You cannot book on behalf of another client' });
+    b.status = normalizeBookingStatus(b.status) || 'pending';
+    if (!b.topic || !b.expert_id || !(b.scheduled_date || b.booking_date)) {
+      return res.status(400).json({ success: false, error: 'topic, expert_id and scheduled_date are required' });
     }
-
-    // Security Check 3: A client cannot set status 'accepted' on creation
-    if (!caller.isAdmin && bookingData.status && ['accepted', 'Confirmed', 'Live', 'completed'].includes(bookingData.status)) {
-      return res.status(400).json({ success: false, error: "Forbidden: New client consultations cannot be created with 'accepted' status" });
+    const allowed = new Set(COLUMNS.BOOKING.split(',').map((c) => c.trim()));
+    const row = Object.fromEntries(Object.entries(b).filter(([k, v]) => allowed.has(k) && v !== undefined));
+    row.id = String(row.id || `bkg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+    const { data, error } = await supabase.from('bookings').insert(row).select(COLUMNS.BOOKING).single();
+    if (error) {
+      if (error.code === '23505') return res.status(409).json({ success: false, code: '23505', error: 'This slot was just booked, please choose another time' });
+      throw error;
     }
-    bookingData.status = bookingData.status || 'pending';
-
-    // FIX 3: NOT NULL field validation
-    if (!bookingData.topic || (!bookingData.scheduled_date && !bookingData.when) || (!bookingData.client_id && !bookingData.clientId && !bookingData.clientEmail)) {
-      return res.status(400).json({
-        success: false,
-        error: 'Missing required field: topic, scheduled_date, scheduled_time, client_id, and expert_id are required'
-      });
-    }
-
-    // Persist to db.json immediately as authoritative single source of truth
-    const db = readDb();
-    if (!Array.isArray(db.bookings)) {
-      db.bookings = Array.isArray(db.kv?.app_platform_sessions) ? [...db.kv.app_platform_sessions] : [];
-    }
-    const bIdx = db.bookings.findIndex(b => b.id === bookingData.id);
-    if (bIdx >= 0) {
-      db.bookings[bIdx] = { ...db.bookings[bIdx], ...bookingData };
-    } else {
-      db.bookings.unshift(bookingData);
-    }
-
-    if (!db.kv) db.kv = {};
-    if (!Array.isArray(db.kv.app_platform_sessions)) db.kv.app_platform_sessions = [];
-    const sIdx = db.kv.app_platform_sessions.findIndex(s => s.id === bookingData.id);
-    if (sIdx >= 0) {
-      db.kv.app_platform_sessions[sIdx] = { ...db.kv.app_platform_sessions[sIdx], ...bookingData };
-    } else {
-      db.kv.app_platform_sessions.unshift(bookingData);
-    }
-
-    const clientEmail = (bookingData.client_email || bookingData.clientEmail || '').toLowerCase().trim();
-    if (clientEmail) {
-      const clientKey = `client_upcoming_${clientEmail}`;
-      if (!Array.isArray(db.kv[clientKey])) db.kv[clientKey] = [];
-      const cIdx = db.kv[clientKey].findIndex(b => b.id === bookingData.id);
-      if (cIdx >= 0) db.kv[clientKey][cIdx] = { ...db.kv[clientKey][cIdx], ...bookingData };
-      else db.kv[clientKey].unshift(bookingData);
-    }
-
-    const expertEmail = (bookingData.expert_email || bookingData.expertEmail || '').toLowerCase().trim();
-    if (expertEmail) {
-      const expertKey = `expert_requests_${expertEmail}`;
-      if (!Array.isArray(db.kv[expertKey])) db.kv[expertKey] = [];
-      const eIdx = db.kv[expertKey].findIndex(b => b.id === bookingData.id);
-      if (eIdx >= 0) db.kv[expertKey][eIdx] = { ...db.kv[expertKey][eIdx], ...bookingData };
-      else db.kv[expertKey].unshift(bookingData);
-    }
-
-    writeDb(db);
-
-    // Try Supabase insert in background
-    try {
-      await supabase.from('bookings').insert(bookingData);
-    } catch (sbErr) {
-      console.warn('[server] Supabase insert warning (persisted to db.json):', sbErr.message);
-    }
-
-    res.json({ success: true, booking: bookingData });
+    res.json({ success: true, booking: data });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[bookings] create failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not create the booking.' });
   }
 });
 
-// Update Booking (Backend Protected Endpoint using Service Role Key)
-app.patch('/api/bookings/:id', async (req, res) => {
+// Status / Meet link update. Expert of the booking: accept / reject / live / complete + Meet link.
+// Client of the booking: cancel only. Admin: anything allowed by the transition table.
+app.patch('/api/bookings/:id', rateLimit('booking-update', 60, 60_000), async (req, res) => {
   try {
-    const { id } = req.params;
-    const caller = getCallerIdentity(req);
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const id = String(req.params.id);
+    const { data: existing } = await supabase.from('bookings').select(COLUMNS.BOOKING).eq('id', id).maybeSingle();
+    if (!existing) return res.status(404).json({ success: false, error: 'Booking not found' });
+    const role = bookingRoleFor(caller, existing);
+    if (!role) return res.status(403).json({ success: false, error: "Forbidden: you cannot update another user's booking" });
 
-    const db = readDb();
-    if (!Array.isArray(db.bookings)) {
-      db.bookings = Array.isArray(db.kv?.app_platform_sessions) ? [...db.kv.app_platform_sessions] : [];
-    }
-
-    // Find existing booking in db.json or Supabase
-    let existing = db.bookings.find(b => b.id === id) || (db.kv?.app_platform_sessions || []).find(s => s.id === id);
-    if (!existing) {
-      try {
-        const { data: supaExisting } = await supabase.from('bookings').select(COLUMNS.BOOKING).eq('id', id).maybeSingle();
-        if (supaExisting) existing = supaExisting;
-      } catch {}
-    }
-
-    if (!existing) {
-      return res.status(404).json({ success: false, error: 'Booking not found' });
-    }
-
-    if (!caller.isAdmin) {
-      const isAssignedExpert = (caller.userId && String(existing.expert_id || existing.expertId) === String(caller.userId)) ||
-        (caller.userEmail && (existing.expert_email || existing.expertEmail) && String(existing.expert_email || existing.expertEmail).toLowerCase() === caller.userEmail);
-
-      const isOwningClient = (caller.userId && String(existing.client_id || existing.clientId) === String(caller.userId)) ||
-        (caller.userEmail && (existing.client_email || existing.clientEmail) && String(existing.client_email || existing.clientEmail).toLowerCase() === caller.userEmail);
-
-      // Security: Expert can only update their own bookings
-      if (caller.userRole === 'expert' || isAssignedExpert) {
-        if (!isAssignedExpert) {
-          return res.status(403).json({ success: false, error: 'Forbidden: Experts can only update their own assigned consultations' });
+    const patch = {};
+    const body = req.body || {};
+    if (body.status !== undefined) {
+      const next = normalizeBookingStatus(body.status);
+      const cur = normalizeBookingStatus(existing.status);
+      if (next !== cur) {
+        if (role === 'client' && next !== 'cancelled') return res.status(403).json({ success: false, error: 'Forbidden: Clients cannot accept consultations' });
+        if (!(BOOKING_TRANSITIONS[cur] || []).includes(next) && role !== 'admin') {
+          return res.status(409).json({ success: false, code: 'invalid_transition', error: `A ${cur} booking cannot become ${next}` });
         }
-      } else if (caller.userRole === 'client' || isOwningClient) {
-        if (!isOwningClient) {
-          return res.status(403).json({ success: false, error: "Forbidden: You cannot update another user's booking" });
-        }
-        if (req.body.status && ['accepted', 'completed', 'Confirmed', 'Live'].includes(req.body.status)) {
-          return res.status(403).json({ success: false, error: 'Forbidden: Clients cannot accept consultations' });
-        }
+        patch.status = next;
       }
     }
-
-    const updateData = {
-      ...existing,
-      ...req.body,
-      updated_at: new Date().toISOString()
-    };
-
-    const meetVal = req.body.meet_link ?? req.body.meeting_link ?? req.body.meetUrl ?? req.body.meetLink;
+    const meetVal = body.meet_link ?? body.meeting_link ?? body.meetUrl ?? body.meetLink;
     if (meetVal !== undefined) {
-      if (meetVal && typeof meetVal === 'string' && meetVal.trim() !== '') {
-        const cleanMeet = meetVal.trim();
-        const isGoogleMeet = /^https:\/\/meet\.google\.com\/[a-zA-Z0-9_\-]+(\?.*)?$/i.test(cleanMeet);
-        if (!isGoogleMeet) {
-          return res.status(400).json({ success: false, error: 'Invalid Google Meet URL. Format must be https://meet.google.com/xxx-yyyy-zzz' });
-        }
+      if (role === 'client') return res.status(403).json({ success: false, error: 'Only the expert can set the Meet link' });
+      const clean = String(meetVal || '').trim();
+      if (clean && !/^https:\/\/meet\.google\.com\/[a-zA-Z0-9_\-]+(\?.*)?$/i.test(clean)) {
+        return res.status(400).json({ success: false, error: 'Invalid Google Meet URL. Format must be https://meet.google.com/xxx-yyyy-zzz' });
       }
-      updateData.meet_link = meetVal;
-      updateData.meeting_link = meetVal;
-      updateData.meetUrl = meetVal;
-      updateData.meeting_link_sent_at = req.body.meeting_link_sent_at || updateData.meeting_link_sent_at || (meetVal ? new Date().toISOString() : null);
+      patch.meet_link = clean || null;
+      patch.meeting_link = clean || null;
+      if (clean && !existing.meeting_link_sent_at) patch.meeting_link_sent_at = new Date().toISOString();
     }
-
-    // Update in db.bookings
-    const bIdx = db.bookings.findIndex(b => b.id === id);
-    if (bIdx >= 0) {
-      db.bookings[bIdx] = { ...db.bookings[bIdx], ...updateData };
-    } else {
-      db.bookings.unshift(updateData);
+    if (!Object.keys(patch).length) return res.json({ success: true, booking: existing, unchanged: true });
+    // Decline / cancel: refund the client's booking debit once and free the slot, in one DB
+    // transaction (PDF 27 C3 known gap). Without migration 02 the old status-only update runs.
+    if (patch.status === 'rejected' || patch.status === 'cancelled') {
+      const { data: closed, error: cErr } = await supabase.rpc('close_booking', { p_booking_id: id, p_new_status: patch.status, p_from_status: existing.status });
+      if (!cErr) {
+        if (closed?.error === 'conflict') return res.status(409).json({ success: false, code: 'conflict', error: closed.message });
+        if (closed?.error === 'payout_credited') return res.status(409).json({ success: false, code: 'payout_credited', error: closed.message });
+        if (closed?.error) return res.status(400).json({ success: false, code: closed.error, error: closed.message || 'Could not close the booking.' });
+        delete patch.status;
+        if (Object.keys(patch).length) await supabase.from('bookings').update(patch).eq('id', id);
+        return res.json({ success: true, booking: { ...closed.booking, ...patch }, refunded: Number(closed.refunded) || 0 });
+      }
+      if (!isMissingFunction(cErr)) throw cErr;
+      if (!legacyMoneyPathsAllowed()) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Declining or cancelling is unavailable until database migration 20261126_02 is installed (the refund needs it).' });
+      console.warn('[bookings] close_booking missing (run migration 02): status changes without refund');
     }
-
-    // Sync to db.kv caches
-    if (!db.kv) db.kv = {};
-    if (Array.isArray(db.kv.app_platform_sessions)) {
-      const sIdx = db.kv.app_platform_sessions.findIndex(s => s.id === id);
-      if (sIdx >= 0) {
-        db.kv.app_platform_sessions[sIdx] = { ...db.kv.app_platform_sessions[sIdx], ...updateData };
-      } else {
-        db.kv.app_platform_sessions.unshift(updateData);
-      }
-    }
-
-    const cEmail = (updateData.client_email || updateData.clientEmail || '').toLowerCase().trim();
-    const eEmail = (updateData.expert_email || updateData.expertEmail || '').toLowerCase().trim();
-    const eName = (updateData.expert_name || updateData.expert || '').toLowerCase().trim();
-
-    for (const kvKey of Object.keys(db.kv)) {
-      if (kvKey.startsWith('client_upcoming_') && Array.isArray(db.kv[kvKey])) {
-        const cIdx = db.kv[kvKey].findIndex(b => b.id === id);
-        if (cIdx >= 0) {
-          db.kv[kvKey][cIdx] = { ...db.kv[kvKey][cIdx], ...updateData };
-        } else if (cEmail && kvKey === `client_upcoming_${cEmail}`) {
-          db.kv[kvKey].unshift(updateData);
-        }
-      }
-      if (kvKey.startsWith('expert_accepted_sessions_') && Array.isArray(db.kv[kvKey])) {
-        const aIdx = db.kv[kvKey].findIndex(b => b.id === id);
-        if (aIdx >= 0) {
-          db.kv[kvKey][aIdx] = { ...db.kv[kvKey][aIdx], ...updateData };
-        } else if (updateData.status && (updateData.status.toLowerCase().includes('accept') || updateData.status.toLowerCase().includes('confirm'))) {
-          if ((eEmail && kvKey === `expert_accepted_sessions_${eEmail}`) || (eName && kvKey === `expert_accepted_sessions_${eName}`)) {
-            db.kv[kvKey].unshift(updateData);
-          }
-        }
-      }
-      if (kvKey.startsWith('expert_requests_') && Array.isArray(db.kv[kvKey])) {
-        if (updateData.status && (updateData.status.toLowerCase().includes('accept') || updateData.status.toLowerCase().includes('reject') || updateData.status.toLowerCase().includes('decline'))) {
-          db.kv[kvKey] = db.kv[kvKey].filter(r => r.id !== id);
-        }
-      }
-    }
-
-    writeDb(db);
-
-    // Try Supabase update in background
-    try {
-      const sbPayload = {
-        updated_at: new Date().toISOString()
-      };
-      if (req.body.status) sbPayload.status = req.body.status;
-      if (meetVal !== undefined) {
-        sbPayload.meet_link = meetVal;
-        sbPayload.meeting_link = meetVal;
-        sbPayload.meeting_link_sent_at = updateData.meeting_link_sent_at;
-      }
-      await supabase.from('bookings').update(sbPayload).eq('id', id);
-    } catch (sbErr) {
-      console.warn('[server] Supabase update warning (persisted to db.json):', sbErr.message);
-    }
-
-    // Broadcast update across Supabase realtime channel
+    // optimistic guard: only apply if the status did not change since we read it
+    let q = supabase.from('bookings').update(patch).eq('id', id);
+    q = existing.status == null ? q.is('status', null) : q.eq('status', existing.status);
+    const { data, error } = await q.select(COLUMNS.BOOKING);
+    if (error) throw error;
+    if (!data || !data.length) return res.status(409).json({ success: false, code: 'conflict', error: 'The booking was changed by someone else. Please refresh.' });
     try {
       const ch = supabase.channel('bookings-realtime-channel');
-      await ch.send({
-        type: 'broadcast',
-        event: 'booking_updated',
-        payload: updateData
-      });
+      await ch.send({ type: 'broadcast', event: 'booking_updated', payload: data[0] });
     } catch {}
-
-    res.json({ success: true, booking: updateData });
+    res.json({ success: true, booking: data[0] });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[bookings] update failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not update the booking.' });
   }
 });
 
-// Soft-Delete Booking per Portal Role (Backend Protected Endpoint using Service Role Key)
+// "Remove from my list" per portal (soft delete flags on the booking row).
 app.delete('/api/bookings/:id', async (req, res) => {
   try {
-    const { id } = req.params;
-    const caller = getCallerIdentity(req);
-    const role = (caller.isAdmin ? 'admin' : (caller.userRole || req.body?.role || req.query?.role || 'client')).toLowerCase().trim();
-
-    const db = readDb();
-    if (!db.bookingSoftDeletes) db.bookingSoftDeletes = {};
-    if (!db.bookingSoftDeletes[id]) {
-      db.bookingSoftDeletes[id] = { client: false, expert: false, admin: false };
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const id = String(req.params.id);
+    const { data: existing } = await supabase.from('bookings').select('id, client_id, client_email, expert_id, expert_email').eq('id', id).maybeSingle();
+    if (!existing) return res.status(404).json({ success: false, error: 'Booking not found' });
+    const role = bookingRoleFor(caller, existing);
+    if (!role) return res.status(403).json({ success: false, error: 'Forbidden' });
+    const col = role === 'admin' ? 'deleted_by_admin' : role === 'expert' ? 'deleted_by_expert' : 'deleted_by_client';
+    const { error } = await supabase.from('bookings').update({ [col]: true }).eq('id', id);
+    if (error) {
+      if (error.code === 'PGRST204') return res.status(503).json({ success: false, code: 'migration_missing', error: 'Needs migration 20261126_01.' });
+      throw error;
     }
-    if (role === 'admin' || caller.isAdmin) db.bookingSoftDeletes[id].admin = true;
-    else if (role === 'expert') db.bookingSoftDeletes[id].expert = true;
-    else db.bookingSoftDeletes[id].client = true;
-
-    writeDb(db);
-
-    // Try Supabase update in background
-    try {
-      const updateData = role === 'admin'
-        ? { deleted_by_admin: true, updated_at: new Date().toISOString() }
-        : role === 'expert'
-          ? { deleted_by_expert: true, updated_at: new Date().toISOString() }
-          : { deleted_by_client: true, updated_at: new Date().toISOString() };
-      await supabase.from('bookings').update(updateData).eq('id', id);
-    } catch {}
-
     res.json({ success: true, message: `Booking removed from ${role} view successfully`, role });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[bookings] soft delete failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not remove the booking.' });
   }
 });
 
@@ -2467,88 +3892,71 @@ app.delete('/api/bookings/:id', async (req, res) => {
 // ============================================================
 
 // Create Razorpay Order
-app.post('/api/payment/create-order', async (req, res) => {
+// Razorpay (only when RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are set). The wallet is credited ONLY
+// from what Razorpay reports for the payment: never from an amount or user sent by the browser.
+async function razorpayClient() {
+  if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return null;
+  const Razorpay = (await import('razorpay')).default;
+  return new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
+}
+
+app.post('/api/payment/create-order', rateLimit('wallet', 30, 60_000), async (req, res) => {
   try {
-    const { amount, receipt, notes } = req.body;
-
-    if (!amount || !receipt) {
-      return res.status(400).json({ success: false, error: 'Amount and receipt are required' });
-    }
-
-    // Create order using Razorpay API
-    // Note: You need to install razorpay package: npm install razorpay
-    // And add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to .env
-    const Razorpay = (await import('razorpay')).default;
-    const razorpay = new Razorpay({
-      key_id: process.env.RAZORPAY_KEY_ID,
-      key_secret: process.env.RAZORPAY_KEY_SECRET
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const rupees = Number((req.body || {}).amount);
+    if (!Number.isFinite(rupees) || rupees < 1 || rupees > 1000000) return res.status(400).json({ success: false, error: 'Amount must be between ₹1 and ₹10,00,000' });
+    const razorpay = await razorpayClient();
+    if (!razorpay) return res.status(503).json({ success: false, code: 'not_configured', error: 'Online payments are not configured.' });
+    const order = await razorpay.orders.create({
+      amount: Math.round(rupees * 100), currency: 'INR',
+      receipt: `w-${Date.now()}`.slice(0, 40),
+      notes: { user_email: caller.email } // verify() credits only this account
     });
-
-    const options = {
-      amount: amount * 100, // Razorpay expects amount in paise
-      currency: 'INR',
-      receipt,
-      notes: notes || {}
-    };
-
-    const order = await razorpay.orders.create(options);
-
-    res.json({ success: true, order });
+    res.json({ success: true, order, key: process.env.RAZORPAY_KEY_ID });
   } catch (err) {
-    console.error('Error creating Razorpay order:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[payment] create-order failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not start the payment. Nothing was charged.' });
   }
 });
 
-// Verify Razorpay Payment
-app.post('/api/payment/verify', async (req, res) => {
+app.post('/api/payment/verify', rateLimit('wallet', 30, 60_000), async (req, res) => {
   try {
-    const { paymentId, orderId, signature } = req.body;
-
-    if (!paymentId || !orderId || !signature) {
-      return res.status(400).json({ success: false, error: 'Payment ID, Order ID, and Signature are required' });
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { paymentId, orderId, signature } = req.body || {};
+    if (!paymentId || !orderId || !signature) return res.status(400).json({ success: false, error: 'Payment ID, Order ID, and Signature are required' });
+    const razorpay = await razorpayClient();
+    if (!razorpay) return res.status(503).json({ success: false, code: 'not_configured', error: 'Online payments are not configured.' });
+    const expected = Buffer.from(crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex'));
+    const given = Buffer.from(String(signature));
+    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+      return res.status(400).json({ success: false, verified: false, code: 'invalid_signature', error: 'Invalid signature' });
     }
-
-    const crypto = (await import('crypto')).default;
-    const razorpaySecret = process.env.RAZORPAY_KEY_SECRET;
-
-    const generatedSignature = crypto
-      .createHmac('sha256', razorpaySecret)
-      .update(`${orderId}|${paymentId}`)
-      .digest('hex');
-
-    const isVerified = generatedSignature === signature;
-
-    if (isVerified) {
-      // Update payment status in database
-      await supabase
-        .from('wallet_transactions')
-        .insert({
-          id: `tx-${Date.now()}`,
-          user_id: req.body.userId || 'unknown',
-          user_email: req.body.userEmail || 'unknown',
-          user_role: req.body.userRole || 'client',
-          amount: req.body.amount,
-          type: 'CREDIT',
-          status: 'SUCCESS',
-          description: 'Payment successful',
-          related_booking_id: req.body.bookingId,
-          related_project_review_id: req.body.projectReviewId
-        });
-
-      res.json({ success: true, verified: true });
-    } else {
-      res.json({ success: false, verified: false, error: 'Invalid signature' });
+    // Amount, status and owner come from Razorpay (a ₹1 payment cannot be claimed as ₹1,00,000).
+    const [payment, order] = await Promise.all([razorpay.payments.fetch(String(paymentId)), razorpay.orders.fetch(String(orderId))]);
+    if (payment.order_id !== orderId || payment.status !== 'captured' || payment.currency !== 'INR') {
+      return res.status(409).json({ success: false, verified: false, code: 'not_captured', error: 'The payment has not been completed.' });
     }
+    if (String(order.notes?.user_email || '').toLowerCase() !== caller.email) {
+      return res.status(403).json({ success: false, code: 'forbidden', error: 'This payment belongs to another account.' });
+    }
+    const result = await applyWalletTransaction({
+      id: `tx-rzp-${String(paymentId).slice(0, 60)}`, user_id: [...caller.ids][0] || caller.email, user_email: caller.email,
+      user_role: caller.role === 'expert' ? 'expert' : 'client', amount: Number(payment.amount) / 100, type: 'CREDIT',
+      status: 'SUCCESS', description: 'Wallet top-up (Razorpay)', idempotency_key: `razorpay:${paymentId}` // a replayed payment credits once
+    });
+    res.json({ success: true, verified: true, balance: result.balance, duplicate: result.duplicate });
   } catch (err) {
-    console.error('Error verifying payment:', err);
-    res.status(500).json({ success: false, error: err.message });
+    if (err.code === 'migration_missing') return res.status(503).json({ success: false, code: err.code, error: err.message });
+    console.error('[payment] verify failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not confirm the payment. If money was taken, it will be credited after a retry.' });
   }
 });
 
-// Get Payment Status
 app.get('/api/payment/status/:orderId', async (req, res) => {
   try {
+    if (!(await requireCaller(req, res))) return; // L2: signed-in users only (was: anyone with an order id)
     const { orderId } = req.params;
 
     const Razorpay = (await import('razorpay')).default;
@@ -2569,36 +3977,116 @@ app.get('/api/payment/status/:orderId', async (req, res) => {
 // ============================================================
 // WALLET & KV ENDPOINTS
 // ============================================================
-app.get('/api/kv', (req, res) => {
+// KV store (PDF 2): table public.kv_settings (migration 20261126_01). Nothing is written to disk,
+// so it works on Vercel's read-only filesystem and is shared by every server instance.
+//  - a session is required (anonymous visitors cannot read or write anyone's queues/wallet keys)
+//  - keys starting with "admin_" are admin-only; values are capped at 256 KB
+//  - GET ?key=k or ?keys=k1,k2,… (max 25) → one round trip for a whole screen
+const KV_MAX_BYTES = 256 * 1024;
+// (spaces allowed: the portals build queue keys from display names, e.g. expert_requests_expert one)
+const KV_KEY_RE = /^[\w@.+: -]{1,200}$/;
+function kvOwnerOf(key) {
+  const m = String(key).match(/[\w.+-]+@[\w-]+\.[\w.-]+/);
+  return m ? m[0].toLowerCase() : null;
+}
+function kvAllowed(caller, key) {
+  if (!KV_KEY_RE.test(key)) return false;
+  if (caller.role === 'admin') return true;
+  if (key.startsWith('admin_')) return false;
+  // another person's wallet/earnings mirror may not be overwritten (the ledger is the real balance)
+  const m = KV_SUBJECT_RE.exec(key);
+  return !(m && KV_PRIVATE_KINDS.has(m[1]) && !kvIsSelf(caller, m[2]));
+}
+// Per-owner READ rule. Keys are "<kind>_<subject>", the subject being an e-mail, id or display name.
+// The portals only ever read queue keys from the server (expert_requests_*, expert_accepted_sessions_*,
+// client_upcoming_*); every other key is written as a backup and read from the browser's own copy.
+//  - admin: everything
+//  - your own keys (subject = your e-mail, one of your ids, or your display name)
+//  - an expert may read client_upcoming_<client e-mail> only for a client they have a booking with
+//  - nothing else (global keys such as app_platform_sessions, other people's queues and wallets)
+const KV_SUBJECT_RE = /^(notification_prefs|client_upcoming|client_wallet|client_deleted_sessions|expert_requests|expert_accepted_sessions|expert_declined|expert_deleted_sessions|expert_earnings|expert_wallet|expert_trend|expert_reviews)_(.+)$/;
+const KV_PRIVATE_KINDS = new Set(['client_wallet', 'expert_wallet', 'expert_earnings', 'expert_trend', 'notification_prefs']);
+function kvIsSelf(caller, subject) {
+  const s = String(subject).toLowerCase().trim();
+  return s === caller.email || [...(caller.ids || [])].some((id) => String(id).toLowerCase() === s) || Boolean(caller.names?.has(s));
+}
+async function kvCanRead(caller, key) {
+  if (!KV_KEY_RE.test(key)) return false;
+  if (caller.role === 'admin') return true;
+  const m = KV_SUBJECT_RE.exec(key);
+  if (!m) return false;
+  if (kvIsSelf(caller, m[2])) return true;
+  if (m[1] !== 'client_upcoming' || caller.role !== 'expert') return false;
+  const clientEmail = safeEmail(m[2]);
+  if (!clientEmail) return false;
+  const { data } = await supabase.from('bookings').select('id').eq('client_email', clientEmail).eq('expert_email', caller.email).limit(1);
+  return Boolean(data && data.length);
+}
+let kvTableMissing = false;
+async function kvRead(keys) {
+  if (!kvTableMissing) {
+    const { data, error } = await supabase.from('kv_settings').select('key, value, updated_at').in('key', keys);
+    if (!error) return Object.fromEntries((data || []).map((r) => [r.key, r.value]));
+    if (error.code !== 'PGRST205' && error.code !== '42P01') throw error;
+    kvTableMissing = true;
+    console.warn('[kv] table kv_settings missing — run supabase/migrations/20261126_01; using db.json (dev only)');
+  }
+  const kv = readDb().kv || {};
+  return Object.fromEntries(keys.map((k) => [k, kv[k] ?? null]));
+}
+async function kvWrite(entries) {
+  if (!kvTableMissing) {
+    const rows = entries.map(([key, value]) => ({ key, value: value === undefined ? null : value, owner: kvOwnerOf(key), updated_at: new Date().toISOString() }));
+    const { error } = await supabase.from('kv_settings').upsert(rows, { onConflict: 'key' });
+    if (!error) return;
+    if (error.code !== 'PGRST205' && error.code !== '42P01') throw error;
+    kvTableMissing = true;
+  }
+  const db = readDb(); db.kv = db.kv || {};
+  for (const [k, v] of entries) db.kv[k] = v;
+  writeDb(db); // dev fallback only — fails on a read-only disk, which is why the table exists
+}
+
+app.get('/api/kv', async (req, res) => {
   try {
-    const key = req.query.key;
-    // SECURITY: listing ALL keys exposes every user's local session data — dev only.
-    if (!key && (process.env.VERCEL || process.env.NODE_ENV === 'production')) {
-      return res.status(400).json({ success: false, error: 'key is required' });
-    }
-    const db = readDb();
-    const kv = db.kv || {};
-    if (key) {
-      res.json({ success: true, key, value: kv[key] ?? null });
-    } else {
-      res.json({ success: true, kv });
-    }
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const keys = (req.query.keys ? String(req.query.keys).split(',') : [String(req.query.key || '')]).map((k) => k.trim()).filter(Boolean).slice(0, 25);
+    if (!keys.length) return res.status(400).json({ success: false, error: 'key or keys is required' });
+    // A batch returns what the caller may read; refused keys come back as null instead of failing
+    // the whole batch (one bad key used to blank an entire portal screen).
+    const readable = await Promise.all(keys.map((k) => kvCanRead(caller, k)));
+    const allowed = keys.filter((k, i) => readable[i]);
+    if (!allowed.length) return res.status(403).json({ success: false, code: 'forbidden', error: 'Not allowed to read this key' });
+    const values = await kvRead(allowed);
+    for (const k of keys) if (!(k in values)) values[k] = null;
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (req.query.keys) return res.json({ success: true, values });
+    res.json({ success: true, key: keys[0], value: values[keys[0]] ?? null });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[kv] read failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not read data. Please try again.' });
   }
 });
 
-app.post('/api/kv', (req, res) => {
+app.post('/api/kv', rateLimit('kv', 120, 60_000), async (req, res) => {
   try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
     const { key, value, updates } = req.body || {};
-    const db = readDb();
-    if (!db.kv) db.kv = {};
-    if (key) db.kv[key] = value;
-    if (updates && typeof updates === 'object') Object.assign(db.kv, updates);
-    writeDb(db);
-    res.json({ success: true, kv: db.kv });
+    const entries = [];
+    if (key) entries.push([String(key), value]);
+    if (updates && typeof updates === 'object') for (const [k, v] of Object.entries(updates).slice(0, 25)) entries.push([k, v]);
+    if (!entries.length) return res.status(400).json({ success: false, error: 'key or updates is required' });
+    for (const [k, v] of entries) {
+      if (!kvAllowed(caller, k)) return res.status(403).json({ success: false, code: 'forbidden', error: `Not allowed to write ${k}` });
+      if (Buffer.byteLength(JSON.stringify(v ?? null)) > KV_MAX_BYTES) return res.status(413).json({ success: false, code: 'too_large', error: `Value for ${k} is larger than 256 KB` });
+    }
+    await kvWrite(entries);
+    res.json({ success: true, keys: entries.map(([k]) => k) }); // (used to echo the WHOLE store back)
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[kv] write failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save data. Please try again.' });
   }
 });
 
@@ -2613,50 +4101,49 @@ app.post('/api/kv', (req, res) => {
 // - The db.json mirror is best-effort only: on Vercel the disk is read-only, and a failure there
 //   must NOT turn a successful payment into an error (which made users retry → double charge).
 // ============================================================
-function mirrorWalletBalanceToDbJson(cleanEmail, balance) {
-  try {
-    const db = readDb();
-    if (!db.kv) db.kv = {};
-    db.kv[`client_wallet_${cleanEmail}`] = String(balance);
-    writeDb(db);
-  } catch {
-    /* read-only filesystem (Vercel) — Supabase is the source of truth */
-  }
-}
 
 app.get('/api/wallet', async (req, res) => {
   try {
-    const userId = req.query.userId || '';
-    const userEmail = (req.query.userEmail || '').toLowerCase().trim();
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const userId = String(req.query.userId || '');
+    const userEmail = String(req.query.userEmail || caller.email || '').toLowerCase().trim();
+    if (!callerOwns(caller, userEmail, userId)) return res.status(403).json({ success: false, code: 'forbidden', error: 'You can only view your own wallet.' });
 
-    const [balanceFromDb, transactions] = await Promise.all([
-      getWalletBalance(userEmail, userId),
-      getWalletHistory(userEmail, userId, 50)
-    ]);
-
-    let balance = balanceFromDb;
-    if (transactions.length === 0) {
-      // Legacy local-only balance (from before Supabase), kept for compatibility.
-      try {
-        const kvBal = Number((readDb().kv || {})[`client_wallet_${userEmail}`]);
-        if (!isNaN(kvBal) && kvBal > 0) balance = kvBal;
-      } catch {}
+    // Keyset paging: pass back nextCursor as ?cursor= to get the next (older) page.
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+    let cursor = null;
+    if (req.query.cursor) {
+      const [before, ...rest] = String(req.query.cursor).split('|');
+      if (!Number.isNaN(Date.parse(before))) cursor = { before, beforeId: rest.join('|') || null };
     }
-
-    res.json({ success: true, balance, transactions });
+    const [balance, transactions] = await Promise.all([
+      getWalletBalance(userEmail, userId),
+      getWalletHistory(userEmail, userId, limit, cursor)
+    ]);
+    const last = transactions[transactions.length - 1];
+    const nextCursor = transactions.length === limit && last ? `${last.created_at}|${last.id}` : null;
+    // (the old db.json "legacy balance" fallback is gone: the ledger is the only source of truth)
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, balance, transactions, nextCursor });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[wallet] read failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load the wallet. Please try again.' });
   }
 });
 
 async function handleWalletWrite(req, res, type) {
   try {
-    const { userId, userEmail, userRole, amount, description, relatedBookingId, relatedProjectReviewId } = req.body || {};
-    const cleanEmail = (userEmail || '').toLowerCase().trim();
-    const cleanId = userId || cleanEmail;
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { userId, userEmail, userRole, amount, description, relatedBookingId, relatedProjectReviewId, idempotencyKey } = req.body || {};
+    const cleanEmail = String(userEmail || caller.email || '').toLowerCase().trim();
+    const cleanId = String(userId || cleanEmail);
     const numAmount = Number(amount);
     if (!cleanEmail && !cleanId) return res.status(400).json({ success: false, error: 'userEmail or userId is required' });
-    if (!Number.isFinite(numAmount) || numAmount <= 0) return res.status(400).json({ success: false, error: 'Amount must be > 0' });
+    if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 1000000) return res.status(400).json({ success: false, error: 'Amount must be between ₹1 and ₹10,00,000' });
+    if (!callerOwns(caller, cleanEmail, cleanId)) return res.status(403).json({ success: false, code: 'forbidden', error: 'You can only change your own wallet.' });
+    const key = idempotencyKey ? String(idempotencyKey).slice(0, 120) : null;
 
     const txRecord = {
       id: `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -2668,27 +4155,110 @@ async function handleWalletWrite(req, res, type) {
       status: 'SUCCESS',
       description: description || (type === 'CREDIT' ? 'Wallet Top-up' : 'Consultation Booking Payment'),
       related_booking_id: relatedBookingId || null,
-      related_project_review_id: relatedProjectReviewId || null
+      related_project_review_id: relatedProjectReviewId || null,
+      ...(key ? { idempotency_key: `${type}:${cleanEmail}:${key}` } : {})
     };
 
     const result = await applyWalletTransaction(txRecord);
-    mirrorWalletBalanceToDbJson(cleanEmail, result.balance);
     res.json({ success: true, balance: result.balance, transaction: result.transaction, duplicate: result.duplicate });
   } catch (err) {
+    if (err.code === 'insufficient_funds') {
+      return res.status(409).json({ success: false, code: 'insufficient_funds', error: err.message, balance: err.balance, required: err.required });
+    }
+    if (err.code === 'migration_missing') return res.status(503).json({ success: false, code: err.code, error: err.message });
     console.error(`[wallet] ${type} failed:`, err.message);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'The wallet could not be updated. Nothing was charged; please try again.' });
   }
 }
 
-app.post('/api/wallet/deposit', (req, res) => handleWalletWrite(req, res, 'CREDIT'));
-app.post('/api/wallet/deduct', (req, res) => handleWalletWrite(req, res, 'DEBIT'));
+app.post('/api/wallet/deposit', rateLimit('wallet', 30, 60_000), (req, res) => handleWalletWrite(req, res, 'CREDIT'));
+app.post('/api/wallet/deduct', rateLimit('wallet', 30, 60_000), (req, res) => handleWalletWrite(req, res, 'DEBIT'));
+
+// ============================================================
+// HOURLY CHECKOUT (PDF 6.3 / E4) — slot lock + price + debit + booking in ONE database
+// transaction (book_slot_and_pay, migration 20261126_02). Idempotent on bookingId.
+// ============================================================
+app.post('/api/bookings/checkout', rateLimit('booking', 20, 60_000), async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const b = req.body || {};
+    const bookingId = String(b.bookingId || '').slice(0, 100);
+    const slotId = String(b.slotId || '').slice(0, 100);
+    if (!/^[\w-]{3,100}$/.test(bookingId) || !slotId) return res.status(400).json({ success: false, code: 'invalid', error: 'bookingId and slotId are required' });
+    if (caller.role !== 'client' && caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Only client accounts can book sessions.' });
+    const clientId = caller.role === 'admin' && b.clientId ? String(b.clientId) : ([...caller.ids][0] || caller.email);
+    const clientEmail = caller.role === 'admin' && b.clientEmail ? String(b.clientEmail).toLowerCase() : caller.email;
+    const { data, error } = await supabase.rpc('book_slot_and_pay', { p: {
+      booking_id: bookingId, slot_id: slotId, client_id: clientId, client_email: clientEmail,
+      client_name: String(b.clientName || '').slice(0, 120), topic: String(b.topic || 'Consultation').slice(0, 300),
+      scheduled_start: b.scheduledStart || null, scheduled_end: b.scheduledEnd || null,
+      package_type: b.packageType || 'Hourly Consultation', idempotency_key: b.idempotencyKey ? String(b.idempotencyKey).slice(0, 120) : null
+    } });
+    if (error) {
+      if (isMissingFunction(error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Checkout is not available until migration 20261126_02 is installed.' });
+      throw error;
+    }
+    if (data?.error) {
+      const status = data.error === 'slot_taken' ? 409 : data.error === 'insufficient_funds' ? 409 : data.error === 'not_found' ? 404 : 400;
+      return res.status(status).json({ success: false, code: data.error, error: data.message || (data.error === 'insufficient_funds' ? `Insufficient wallet balance (Required: ₹${data.required}, Available: ₹${data.balance}).` : data.error), balance: data.balance, required: data.required ?? data.price });
+    }
+    res.json({ success: true, booking: data.booking, balance: Number(data.balance), duplicate: Boolean(data.duplicate) });
+  } catch (err) {
+    console.error('[checkout] failed:', err.message);
+    res.status(500).json({ success: false, error: 'Booking could not be completed. Nothing was charged; please try again.' });
+  }
+});
+
+// Expert payout for one hourly session — credited EXACTLY once (credit_session_payout).
+//  mode 'meet-link': the expert who owns the booking, when the Google Meet link is first sent.
+//  mode 'disburse' : admin only ("Disburse Payout" in Session Ops); also sets payout_transferred.
+app.post('/api/bookings/:id/payout', rateLimit('payout', 30, 60_000), async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const mode = String((req.body || {}).mode || 'disburse');
+    const id = String(req.params.id || '');
+    const { data: bk } = await supabase.from('bookings').select('id, expert_id, expert_email, status').eq('id', id).maybeSingle();
+    if (!bk) return res.status(404).json({ success: false, code: 'not_found', error: 'Booking not found' });
+    if (mode === 'disburse' && caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Only an admin can disburse payouts.' });
+    if (mode !== 'disburse' && !callerOwns(caller, bk.expert_email, bk.expert_id)) return res.status(403).json({ success: false, code: 'forbidden', error: 'Not your session.' });
+    const { data, error } = await supabase.rpc('credit_session_payout', { p_booking_id: id, p_mark_transferred: mode === 'disburse' });
+    if (error) {
+      if (isMissingFunction(error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Payouts need migration 20261126_02.' });
+      throw error;
+    }
+    if (data?.error) return res.status(data.error === 'not_found' ? 404 : 409).json({ success: false, code: data.error, error: data.message || data.error });
+    if (mode === 'disburse') {
+      await supabase.from('notifications').insert({
+        user_id: bk.expert_email, user_role: 'expert', target: 'expert', type: 'wallet',
+        title: 'Escrow Payout Released by Admin 💳',
+        message: data.credited ? `₹${Number(data.amount).toLocaleString('en-IN')} has been credited to your wallet.` : 'Your session payout was settled (it was already credited when you sent the Meet link).',
+        link: 'expert', is_read: false
+      }).then(() => {}, () => {});
+    }
+    res.json({ success: true, ...data });
+  } catch (err) {
+    console.error('[payout] failed:', err.message);
+    res.status(500).json({ success: false, error: 'Payout failed. Nothing was credited; please try again.' });
+  }
+});
 
 // ============================================================
 // START SERVER
 // ============================================================
 // On Vercel the app runs as a serverless function (api/index.js imports it), so it must NOT
 // open its own port there. Locally (`npm run server`) it listens as before.
-if (!process.env.VERCEL) {
+// Unknown /api route → JSON 404 (same answer in production and in the Vite dev server, where it
+// would otherwise fall through to index.html with status 200).
+app.use('/api', (req, res) => {
+  res.status(404).json({ success: false, code: 'not_found', error: `No API route for ${req.method} ${req.originalUrl.split('?')[0]}` });
+});
+
+// Listen only when started directly (`node server.js` / `npm run server`). When imported — by
+// api/index.js on Vercel or by the Vite dev plugin — the importer serves the requests.
+const startedDirectly = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === __filename;
+if (!process.env.VERCEL && startedDirectly) {
   app.listen(PORT, () => {
     console.log(`✅ Server running on http://localhost:${PORT}`);
     console.log(`✅ Supabase connected`);

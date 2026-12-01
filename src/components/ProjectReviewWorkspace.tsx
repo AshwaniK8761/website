@@ -543,7 +543,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                 <Icon size={15} />
                 <span>{tab.label}</span>
                 {tab.count !== undefined && (
-                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
+                  <span className={`text-[11px] px-1.5 py-0.2 rounded-full font-mono ${
                     isActive
                       ? 'bg-amber-400/20 text-amber-300'
                       : isLight ? 'bg-slate-200 text-slate-700' : 'bg-white/10 text-slate-400'
@@ -584,7 +584,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                           : isLight ? 'bg-slate-50 border-slate-200 text-slate-400' : 'bg-[#070C15] border-white/5 text-slate-500'
                       }`}
                     >
-                      <p className="text-[10px] uppercase font-bold">{s.step}</p>
+                      <p className="text-[11px] uppercase font-bold">{s.step}</p>
                       <p className="text-xs font-bold mt-1">{s.label}</p>
                     </div>
                   ))}
@@ -602,15 +602,15 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
 
                   <div className="space-y-2 text-xs">
                     <div>
-                      <span className={`block text-[10px] uppercase font-bold ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Review Type</span>
+                      <span className={`block text-[11px] uppercase font-bold ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Review Type</span>
                       <p className="font-medium mt-0.5">{review.reviewType || 'Full Architecture & Code Review'}</p>
                     </div>
                     <div>
-                      <span className={`block text-[10px] uppercase font-bold ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Expected Scope</span>
+                      <span className={`block text-[11px] uppercase font-bold ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Expected Scope</span>
                       <p className="font-medium mt-0.5">{review.expectedScope || 'Document audit + 2 strategic consultation calls'}</p>
                     </div>
                     <div>
-                      <span className={`block text-[10px] uppercase font-bold ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Client Objectives / Request Notes</span>
+                      <span className={`block text-[11px] uppercase font-bold ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Client Objectives / Request Notes</span>
                       <p className={`p-3 rounded-xl border italic mt-1 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#070C15] border-white/5'}`}>
                         "{review.requestNotes || 'No notes provided'}"
                       </p>
@@ -627,17 +627,17 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
 
                   <div className="grid grid-cols-2 gap-3 text-xs">
                     <div className={`p-3 rounded-xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#070C15] border-white/5'}`}>
-                      <span className={`text-[10px] uppercase font-bold block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Package Price</span>
+                      <span className={`text-[11px] uppercase font-bold block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Package Price</span>
                       <span className="text-base font-bold font-mono text-amber-400">₹{review.price.toLocaleString('en-IN')}</span>
-                      <span className={`text-[10px] block mt-0.5 ${review.paymentStatus === 'PaymentSuccessful' ? 'text-emerald-400' : 'text-amber-400'}`}>
+                      <span className={`text-[11px] block mt-0.5 ${review.paymentStatus === 'PaymentSuccessful' ? 'text-emerald-400' : 'text-amber-400'}`}>
                         {review.paymentStatus}
                       </span>
                     </div>
 
                     <div className={`p-3 rounded-xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#070C15] border-white/5'}`}>
-                      <span className={`text-[10px] uppercase font-bold block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Expert Earning</span>
+                      <span className={`text-[11px] uppercase font-bold block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Expert Earning</span>
                       <span className="text-base font-bold font-mono text-emerald-400">₹{review.expertEarning.toLocaleString('en-IN')}</span>
-                      <span className={`text-[10px] block mt-0.5 ${review.expertEarningStatus === 'EarningReleased' ? 'text-emerald-400' : 'text-slate-400'}`}>
+                      <span className={`text-[11px] block mt-0.5 ${review.expertEarningStatus === 'EarningReleased' ? 'text-emerald-400' : 'text-slate-400'}`}>
                         {review.expertEarningStatus}
                       </span>
                     </div>
@@ -652,7 +652,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                       <span className="font-mono text-base font-bold text-amber-400">
                         {review.completedMeetingCount} / 2
                       </span>
-                      <span className="text-[10px] block text-slate-400">Completed</span>
+                      <span className="text-[11px] block text-slate-400">Completed</span>
                     </div>
                   </div>
 
@@ -732,7 +732,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                         }`}
                       >
                         <div className="min-w-0 pr-2">
-                          <span className={`text-[10px] uppercase font-bold block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Git Repository</span>
+                          <span className={`text-[11px] uppercase font-bold block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Git Repository</span>
                           <span className="font-mono font-medium truncate block">{review.submission.repositoryUrl}</span>
                         </div>
                         <ExternalLink size={16} className="text-amber-400 group-hover:scale-110 transition-transform shrink-0" />
@@ -749,7 +749,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                         }`}
                       >
                         <div className="min-w-0 pr-2">
-                          <span className={`text-[10px] uppercase font-bold block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Live Demo / Staging URL</span>
+                          <span className={`text-[11px] uppercase font-bold block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Live Demo / Staging URL</span>
                           <span className="font-mono font-medium truncate block">{review.submission.demoUrl}</span>
                         </div>
                         <ExternalLink size={16} className="text-amber-400 group-hover:scale-110 transition-transform shrink-0" />
@@ -774,7 +774,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                             <div className="flex items-center gap-2.5">
                               <FileText size={16} className="text-amber-400" />
                               <span className="font-medium">{f.name}</span>
-                              {f.size && <span className="text-[10px] text-slate-500">({f.size})</span>}
+                              {f.size && <span className="text-[11px] text-slate-500">({f.size})</span>}
                             </div>
                             <a
                               href={f.url}
@@ -906,7 +906,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                   <span className={`font-bold text-xs ${isLight ? 'text-slate-900' : 'text-white'}`}>
                     Dedicated Client ↔ Expert Channel
                   </span>
-                  <span className={`text-[10px] font-mono ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                  <span className={`text-[11px] font-mono ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
                     ({review.chat?.length || 0} messages)
                   </span>
                 </div>
@@ -931,7 +931,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                     if (isSystem) {
                       return (
                         <div key={msg.id} className="text-center my-2">
-                          <span className={`inline-block px-3 py-1 rounded-full text-[10px] font-mono border ${
+                          <span className={`inline-block px-3 py-1 rounded-full text-[11px] font-mono border ${
                             isLight
                               ? 'bg-slate-100 border-slate-200 text-slate-600'
                               : 'bg-white/5 border-white/10 text-slate-300'
@@ -948,10 +948,10 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                         className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
                       >
                         <div className="flex items-center gap-1.5 mb-1 px-1">
-                          <span className={`text-[10px] font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+                          <span className={`text-[11px] font-bold ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
                             {msg.senderName}
                           </span>
-                          <span className={`text-[9px] font-mono ${isLight ? 'text-slate-400' : 'text-slate-400'}`}>
+                          <span className={`text-[11px] font-mono ${isLight ? 'text-slate-400' : 'text-slate-400'}`}>
                             {new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
                         </div>
@@ -1137,7 +1137,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2">
-                          <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] uppercase border ${
+                          <span className={`px-2.5 py-0.5 rounded-full font-bold text-[11px] uppercase border ${
                             p.status === 'accepted'
                               ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
                               : p.status === 'declined'
@@ -1190,7 +1190,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                   <span className="font-mono text-xl font-bold text-amber-400">
                     Meetings Used: {review.completedMeetingCount} / 2
                   </span>
-                  <span className="text-[10px] block text-slate-400">Strictly Enforced Quota</span>
+                  <span className="text-[11px] block text-slate-400">Strictly Enforced Quota</span>
                 </div>
               </div>
 
@@ -1241,7 +1241,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                         isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#070C15] border-white/5'
                       }`}>
                         <div className="min-w-0 flex-1">
-                          <span className="text-[10px] uppercase font-bold text-slate-400 block">Google Meet Room</span>
+                          <span className="text-[11px] uppercase font-bold text-slate-400 block">Google Meet Room</span>
                           {m.googleMeetLink ? (
                             <span className="font-mono text-amber-400 truncate block mt-0.5">{m.googleMeetLink}</span>
                           ) : (
@@ -1513,23 +1513,23 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
 
                 <div className="grid sm:grid-cols-3 gap-4 text-xs">
                   <div className={`p-4 rounded-xl border space-y-1 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#070C15] border-white/5'}`}>
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Total Client Price</span>
+                    <span className="text-[11px] uppercase font-bold text-slate-400 block">Total Client Price</span>
                     <span className="text-xl font-bold font-mono text-amber-400">₹{review.price.toLocaleString('en-IN')}</span>
-                    <span className="text-[10px] text-slate-500 block">Authoritative configured rate</span>
+                    <span className="text-[11px] text-slate-500 block">Authoritative configured rate</span>
                   </div>
 
                   <div className={`p-4 rounded-xl border space-y-1 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#070C15] border-white/5'}`}>
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Expert Earning</span>
+                    <span className="text-[11px] uppercase font-bold text-slate-400 block">Expert Earning</span>
                     <span className="text-xl font-bold font-mono text-emerald-400">₹{review.expertEarning.toLocaleString('en-IN')}</span>
-                    <span className={`text-[10px] font-bold block ${review.expertEarningStatus === 'EarningReleased' ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    <span className={`text-[11px] font-bold block ${review.expertEarningStatus === 'EarningReleased' ? 'text-emerald-400' : 'text-amber-400'}`}>
                       {review.expertEarningStatus}
                     </span>
                   </div>
 
                   <div className={`p-4 rounded-xl border space-y-1 ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#070C15] border-white/5'}`}>
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Platform Charge</span>
+                    <span className="text-[11px] uppercase font-bold text-slate-400 block">Platform Charge</span>
                     <span className="text-xl font-bold font-mono text-cyan-400">₹{review.platformFee.toLocaleString('en-IN')}</span>
-                    <span className="text-[10px] text-slate-500 block">Escrow & Governance fee</span>
+                    <span className="text-[11px] text-slate-500 block">Escrow & Governance fee</span>
                   </div>
                 </div>
 
@@ -1565,7 +1565,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                   <History size={16} className="text-amber-400" />
                   Chronological Audit Trail ({review.activityTimeline?.length || 0} events)
                 </h3>
-                <span className="text-[10px] font-mono text-slate-400">Immutable Backend Event Log</span>
+                <span className="text-[11px] font-mono text-slate-400">Immutable Backend Event Log</span>
               </div>
 
               <div className="space-y-2.5">
@@ -1584,7 +1584,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                       </p>
 
                     </div>
-                    <span className="text-[10px] font-mono text-slate-500 whitespace-nowrap ml-4">
+                    <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap ml-4">
                       {new Date(act.timestamp).toLocaleString()}
                     </span>
                   </div>

@@ -117,27 +117,29 @@ export const DomainsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const enriched = await cached('domains:enriched', 60_000, async () => {
       let loaded: DomainItem[] = [];
 
-      // 1. Try direct Supabase query (only the columns the UI uses)
+      // 1. Server list: already carries expert_count (one grouped query on the server, CDN-cached
+      //    for 30 s). Before, every visitor downloaded every expert row to count them in the browser.
+      let counted = false;
       try {
-        const { data, error: sbErr } = await supabase
-          .from('domains')
-          .select('id, name, slug, color, sort_order, is_active, created_at')
-          .order('sort_order', { ascending: true });
-
-        if (!sbErr && Array.isArray(data) && data.length > 0) {
-          loaded = data.filter((d) => d.is_active !== false);
+        const res = await fetch(force ? `/api/domains?fresh=${Date.now()}` : '/api/domains');
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data) && data.length > 0) {
+            loaded = data.filter((d: DomainItem) => d.is_active !== false);
+            counted = loaded.every((d: any) => typeof d.expert_count === 'number');
+          }
         }
       } catch {}
 
-      // 2. If direct query returned empty, try backend /api/domains
+      // 2. Server unreachable: read the domain list straight from Supabase
       if (loaded.length === 0) {
         try {
-          const res = await fetch('/api/domains');
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data) && data.length > 0) {
-              loaded = data.filter((d: DomainItem) => d.is_active !== false);
-            }
+          const { data, error: sbErr } = await supabase
+            .from('domains')
+            .select('id, name, slug, color, sort_order, is_active, created_at')
+            .order('sort_order', { ascending: true });
+          if (!sbErr && Array.isArray(data) && data.length > 0) {
+            loaded = data.filter((d) => d.is_active !== false);
           }
         } catch {}
       }
@@ -147,8 +149,8 @@ export const DomainsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         loaded = FALLBACK_DOMAINS;
       }
 
-      // 4. Attach live expert counts
-      return fetchDomainCounts(loaded);
+      // 4. Counts: from the server list, else counted here (fallback only)
+      return counted ? loaded : fetchDomainCounts(loaded);
       });
       setDomains(enriched);
       setError(null);

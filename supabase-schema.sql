@@ -1,5 +1,12 @@
 -- Supabase Database Schema for Mentora Platform
 -- Run this in Supabase SQL Editor
+--
+-- IMPORTANT (Nov 2026): this starter file is NOT the full schema the server needs.
+-- After it, run the versioned migrations in order (each file is idempotent and has a .rollback.sql):
+--   supabase/migrations/20261126_01_core_tables_columns_indexes.sql
+--   supabase/migrations/20261126_02_atomic_money_rpcs.sql
+--   supabase/migrations/20261126_03_rls_policies.sql
+-- See SETUP_CHECKLIST.md.
 
 -- Enable UUID extension
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";

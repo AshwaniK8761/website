@@ -63,3 +63,9 @@ end $$;
 -- there is normally nothing to undo. If you must, copy the original expression from
 -- the NOTICE output of 04 and run:
 --   alter policy "<name>" on public.<table> using (<original expression>);
+
+-- ---- 05: project review summaries -------------------------------------------
+-- (Added: the 05 undo used to exist only as comments inside 05/ALL_01_to_05.sql.)
+drop function if exists public.get_project_review_activity(integer);
+drop function if exists public.chat_count(public.project_reviews);
+notify pgrst, 'reload schema';

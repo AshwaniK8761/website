@@ -29,7 +29,12 @@ async function loadExpertsSlim(fresh = false): Promise<Expert[] | null> {
   //    and by the CDN, so most page loads don't touch the database at all. Right after this browser
   //    saved something we add ?fresh=… so the user sees their own change immediately.
   try {
-    const res = await fetch(fresh || wroteRecently() ? `/api/experts/list?fresh=${Date.now()}` : '/api/experts/list');
+    // Admin portal needs every expert (pricing, spotlight, KYC context): admin-only ?all=1, never
+    // CDN-cached. Everyone else gets the public list (verified experts, no phone numbers).
+    const isAdminPortal = typeof window !== 'undefined' && /portal=admin/.test(window.location.search) && localStorage.getItem('admin_user_role') === 'admin';
+    const base = isAdminPortal ? '/api/experts/list?all=1' : '/api/experts/list';
+    const sep = base.includes('?') ? '&' : '?';
+    const res = await fetch(fresh || wroteRecently() ? `${base}${sep}fresh=${Date.now()}` : base);
     if (res.ok) {
       const list = await res.json();
       if (Array.isArray(list)) return list as Expert[];
@@ -55,16 +60,16 @@ async function loadExpertsSlim(fresh = false): Promise<Expert[] | null> {
 }
 
 async function loadExpertSlimByKey(key: string): Promise<Expert | null> {
-  const { data, error } = await supabase.rpc('get_expert_by_key', { p_key: key }, { get: true });
-  if (!error) return (data as Expert) || null;
-  if (!isMissingFunction(error)) {
-    logSupabaseError('get_expert_by_key', error);
+  // The server route only (owner/admin get the full record, others the public fields). The direct
+  // get_expert_by_key RPC was dropped: it exists only with the optional egress SQL, so on a database
+  // without it every status check cost a failed 404 request before reaching this route anyway.
+  try {
+    const res = await fetch(`/api/experts/${encodeURIComponent(key)}`);
+    if (!res.ok) return null;
+    return (await res.json()) as Expert;
+  } catch {
     return null;
   }
-  // Fallback (SQL function not installed yet): same lookup the app used before.
-  const res = await supabase.from('experts').select(COLUMNS.EXPERT_WITH_DOCUMENTS).or(`id.eq.${key},email.ilike.${key}`).limit(1);
-  if (res.error) logSupabaseError('select expert', res.error);
-  return (Array.isArray(res.data) && res.data[0] as Expert) || null;
 }
 
 /** Cached, slim expert-by-id-or-email lookup used by status checks and login. */
@@ -124,11 +129,6 @@ export const expertiseService = {
         const data = await response.json();
         if (Array.isArray(data) && data.length > 0) return data;
       }
-      const dbRes = await fetch('/api/db');
-      if (dbRes.ok) {
-        const db = await dbRes.json();
-        if (Array.isArray(db?.experts) && db.experts.length > 0) return db.experts;
-      }
     } catch {}
     return this.loadFromLocalStorage();
   },
@@ -184,7 +184,8 @@ export const expertiseService = {
     try {
       let query = supabase
         .from('expert_availability')
-        .select('id, expert_id, availability_date, start_time, end_time, status, booking_id, client_id, client_name, created_at, updated_at')
+        // public slot columns only (who booked a slot is not readable from the browser — RLS)
+        .select('id, expert_id, availability_date, start_time, end_time, status, created_at, updated_at')
         .eq('expert_id', expertId);
 
       if (date) {
@@ -264,23 +265,8 @@ export const expertiseService = {
 
   // Update expert
   async updateExpert(id: string, updates: Partial<Expert>): Promise<Expert | null> {
-    try {
-      const { data, error } = await supabase
-        .from('experts')
-        .update({ ...updates, updated_at: new Date().toISOString() })
-        .eq('id', id)
-        .select('id') // only the id comes back; the full row can be large
-        .single();
-
-      if (!error && data) {
-        invalidate('experts');
-        return (await getExpertSlimByKey(id, { force: true })) || ({ ...updates, id } as Expert);
-      }
-      logSupabaseError('updateExpert (direct, will try server API next)', error);
-    } catch (err) {
-      logSupabaseError('updateExpert (direct, will try server API next)', err);
-    }
-
+    // Writes go ONLY through the server, which checks the signed session (owner or admin) and the
+    // allowed fields. The old direct browser → Supabase update bypassed those checks.
     try {
       const res = await fetch('/api/experts/markup', {
         method: 'POST',

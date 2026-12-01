@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '../supabaseClient';
+import { sendRealtimeBroadcast } from '../lib/realtimeBroadcast';
 import { startVisibleInterval } from '../lib/polling'; // egress-safe timers (skip hidden tabs)
 import {
   ShieldCheck,
@@ -57,6 +58,7 @@ import {
 import confetti from 'canvas-confetti';
 import { ExpertDoc, mongoDB, getDocFile } from '../mongoDBService';
 import { DocumentViewerModal, DocumentViewerItem } from './DocumentViewerModal';
+import { generateOfficialDocPdf, createBlobUrlFromDataUrl } from '../utils/pdfGenerator';
 import {
   ExpertDocType,
   ExpertDocumentItem as SupabaseExpertDoc,
@@ -69,6 +71,7 @@ import {
   checkAndPromoteVerifiedProfile
 } from '../services/expertDocumentsService';
 import { notificationService } from '../services/notificationService';
+import { notificationEngine } from '../services/notificationEngine';
 import { useDomains } from '../context/DomainsContext';
 import type { DomainItem } from '../types/domain';
 import { NotificationCenter } from './NotificationCenter';
@@ -281,6 +284,16 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
   const activeDoc = documents[activeSlot];
   const activeUrl = signedUrls[activeSlot];
   const activeMeta = DOC_TYPE_META[activeSlot];
+  // PDF 7.2 / 22: when no real file exists, a generated placeholder PDF keeps the slot viewable.
+  const placeholderUrl = useMemo(() => {
+    if (activeDoc) return null;
+    try {
+      const dataUrl = generateOfficialDocPdf({ title: activeMeta?.title || 'Document', fileName: `${activeSlot}-placeholder.pdf`,
+        expertName: expert?.name, expertEmail: expert?.email, expertField: expert?.field, status: 'Not uploaded yet' });
+      return createBlobUrlFromDataUrl(dataUrl, `${activeSlot}-placeholder.pdf`);
+    } catch { return null; }
+  }, [activeDoc, activeSlot, expert?.name, expert?.email, expert?.field, activeMeta?.title]);
+  useEffect(() => () => { placeholderUrl?.revoke(); }, [placeholderUrl]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md animate-fadeIn">
@@ -296,7 +309,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
               <span className={`text-lg sm:text-xl font-serif font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
                 Credential Document Audit Viewer
               </span>
-              <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
+              <span className="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
                 Live DB Sync
               </span>
             </div>
@@ -336,7 +349,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-xs font-bold truncate">{meta.title}</span>
-                  <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                  <span className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded border shrink-0 ${
                     isUploaded
                       ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
                       : "bg-slate-500/10 text-slate-400 border-slate-500/30"
@@ -344,7 +357,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
                     {isUploaded ? "✓ (Uploaded)" : "(Not uploaded yet)"}
                   </span>
                 </div>
-                <span className="text-[10px] text-slate-400 font-mono truncate">
+                <span className="text-[11px] text-slate-400 font-mono truncate">
                   {isUploaded ? (d.file_name || d.fileName || 'PDF Document') : 'Slot empty'}
                 </span>
               </button>
@@ -371,7 +384,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
                     <span className={`text-xs font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>
                       {activeDoc.file_name || activeDoc.fileName || `${activeMeta.title}.pdf`}
                     </span>
-                    <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30">
+                    <span className="text-[11px] font-mono text-emerald-400 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30">
                       Verified Slot
                     </span>
                   </div>
@@ -442,6 +455,14 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
               <p className="text-[11px] text-slate-500 mt-2 font-mono">
                 When the expert uploads or replaces this file in the Expert portal, this viewer will update automatically in real time.
               </p>
+              {placeholderUrl && (
+                <iframe
+                  title="Placeholder document"
+                  data-testid="kyc-placeholder-pdf"
+                  src={placeholderUrl.url}
+                  className="mt-4 w-full min-h-[260px] border-0 rounded-lg bg-white"
+                />
+              )}
             </div>
           )}
         </div>
@@ -509,6 +530,26 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   const pendingVerifications = Array.isArray(propPendingVerifications) ? propPendingVerifications : [];
   // Navigation Desks State
   const [activeDesk, setActiveDesk] = useState<"kpi" | "kyc" | "pricing" | "spotlight" | "reviews" | "sessions" | "broadcast" | "diagnostics" | "expertise" | "availability" | "project_reviews" | "blogs">("kpi");
+  // Overview KPIs from the real ledger (GET /api/admin/kpis); null while loading / unavailable.
+  const [kpis, setKpis] = useState<{ clients: number; clientPayments: number; expertPayouts: number } | null>(null);
+  useEffect(() => {
+    if (activeDesk !== "kpi") return;
+    fetch("/api/admin/kpis").then((r) => r.json()).then((d) => setKpis(d?.success && d.available ? d : null)).catch(() => setKpis(null));
+  }, [activeDesk]);
+  const inr = (n?: number) => (typeof n === "number" ? `₹${Math.round(n).toLocaleString("en-IN")}` : "—");
+  // PDF 9.10: platform-wide upcoming slots for the availability desk, reloaded after any slot change
+  const [adminSlots, setAdminSlots] = useState<any[] | null>(null);
+  useEffect(() => {
+    if (activeDesk !== "availability") return;
+    const load = () => {
+      const t = new Date();
+      const today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+      mongoDB.getUpcomingAvailabilities(today).then(setAdminSlots).catch((e) => console.error("[admin availability] load failed:", e));
+    };
+    load();
+    window.addEventListener("mongo_db_updated", load);
+    return () => window.removeEventListener("mongo_db_updated", load);
+  }, [activeDesk]);
   const [adminInspectingReviewId, setAdminInspectingReviewId] = useState<string | null>(null);
   const [selectedAuditItem, setSelectedAuditItem] = useState<any | null>(null);
   const [auditInitialSlot, setAuditInitialSlot] = useState<ExpertDocType>('work_experience_cert');
@@ -1059,220 +1100,72 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     cardBorder: isLight ? "#E2E8F0" : "rgba(244, 239, 234, 0.12)"
   };
 
-  // Platform Reviews Moderation State
-  const [platformReviews, setPlatformReviews] = useState<any[]>(() => {
+  // Platform Reviews Moderation State (PDF 9.5 / E6). Source of truth: the server (table
+  // public.reviews) — so a review submitted by a client in another browser shows up here.
+  // Refreshed on open, on window focus, on review events and every 60 s while visible.
+  const [platformReviews, setPlatformReviews] = useState<any[]>([]);
+  const [pendingReviewCount, setPendingReviewCount] = useState<number>(0);
+  const loadPlatformReviews = async () => {
     try {
-      const saved = localStorage.getItem("app_platform_reviews");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const cleaned = parsed.filter((r: any) => r && r.id !== "rev-2" && !(r.expertName === "JK" && r.clientName === "Northwind Retail Pvt Ltd"));
-          return cleaned;
-        }
-      }
+      const res = await fetch("/api/admin/reviews?limit=100");
+      if (!res.ok) return;
+      const json = await res.json();
+      if (Array.isArray(json?.reviews)) setPlatformReviews(json.reviews);
+      setPendingReviewCount(Number(json?.pendingCount) || 0);
     } catch {}
-    return [
-      {
-        id: "rev-1",
-        clientName: "Priya Sharma",
-        clientAvatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80",
-        expertName: "Sunita Rao",
-        rating: 5,
-        comment: "Sunita explained our corporate GST exposure clearly without any fluff or expensive law firm rates. We booked her again the exact same week for our valuation audit.",
-        date: "2026-09-01",
-        status: "approved",
-        visibleToExpert: true,
-        featuredOnLanding: true,
-      }
-    ];
-  });
-
+  };
   useEffect(() => {
-    const handleSync = (e?: any) => {
-      if (e?.detail) {
-        if (Array.isArray(e.detail)) {
-          setPlatformReviews(e.detail);
-          return;
-        }
-        if (e.detail?.key === "app_platform_reviews" && Array.isArray(e.detail.value)) {
-          setPlatformReviews(e.detail.value);
-          return;
-        }
-        if (e.detail?.kv?.app_platform_reviews && Array.isArray(e.detail.kv.app_platform_reviews)) {
-          setPlatformReviews(e.detail.kv.app_platform_reviews);
-          return;
-        }
-      }
-      try {
-        const saved = localStorage.getItem("app_platform_reviews");
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setPlatformReviews(parsed);
-          }
-        }
-      } catch {}
-    };
-    window.addEventListener("app_platform_reviews_updated", handleSync);
-    window.addEventListener("storage", handleSync);
-    window.addEventListener("mongo_kv_updated", handleSync);
-    window.addEventListener("mongo_db_updated", handleSync);
-    const syncPoll = setInterval(handleSync, 2000);
+    loadPlatformReviews();
+    const onEvt = () => { loadPlatformReviews(); };
+    window.addEventListener("app_platform_reviews_updated", onEvt);
+    window.addEventListener("focus", onEvt);
+    const stop = startVisibleInterval(loadPlatformReviews, 60_000);
     return () => {
-      window.removeEventListener("app_platform_reviews_updated", handleSync);
-      window.removeEventListener("storage", handleSync);
-      window.removeEventListener("mongo_kv_updated", handleSync);
-      window.removeEventListener("mongo_db_updated", handleSync);
-      clearInterval(syncPoll);
+      window.removeEventListener("app_platform_reviews_updated", onEvt);
+      window.removeEventListener("focus", onEvt);
+      stop();
     };
   }, []);
 
-  const syncPlatformReviews = (updated: any[]) => {
-    setPlatformReviews(updated);
-    localStorage.setItem("app_platform_reviews", JSON.stringify(updated));
-    mongoDB.syncKv("app_platform_reviews", updated);
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new CustomEvent("app_platform_reviews_updated", { detail: updated }));
-      window.dispatchEvent(new Event("storage"));
-      window.dispatchEvent(new CustomEvent("mongo_kv_updated", { detail: { key: "app_platform_reviews" } }));
-      window.dispatchEvent(new CustomEvent("mongo_db_updated"));
-    }
+  const moderateReview = async (id: string, patch: { visibleToExpert?: boolean; featuredOnLanding?: boolean }) => {
+    const res = await fetch(`/api/admin/reviews/${encodeURIComponent(id)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch)
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) { alert(`❌ ${json?.error || "Could not update the review."}`); return null; }
+    await loadPlatformReviews();
+    return json.review;
   };
 
-  const toggleVisibleToExpert = (id: string) => {
-    let toggledReview: any = null;
-    const updated = platformReviews.map((r) => {
-      if (r.id === id) {
-        const nextState = !r.visibleToExpert;
-        toggledReview = { ...r, visibleToExpert: nextState, status: nextState ? "approved" : r.status };
-        if (nextState) {
-          notificationService.add({
-            target: "expert",
-            recipientId: r.expertName,
-            type: "review",
-            title: "Client Review Approved & Published!",
-            message: `${r.clientName} left you a ${r.rating}★ review: "${r.comment.slice(0, 65)}..."`,
-            actionLink: "expert"
-          });
-        }
-        return toggledReview;
-      }
-      return r;
-    });
-    syncPlatformReviews(updated);
+  // Approve (show to expert) / hide again. The server sets status, notifies the expert and
+  // recomputes the expert's rating from approved reviews only.
+  const toggleVisibleToExpert = async (id: string) => {
+    const r = platformReviews.find((x) => x.id === id);
+    if (!r) return;
+    await moderateReview(id, { visibleToExpert: !r.visibleToExpert });
+  };
 
-    // Synchronize directly with the target expert's dedicated review keys
-    if (toggledReview) {
-      const expNameLower = (toggledReview.expertName || "").toLowerCase().trim();
-      const expClean = expNameLower.replace(/[^a-z0-9]/g, "_");
-      const expEmailLower = (toggledReview.expertEmail || "").toLowerCase().trim();
-
-      const targetKeys = new Set<string>();
-      if (expClean) targetKeys.add(`expert_reviews_${expClean}`);
-      if (expEmailLower) targetKeys.add(`expert_reviews_${expEmailLower}`);
-      if (expClean === "jk" || expNameLower.includes("jk")) {
-        targetKeys.add("expert_reviews_jk");
-        targetKeys.add("expert_reviews_jk@registry.com");
-      }
-
-      // Also check experts list prop
-      const matchedExp = experts?.find((e: any) => 
-        e.name?.toLowerCase() === expNameLower || 
-        (e.initials && e.initials.toLowerCase() === expNameLower) ||
-        (e.name && e.name.toLowerCase().includes(expNameLower))
-      );
-      if (matchedExp) {
-        if (matchedExp.email) targetKeys.add(`expert_reviews_${matchedExp.email.toLowerCase().trim()}`);
-        if (matchedExp.id) targetKeys.add(`expert_reviews_${matchedExp.id.toLowerCase().trim()}`);
-      }
-
-      targetKeys.forEach(key => {
-        try {
-          const raw = localStorage.getItem(key);
-          let list: any[] = [];
-          if (raw) {
-            try { list = JSON.parse(raw); } catch {}
-          }
-          if (!Array.isArray(list)) list = [];
-
-          if (toggledReview.visibleToExpert) {
-            const existingIdx = list.findIndex((item: any) => item.id === toggledReview.id);
-            const reviewItem = {
-              id: toggledReview.id,
-              from: toggledReview.clientName,
-              note: toggledReview.comment,
-              stars: toggledReview.rating,
-              date: toggledReview.date,
-              visibleToExpert: true
-            };
-            if (existingIdx >= 0) {
-              list[existingIdx] = reviewItem;
-            } else {
-              list.unshift(reviewItem);
-            }
-          } else {
-            list = list.filter((item: any) => item.id !== toggledReview.id);
-          }
-
-          localStorage.setItem(key, JSON.stringify(list));
-          mongoDB.syncKv(key, list);
-        } catch {}
+  const toggleFeaturedOnLanding = async (id: string) => {
+    const r = platformReviews.find((x) => x.id === id);
+    if (!r) return;
+    const updated = await moderateReview(id, { featuredOnLanding: !r.featuredOnLanding });
+    if (updated?.featuredOnLanding) {
+      notificationService.add({
+        target: "all",
+        type: "announcement",
+        title: "Featured Story Spotlighted on Homepage!",
+        message: `New client review for ${r.expertName} from ${r.clientName} has been spotlighted on the Mentora homepage.`,
+        actionLink: "landing"
       });
     }
   };
 
-  const toggleFeaturedOnLanding = (id: string) => {
-    const updated = platformReviews.map((r) => {
-      if (r.id === id) {
-        const nextState = !r.featuredOnLanding;
-        if (nextState) {
-          notificationService.add({
-            target: "all",
-            type: "announcement",
-            title: "Featured Story Spotlighted on Homepage!",
-            message: `New client review for ${r.expertName} from ${r.clientName} has been spotlighted on the Mentora homepage.`,
-            actionLink: "landing"
-          });
-        }
-        return { ...r, featuredOnLanding: nextState };
-      }
-      return r;
-    });
-    syncPlatformReviews(updated);
-  };
-
-  const deletePlatformReview = (id: string) => {
-    if (confirm("Are you sure you want to reject/delete this review?")) {
-      const updated = platformReviews.filter((r) => r.id !== id);
-
-      // Purge this deleted review from all expert-specific review keys
-      try {
-        const keysToClean: string[] = [];
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && k.startsWith("expert_reviews_")) {
-            keysToClean.push(k);
-          }
-        }
-        keysToClean.forEach(k => {
-          try {
-            const raw = localStorage.getItem(k);
-            if (raw) {
-              const list = JSON.parse(raw);
-              if (Array.isArray(list)) {
-                const cleaned = list.filter((item: any) => item && item.id !== id);
-                if (cleaned.length !== list.length) {
-                  localStorage.setItem(k, JSON.stringify(cleaned));
-                  mongoDB.syncKv(k, cleaned);
-                }
-              }
-            }
-          } catch {}
-        });
-      } catch {}
-
-      syncPlatformReviews(updated);
-    }
+  const deletePlatformReview = async (id: string) => {
+    if (!confirm("Are you sure you want to reject/delete this review?")) return;
+    const res = await fetch(`/api/admin/reviews/${encodeURIComponent(id)}`, { method: "DELETE" });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) { alert(`❌ ${json?.error || "Could not delete the review."}`); return; }
+    await loadPlatformReviews();
   };
 
   // ==============================================================
@@ -1304,10 +1197,13 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     return [];
   });
 
+  // Paid-out state comes from the booking itself (payout_transferred, set by the server on
+  // Disburse). The old browser-only list "admin_paid_out_sessions" is no longer used.
+  const isSessionPaidOut = (s: any): boolean => Boolean(s?.payoutTransferred);
+
   const syncPlatformSessions = (updated: any[]) => {
     setPlatformSessions(updated);
-    localStorage.setItem("app_platform_sessions", JSON.stringify(updated));
-    mongoDB.syncKv("app_platform_sessions", updated);
+    localStorage.setItem("app_platform_sessions", JSON.stringify(updated)); // display cache only
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("app_platform_sessions_updated", { detail: updated }));
       window.dispatchEvent(new Event("storage"));
@@ -1428,185 +1324,8 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
             if (s && s.id && !deletedIds.has(s.id)) map.set(s.id, s); 
           });
 
-          // Scan client_upcoming_* keys
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (key && key.startsWith("client_upcoming_")) {
-              const raw = localStorage.getItem(key);
-              if (raw) {
-                try {
-                  const arr = JSON.parse(raw);
-                  if (Array.isArray(arr)) {
-                    arr.forEach((b: any) => {
-                      if (b && b.id && !deletedIds.has(b.id)) {
-                        if (b.status?.toLowerCase().includes("decline") || b.status?.toLowerCase().includes("reject")) {
-                          if (map.has(b.id)) {
-                            map.set(b.id, {
-                              ...map.get(b.id),
-                              status: "Rejected",
-                              completed: false,
-                              isLive: false
-                            });
-                          }
-                          return;
-                        }
-
-                        const isDone = b.completed === true || b.status?.toLowerCase().includes("complete");
-                        const isLiveSession = !isDone && (b.status?.toLowerCase().includes("live") || b.status?.toLowerCase().includes("meet link sent") || (b.meetUrl && (b.when?.toLowerCase().includes("today") || b.when?.toLowerCase().includes("now"))));
-                        const clientName = b.client || b.clientName || "Client ABC";
-                        const clientEmail = b.clientEmail || "";
-                        const expertName = b.expert || b.expertName || "Senior Expert";
-                        const expertEmail = b.expertEmail || "";
-
-                        if (map.has(b.id)) {
-                          const exist = map.get(b.id);
-                          const existSt = (exist.status || '').toLowerCase().trim();
-                          const incomingSt = (b.status || '').toLowerCase().trim();
-                          const existIsDecided = existSt.includes('accept') || existSt.includes('confirm') || existSt.includes('reject') || existSt.includes('decline') || existSt.includes('complete');
-                          const incomingIsPending = incomingSt.includes('pending') || incomingSt === 'pending';
-                          const finalStatus = (existIsDecided && incomingIsPending) ? exist.status : (b.status || exist.status);
-
-                          map.set(b.id, {
-                            ...exist,
-                            ...b,
-                            status: finalStatus,
-                            client: clientName !== "Corporate Client" ? clientName : (exist.client || clientName),
-                            clientEmail: clientEmail || exist.clientEmail,
-                            expert: expertName !== "Senior Advisor" ? expertName : (exist.expert || expertName),
-                            expertEmail: expertEmail || exist.expertEmail,
-                            completed: isDone || exist.completed,
-                            reviewed: b.reviewed === true || exist.reviewed,
-                            meetUrl: b.meetUrl && b.meetUrl.trim() !== "" ? b.meetUrl : (exist.meetUrl || ""),
-                            meetCode: b.meetCode || exist.meetCode || "",
-                            isLive: isLiveSession || exist.isLive
-                          });
-                        } else {
-                          map.set(b.id, {
-                            id: b.id,
-                            client: clientName,
-                            clientEmail: clientEmail,
-                            expert: expertName,
-                            expertEmail: expertEmail,
-                            topic: b.topic || "Executive Advisory Consultation",
-                            when: b.when || b.date || "Scheduled Time",
-                            type: b.type || b.serviceType || "Hourly Consultation",
-                            rate: b.rate || b.price || 600,
-                            payout: b.payout || (b.rate ? Math.round(b.rate * 0.85) : 500),
-                            status: b.status || (isDone ? "Completed" : "Confirmed"),
-                            isLive: isLiveSession,
-                            completed: isDone,
-                            completedAt: b.completedAt || (isDone ? new Date().toISOString() : ""),
-                            meetUrl: b.meetUrl || "",
-                            meetCode: b.meetCode || "",
-                            reviewed: b.reviewed === true,
-                            payoutTransferred: isDone
-                          });
-                        }
-                      }
-                    });
-                  }
-                } catch {}
-              }
-            }
-          }
-
-          // Scan expert_accepted_sessions_* keys
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (key && key.startsWith("expert_accepted_sessions_")) {
-              const raw = localStorage.getItem(key);
-              if (raw) {
-                try {
-                  const arr = JSON.parse(raw);
-                  if (Array.isArray(arr)) {
-                    arr.forEach((s: any) => {
-                      if (s && s.id && !deletedIds.has(s.id)) {
-                        const isDone = s.completed === true || s.status?.toLowerCase().includes("complete");
-                        const isLiveSession = !isDone && (s.status?.toLowerCase().includes("live") || (s.meetUrl && (s.when?.toLowerCase().includes("today") || s.when?.toLowerCase().includes("now"))));
-                        
-                        if (map.has(s.id)) {
-                          const exist = map.get(s.id);
-                          map.set(s.id, {
-                            ...exist,
-                            ...s,
-                            client: s.client && s.client !== "Corporate Client" ? s.client : (exist.client || s.client || "Client ABC"),
-                            clientEmail: s.clientEmail || exist.clientEmail || "",
-                            expert: s.expert && s.expert !== "Senior Advisor" ? s.expert : (exist.expert || s.expert || "Senior Expert"),
-                            expertEmail: s.expertEmail || exist.expertEmail || "",
-                            completed: isDone || exist.completed,
-                            meetUrl: s.meetUrl && s.meetUrl.trim() !== "" ? s.meetUrl : (exist.meetUrl || ""),
-                            meetCode: s.meetCode || exist.meetCode || ""
-                          });
-                        } else {
-                          map.set(s.id, {
-                            id: s.id,
-                            client: s.client || "Client ABC",
-                            clientEmail: s.clientEmail || "",
-                            expert: s.expert || "Senior Expert",
-                            expertEmail: s.expertEmail || "",
-                            topic: s.topic || "Executive Advisory Consultation",
-                            when: s.when || "Scheduled Time",
-                            type: s.type || "Hourly Consultation",
-                            rate: s.rate || (s.payout ? Math.round(s.payout * 1.25) : 750),
-                            payout: s.payout || 600,
-                            status: s.status || (isDone ? "Completed" : "Confirmed — Meet Link Ready"),
-                            isLive: isLiveSession,
-                            completed: isDone,
-                            completedAt: s.completedAt || "",
-                            meetUrl: s.meetUrl || "",
-                            meetCode: s.meetCode || "",
-                            reviewed: s.reviewed === true,
-                            payoutTransferred: isDone
-                          });
-                        }
-                      }
-                    });
-                  }
-                } catch {}
-              }
-            }
-          }
-
-          // Scan expert_requests_* keys for incoming/pending requests
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (key && key.startsWith("expert_requests_")) {
-              const raw = localStorage.getItem(key);
-              if (raw) {
-                try {
-                  const arr = JSON.parse(raw);
-                  if (Array.isArray(arr)) {
-                    arr.forEach((r: any) => {
-                      if (r && r.id && !deletedIds.has(r.id)) {
-                        if (!map.has(r.id)) {
-                          map.set(r.id, {
-                            id: r.id,
-                            client: r.client || "Client ABC",
-                            clientEmail: r.clientEmail || "",
-                            expert: r.expert || "Senior Expert",
-                            expertEmail: r.expertEmail || "",
-                            topic: r.topic || "Executive Advisory Consultation",
-                            when: r.when || "Scheduled Time",
-                            type: r.type || "Hourly Consultation",
-                            rate: r.rate || 600,
-                            payout: Math.round((r.rate || 600) * 0.85),
-                            status: r.status || "Pending Expert Acceptance",
-                            isLive: false,
-                            completed: false,
-                            completedAt: "",
-                            meetUrl: "",
-                            meetCode: "",
-                            reviewed: false,
-                            payoutTransferred: false
-                          });
-                        }
-                      }
-                    });
-                  }
-                } catch {}
-              }
-            }
-          }
+          // (Bookings are no longer merged in from other users' localStorage keys: Session Ops shows
+          //  only what the server returns, plus realtime updates.)
 
           const merged = Array.from(map.values()).filter(s => s && s.id && !deletedIds.has(s.id));
           localStorage.setItem("app_platform_sessions", JSON.stringify(merged));
@@ -1689,7 +1408,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     //  - the server/database reload runs every 60 s and only while the tab is visible.
     // New/changed bookings still appear instantly through the realtime feed + BroadcastChannel above.
     const scanTimer = setInterval(scanAllActiveSessions, 2500);
-    const stopBookingsReload = startVisibleInterval(loadAuthoritativeSupabaseBookings, 60_000);
+    const stopBookingsReload = startVisibleInterval(loadAuthoritativeSupabaseBookings, 5 * 60_000); // F16: bookings already arrive live via subscribeToBookingsRealtime above; this is only a safety refresh (filtered realtime gets no DELETE events and can miss events while reconnecting), so 5 min instead of 60 s.
 
     return () => {
       unsubRealtime();
@@ -1754,7 +1473,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   const handleMarkSessionCompleted = (sessId: string) => {
     const target = platformSessions.find(s => s.id === sessId);
     if (!target) return;
-    if (!confirm(`Mark consultation "${target.topic}" between ${target.client} and ${target.expert} as Completed?\n\nThis will trigger the Client to submit Rating & Review, and release escrow payout.`)) {
+    if (!confirm(`Mark consultation "${target.topic}" between ${target.client} and ${target.expert} as Completed?\n\nThis will invite the Client to submit a Rating & Review. The payout is settled separately with Disburse Payout.`)) {
       return;
     }
 
@@ -1765,8 +1484,8 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
           completed: true,
           isLive: false,
           status: "Completed",
-          completedAt: new Date().toISOString(),
-          payoutTransferred: true
+          completedAt: new Date().toISOString()
+          // (completing a session does NOT mean it was paid: use Disburse Payout)
         };
       }
       return s;
@@ -1848,29 +1567,25 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     });
 
     confetti({ particleCount: 50, spread: 50, origin: { y: 0.5 } });
-    alert(`✅ Consultation Marked Completed!\nClient invited to rate expert, and payout disbursed.`);
+    alert(`✅ Consultation Marked Completed!\nClient invited to rate the expert. Use \"Disburse Payout\" to settle the expert payout.`);
   };
 
   // Action: Admin deletes session (Soft delete for Admin Portal only)
-  const handleDeleteSession = (sessId: string) => {
+  const handleDeleteSession = async (sessId: string) => {
     const target = platformSessions.find(s => s.id === sessId);
     if (!confirm(`Are you sure you want to delete session "${target?.topic || sessId}"? This will remove it from all active records.`)) {
       return;
     }
 
-    try {
-      const savedAdmin = localStorage.getItem("admin_deleted_sessions");
-      const existingAdmin = savedAdmin ? JSON.parse(savedAdmin) : [];
-      const nextAdmin = Array.from(new Set([...existingAdmin, sessId]));
-      localStorage.setItem("admin_deleted_sessions", JSON.stringify(nextAdmin));
-      mongoDB.syncKv("admin_deleted_sessions", nextAdmin);
-    } catch {}
-
-    recordRoleDeleted(sessId, 'admin');
+    // Server first (bookings.deleted_by_admin); the row is hidden here only once that succeeded.
+    const res = await deleteBooking(sessId, { userRole: 'admin' }).catch(() => ({ success: false, error: 'network error' }));
+    if (!res?.success) {
+      alert(`Could not delete the session: ${res?.error || 'server error'}. Nothing was changed.`);
+      return;
+    }
 
     const updated = platformSessions.filter(s => s.id !== sessId);
     syncPlatformSessions(updated);
-    deleteBooking(sessId, { userRole: 'admin' }).catch(() => {});
 
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("mongo_kv_updated", { detail: { key: "app_platform_sessions" } }));
@@ -1880,50 +1595,40 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   };
 
   // Action: Admin disburses payout from escrow to expert wallet
-  const handleDisbursePayout = (sessId: string) => {
+  // PDF 9.6 / E7: Disburse Payout. The server credits the expert's wallet ledger EXACTLY ONCE
+  // per session (credit_session_payout, idempotency key "payout:<booking>"), sets
+  // payout_transferred on the booking and notifies the expert. If the expert's earning was
+  // already credited when the Meet link was sent, this only settles the session (no 2nd credit).
+  const handleDisbursePayout = async (sessId: string) => {
     const target = platformSessions.find(s => s.id === sessId);
     if (!target) return;
-    const amt = target.payout || 600;
-    if (!confirm(`Release and disburse payout of ₹${amt.toLocaleString("en-IN")} to ${target.expert}'s wallet now?`)) {
+    if (isSessionPaidOut(target)) {
+      alert(`Payout for "${target.topic}" has already been disbursed.`);
       return;
     }
-
-    const updated = platformSessions.map(s => {
-      if (s.id === sessId) {
-        return { ...s, payoutTransferred: true };
-      }
-      return s;
-    });
-    syncPlatformSessions(updated);
-
-    // Credit expert wallet in localStorage & mongoDB
-    const expEmailKey = (target.expertEmail || target.expert || "").toLowerCase().trim();
-    const walletKey = `expert_wallet_${expEmailKey}`;
-    const curWall = Number(localStorage.getItem(walletKey) || "0");
-    const nextWall = curWall + amt;
-    localStorage.setItem(walletKey, String(nextWall));
-    mongoDB.syncKv(walletKey, String(nextWall));
-
-    // Also credit JK fallback if target is JK
-    if (expEmailKey.includes("jk") || target.expert?.toLowerCase().includes("jk")) {
-      ["expert_wallet_jk", "expert_wallet_jk@registry.com"].forEach(wk => {
-        const val = Number(localStorage.getItem(wk) || "0") + amt;
-        localStorage.setItem(wk, String(val));
-        mongoDB.syncKv(wk, String(val));
+    const amt = Number(target.payout) || Math.round((Number(target.rate) || 0) * 0.85);
+    if (!confirm(`Release and disburse payout of ₹${amt.toLocaleString("en-IN")} to ${target.expert}'s wallet now?`)) return;
+    let result: any = null;
+    try {
+      const res = await fetch(`/api/bookings/${encodeURIComponent(sessId)}/payout`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "disburse" })
       });
+      result = await res.json().catch(() => ({}));
+      if (!res.ok || !result?.success) {
+        alert(`❌ Payout failed: ${result?.error || "server error"}. Nothing was credited.`);
+        return;
+      }
+    } catch {
+      alert("❌ Payout failed: network error. Nothing was credited.");
+      return;
     }
-
-    notificationService.add({
-      target: "expert",
-      recipientId: target.expertEmail || target.expert,
-      type: "wallet",
-      title: "Escrow Payout Released by Admin 💳",
-      message: `₹${amt.toLocaleString("en-IN")} from completed session "${target.topic}" has been credited to your wallet balance.`,
-      actionLink: "expert"
-    });
-
+    syncPlatformSessions(platformSessions.map(s => (s.id === sessId ? { ...s, payoutTransferred: true } : s)));
     confetti({ particleCount: 60, spread: 60, origin: { y: 0.5 } });
-    alert(`✅ Payout Disbursed Successfully!\n₹${amt.toLocaleString("en-IN")} credited to ${target.expert}'s registered account.`);
+    alert(result.credited
+      ? `✅ Payout Disbursed Successfully!
+₹${Number(result.amount).toLocaleString("en-IN")} credited to ${target.expert}'s wallet.`
+      : `✅ Payout settled.
+${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")}) was already credited when the Meet link was sent, so nothing was credited twice.`);
   };
 
   // Action: Admin starts live meeting
@@ -2037,7 +1742,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     if (!item) return;
     onUpdateExpertMarkup(id, item.base, item.markup);
     confetti({ particleCount: 40, spread: 40, origin: { y: 0.5 } });
-    alert(`✅ Saved Pricing Rule to MongoDB! Client Price updated to ₹${item.base + item.markup}/hr (Base ₹${item.base} + Admin Profit ₹${item.markup}).`);
+    alert(`✅ Saved Pricing Rule! Client Price updated to ₹${item.base + item.markup}/hr (Base ₹${item.base} + Admin Profit ₹${item.markup}).`);
   };
 
   const handleApprove = async (id: string) => {
@@ -2048,9 +1753,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       const res = await fetch('/api/admin/approve-expert', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'x-admin-id': 'admin',
-          'x-admin-token': 'admin-session-token'
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ expertId: id, email: item?.email, adminId: 'admin' })
       });
@@ -2061,18 +1764,13 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
       // 2. Broadcast realtime status update to Expert Portal & Client Portal
       try {
-        const ch = supabase.channel('admin-kyc-desk');
-        ch.send({
-          type: 'broadcast',
-          event: 'expert_status_changed',
-          payload: {
+        void sendRealtimeBroadcast('admin-kyc-desk', 'expert_status_changed', {
             expertId: id,
             email: item?.email,
             status: 'Verified',
             verificationStatus: 'approved',
             isApproved: true
-          }
-        });
+          });
       } catch {}
 
       // 3. Move applicant into "Expert Rates & Markups" (Desk 03) & make live
@@ -2112,9 +1810,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       const res = await fetch('/api/admin/reject-expert', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'x-admin-id': 'admin',
-          'x-admin-token': 'admin-session-token'
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           expertId: rejectModalItem.id,
@@ -2130,19 +1826,14 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
       // Broadcast realtime event
       try {
-        const ch = supabase.channel('admin-kyc-desk');
-        ch.send({
-          type: 'broadcast',
-          event: 'expert_status_changed',
-          payload: {
+        void sendRealtimeBroadcast('admin-kyc-desk', 'expert_status_changed', {
             expertId: rejectModalItem.id,
             email: rejectModalItem.email,
             status: 'Rejected',
             verificationStatus: 'rejected',
             isRejected: true,
             rejectionReason: cleanReason
-          }
-        });
+          });
       } catch {}
 
       // Update local state in KYC queue (keep card in queue, show red Rejected badge)
@@ -2159,6 +1850,16 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
         }
         return p;
       }));
+
+      // Notification engine event (PDF 10: expert_kyc_rejected on the Admin KYC decision).
+      notificationEngine.trigger('expert_kyc_rejected', {
+        recipientId: rejectModalItem.email || rejectModalItem.name,
+        recipientName: rejectModalItem.name,
+        recipientType: 'expert',
+        expertName: rejectModalItem.name,
+        metadata: { reason: cleanReason },
+        actionLink: 'expert'
+      }).catch(() => {});
 
       // Update parent state so expert is marked unverified/rejected everywhere
       if (onDemoteToAuditQueue) {
@@ -2184,9 +1885,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       const res = await fetch('/api/admin/delete-expert', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          'x-admin-id': 'admin',
-          'x-admin-token': 'admin-session-token'
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ expertId: id, adminId: 'admin' })
       });
@@ -2197,12 +1896,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
       // Broadcast realtime deletion
       try {
-        const ch = supabase.channel('admin-kyc-desk');
-        ch.send({
-          type: 'broadcast',
-          event: 'expert_deleted',
-          payload: { expertId: id }
-        });
+        void sendRealtimeBroadcast('admin-kyc-desk', 'expert_deleted', { expertId: id });
       } catch {}
 
       // Remove from local list immediately
@@ -2228,7 +1922,8 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     return e.name.toLowerCase().includes(q) || (e.field && e.field.toLowerCase().includes(q)) || (e.company && e.company.toLowerCase().includes(q));
   });
 
-  const pendingReviewsCount = (Array.isArray(platformReviews) ? platformReviews : []).filter((r) => !r?.visibleToExpert).length;
+  // server count of pending reviews (accurate even when the list is paginated); badge updates on every load
+  const pendingReviewsCount = pendingReviewCount;
 
   const liveSessionsList = platformSessions.filter(s => !s.completed && !s.status?.toLowerCase().includes("complete") && (s.isLive || s.status?.toLowerCase().includes("live")));
   const scheduledSessionsList = platformSessions.filter(s => !s.completed && !s.status?.toLowerCase().includes("complete"));
@@ -2260,7 +1955,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
             <div className="hidden sm:block border-l pl-3" style={{ borderColor: T.lineInk }}>
               <div className="flex items-center gap-2">
                 <span
-                  className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded border"
+                  className="text-[11px] uppercase font-bold tracking-wider px-2 py-0.5 rounded border"
                   style={{
                     background: isLight ? "#FEF3C7" : "rgba(201,160,99,0.15)",
                     color: isLight ? "#92400E" : T.brassLight,
@@ -2270,7 +1965,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                   Governance HQ
                 </span>
               </div>
-              <p className={`text-[10px] font-mono mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+              <p className={`text-[11px] font-mono mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                 Executive Command Center · Standalone Portal
               </p>
             </div>
@@ -2313,7 +2008,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
           <div className="flex items-center gap-2">
             <div className="hidden sm:flex flex-col text-right">
               <span className={`text-xs font-bold leading-tight ${isLight ? "text-slate-900" : "text-white"}`}>Super Admin</span>
-              <span className={`text-[10px] font-mono ${isLight ? "text-amber-800" : "text-amber-300/80"}`}>Chief Governance Officer</span>
+              <span className={`text-[11px] font-mono ${isLight ? "text-amber-800" : "text-amber-300/80"}`}>Chief Governance Officer</span>
             </div>
             <div
               className="w-8 h-8 rounded-full border flex items-center justify-center font-bold text-xs shadow-inner"
@@ -2393,7 +2088,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
               <span>Document Audit & KYC</span>
             </div>
             {localPendingVerifications.filter(p => !p.verified && p.verificationStatus !== 'approved' && p.status !== 'Approved').length > 0 && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950">
+              <span className="text-[11px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950">
                 {localPendingVerifications.filter(p => !p.verified && p.verificationStatus !== 'approved' && p.status !== 'Approved').length}
               </span>
             )}
@@ -2414,7 +2109,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
               <IndianRupee size={16} />
               <span>Expert Rates & Markups</span>
             </div>
-            <span className={`text-[10px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>{verifiedExperts.length}</span>
+            <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>{verifiedExperts.length}</span>
           </button>
 
           <button
@@ -2451,11 +2146,11 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
               <span>Client Reviews Moderation</span>
             </div>
             {pendingReviewsCount > 0 ? (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950">
+              <span className="text-[11px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950">
                 {pendingReviewsCount}
               </span>
             ) : (
-              <span className={`text-[10px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>{platformReviews.length}</span>
+              <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>{platformReviews.length}</span>
             )}
           </button>
 
@@ -2475,11 +2170,11 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
               <span>Meeting & Session Ops</span>
             </div>
             {liveSessionsList.length > 0 ? (
-              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-rose-500 text-white animate-pulse">
+              <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-rose-500 text-white animate-pulse">
                 ● {liveSessionsList.length} Live
               </span>
             ) : (
-              <span className={`text-[10px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+              <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                 {platformSessions.length}
               </span>
             )}
@@ -2536,7 +2231,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
               <Layers size={16} />
               <span>Expertise Fields Manager</span>
             </div>
-            <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950 font-mono">
+            <span className="text-[11px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950 font-mono">
               {expertiseFields.length}
             </span>
           </button>
@@ -2610,7 +2305,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                 <span className="text-xs font-bold">Public Portal Sync</span>
               </div>
               <p className={`text-[11px] leading-relaxed ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                All changes made in this governance console synchronize to MongoDB and reflect immediately on the client site.
+                All changes made in this governance console are saved in Supabase and reflect immediately on the client site.
               </p>
               <button
                 onClick={() => setPage("client")}
@@ -2647,22 +2342,22 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="p-5 rounded-2xl border shadow-xl space-y-2" style={{ background: T.cardBg, borderColor: T.lineInk }}>
                   <div className={`flex justify-between items-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                    <span className="text-xs font-bold uppercase tracking-wider">Gross Merch. Value</span>
+                    <span className="text-xs font-bold uppercase tracking-wider">Client Payments</span>
                     <TrendingUp size={16} className="text-amber-500" />
                   </div>
-                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>₹9,70,000</p>
-                  <p className={`text-[11px] font-semibold flex items-center gap-1 ${isLight ? "text-emerald-700" : "text-emerald-400"}`}>
-                    <span>↑ +24% growth vs previous month</span>
+                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>{inr(kpis?.clientPayments)}</p>
+                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                    All time, sessions + project reviews, net of refunds
                   </p>
                 </div>
 
                 <div className="p-5 rounded-2xl border shadow-xl space-y-2" style={{ background: T.cardBg, borderColor: T.lineInk }}>
                   <div className={`flex justify-between items-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                    <span className="text-xs font-bold uppercase tracking-wider">Platform Profit Cut</span>
+                    <span className="text-xs font-bold uppercase tracking-wider">Held by Platform</span>
                     <IndianRupee size={16} className={isLight ? "text-emerald-700" : "text-emerald-400"} />
                   </div>
-                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>₹1,31,000</p>
-                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>Secured in platform escrow account</p>
+                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>{kpis ? inr(kpis.clientPayments - kpis.expertPayouts) : "—"}</p>
+                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>Platform fees + escrow not yet paid out</p>
                 </div>
 
                 <div className="p-5 rounded-2xl border shadow-xl space-y-2" style={{ background: T.cardBg, borderColor: T.lineInk }}>
@@ -2683,8 +2378,8 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                     <span className="text-xs font-bold uppercase tracking-wider">Active Clients</span>
                     <Briefcase size={16} className={isLight ? "text-sky-600" : "text-sky-400"} />
                   </div>
-                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-slate-900" : "text-white"}`}>8,910</p>
-                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>Enterprise & SME advisory partners</p>
+                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{kpis ? kpis.clients.toLocaleString("en-IN") : "—"}</p>
+                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>Registered client accounts</p>
                 </div>
               </div>
 
@@ -2694,9 +2389,9 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <PieChartIcon className="w-4 h-4 text-amber-500" />
-                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Revenue Streams Breakdown</h3>
+                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Revenue Streams Breakdown <span className={`ml-2 text-[11px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
                     </div>
-                    <span className={`text-[10px] font-mono font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>Total ARR: ₹34.8L</span>
+                    <span className={`text-[11px] font-mono font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>Total ARR: ₹34.8L</span>
                   </div>
                   <div style={{ height: 210 }}>
                     <ResponsiveContainer width="100%" height="100%">
@@ -2723,9 +2418,9 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <TrendingUp className={`w-4 h-4 ${isLight ? "text-emerald-700" : "text-emerald-400"}`} />
-                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentora Expansion & Growth Curve</h3>
+                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentora Expansion & Growth Curve <span className={`ml-2 text-[11px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
                     </div>
-                    <span className={`text-[10px] font-mono font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>Trajectory</span>
+                    <span className={`text-[11px] font-mono font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>Trajectory</span>
                   </div>
                   <div style={{ height: 210 }}>
                     <ResponsiveContainer width="100%" height="100%">
@@ -2755,9 +2450,9 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
               <div className="p-6 rounded-2xl border shadow-xl space-y-4" style={{ background: T.cardBg, borderColor: T.lineInk }}>
                 <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: T.lineInk }}>
                   <div>
-                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Escrow Settlements Ledger</h3>
+                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Escrow Settlements Ledger <span className={`ml-2 text-[11px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
                     <p className={`text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                      Live transaction escrow payouts and platform margin deductions.
+                      Illustrative rows. Real payouts are in Meeting &amp; Session Ops.
                     </p>
                   </div>
                   <span className={`text-xs font-mono px-2.5 py-1 rounded border ${
@@ -2801,7 +2496,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                   <div className="flex items-center gap-3">
                     <span className="text-xs uppercase font-bold tracking-widest text-amber-500">Desk 02 • Document Governance</span>
                     {/* Live Sync Status Pill */}
-                    <div className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border flex items-center gap-1.5 ${
+                    <div className={`px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold border flex items-center gap-1.5 ${
                       realtimeSyncStatus === 'connected'
                         ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                         : realtimeSyncStatus === 'reconnecting'
@@ -2881,19 +2576,19 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                               )}
                               {/* Status Badge */}
                               {isRejected ? (
-                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border bg-rose-950/80 text-rose-400 border-rose-600 flex items-center gap-1 shadow-xs">
+                                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-rose-950/80 text-rose-400 border-rose-600 flex items-center gap-1 shadow-xs">
                                   <AlertCircle size={11} className="text-rose-400" /> Rejected
                                 </span>
                               ) : isResubmitted ? (
-                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border bg-indigo-950/80 text-indigo-300 border-indigo-600 flex items-center gap-1 shadow-xs">
+                                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-indigo-950/80 text-indigo-300 border-indigo-600 flex items-center gap-1 shadow-xs">
                                   <RefreshCw size={11} className="animate-spin" /> Pending Review (Re-submitted)
                                 </span>
                               ) : isPendingDocs ? (
-                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border bg-slate-800 text-slate-400 border-slate-700">
+                                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-slate-800 text-slate-400 border-slate-700">
                                   Registered / Documents Pending
                                 </span>
                               ) : (
-                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border bg-amber-950/80 text-amber-300 border-amber-600 flex items-center gap-1 shadow-xs">
+                                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-amber-950/80 text-amber-300 border-amber-600 flex items-center gap-1 shadow-xs">
                                   <Clock size={11} /> Pending Review
                                 </span>
                               )}
@@ -3142,7 +2837,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                 <div className="space-y-1">
                                   <div className="flex items-center gap-1.5">
                                     <span className={`font-bold text-xs ${isLight ? "text-slate-900" : "text-white"}`}>{e.name}</span>
-                                    <span className={`text-[10px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>({e.field})</span>
+                                    <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>({e.field})</span>
                                   </div>
                                   <input
                                     type="text"
@@ -3150,11 +2845,11 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                     onBlur={(ev) => {
                                       if (ev.target.value && onUpdatePhotoUrl) {
                                         onUpdatePhotoUrl(e.id, ev.target.value);
-                                        alert(`✅ Updated photo URL for ${e.name}! Saved to MongoDB.`);
+                                        alert(`✅ Updated photo URL for ${e.name}! Saved.`);
                                       }
                                     }}
                                     placeholder="Paste photo URL..."
-                                    className={`w-40 px-2 py-0.5 text-[10px] rounded outline-none font-mono border ${
+                                    className={`w-40 px-2 py-0.5 text-[11px] rounded outline-none font-mono border ${
                                       isLight 
                                         ? "bg-white border-slate-300 text-amber-800 focus:border-amber-500" 
                                         : "bg-slate-900 border-slate-700 text-amber-300 focus:border-amber-400"
@@ -3295,7 +2990,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                         <span className={`text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 ${isLight ? "text-amber-800" : "text-amber-300"}`}>
                           <Sparkles size={14} /> Spotlight Card 1 (Top-Right Hero)
                         </span>
-                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                        <span className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
                           isLight ? "bg-amber-100 text-amber-900 border-amber-300" : "bg-amber-950 text-amber-200 border-amber-800"
                         }`}>
                           Floating Card Top
@@ -3358,7 +3053,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                         <span className={`text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 ${isLight ? "text-emerald-800" : "text-emerald-300"}`}>
                           <Sparkles size={14} /> Spotlight Card 2 (Bottom-Left Hero)
                         </span>
-                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                        <span className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
                           isLight ? "bg-emerald-100 text-emerald-900 border-emerald-300" : "bg-emerald-950 text-emerald-200 border-emerald-800"
                         }`}>
                           Floating Card Bottom
@@ -3453,7 +3148,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                           <div>
                             <div className="flex items-center gap-2">
                               <p className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{rev.clientName}</p>
-                              <span className={`text-[10px] px-2 py-0.5 rounded font-mono border ${
+                              <span className={`text-[11px] px-2 py-0.5 rounded font-mono border ${
                                 isLight ? "bg-slate-100 text-amber-800 border-slate-300" : "bg-slate-800 text-amber-300 border-slate-700"
                               }`}>
                                 Target: {rev.expertName}
@@ -3461,14 +3156,14 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                             </div>
                             <div className={`flex items-center gap-1.5 text-xs mt-0.5 ${isLight ? "text-amber-600" : "text-amber-400"}`}>
                               <span>{"★".repeat(rev.rating || 5)}</span>
-                              <span className={`text-[10px] ml-1 ${isLight ? "text-slate-500" : "text-slate-400"}`}>{rev.date}</span>
+                              <span className={`text-[11px] ml-1 ${isLight ? "text-slate-500" : "text-slate-400"}`}>{rev.date}</span>
                             </div>
                           </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
                           <span
-                            className={`text-[10px] font-bold px-2.5 py-0.5 rounded border ${
+                            className={`text-[11px] font-bold px-2.5 py-0.5 rounded border ${
                               rev.visibleToExpert
                                 ? isLight 
                                   ? "bg-emerald-100 text-emerald-900 border-emerald-300" 
@@ -3481,7 +3176,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                             {rev.visibleToExpert ? "✓ Visible on Expert Profile" : "❌ Hidden from Expert"}
                           </span>
                           <span
-                            className={`text-[10px] font-bold px-2.5 py-0.5 rounded border ${
+                            className={`text-[11px] font-bold px-2.5 py-0.5 rounded border ${
                               rev.featuredOnLanding
                                 ? isLight 
                                   ? "bg-amber-100 text-amber-900 border-amber-300" 
@@ -3577,7 +3272,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
             const totalCompleted = completedList.length;
             const reviewedCount = completedList.filter(s => getSessionReviewStatus(s).hasReview).length;
-            const paidCount = completedList.filter(s => s.payoutTransferred).length;
+            const paidCount = completedList.filter(s => isSessionPaidOut(s)).length;
 
             return (
               <div className="space-y-8 animate-fadeIn">
@@ -3789,7 +3484,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="flex items-center gap-2">
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500 text-white shadow-sm animate-pulse">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500 text-white shadow-sm animate-pulse">
                                   ● LIVE NOW
                                 </span>
                                 <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -3808,7 +3503,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                               isLight ? "bg-slate-50 border-slate-200" : "bg-slate-900/90 border-slate-800"
                             }`}>
                               <div className="flex-1 min-w-0">
-                                <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   Client Partner:
                                 </span>
                                 <p className={`text-sm font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>
@@ -3821,7 +3516,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                               </div>
 
                               <div className="flex-1 min-w-0 text-right">
-                                <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   Senior Expert:
                                 </span>
                                 <p className={`text-sm font-bold truncate ${isLight ? "text-amber-800" : "text-amber-300"}`}>
@@ -3832,7 +3527,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
                             {/* Topic: Kis Topic Pe Chal Raha Hai */}
                             <div className="space-y-1">
-                              <span className={`text-[10px] font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                              <span className={`text-[11px] font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                 Consultation Subject & Topic:
                               </span>
                               <p className={`text-xs font-semibold leading-snug ${isLight ? "text-slate-800" : "text-slate-200"}`}>
@@ -3952,11 +3647,11 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                   Scheduled: {s.when}
                                 </span>
                                 {isLive && (
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500 text-white shadow-sm animate-pulse">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500 text-white shadow-sm animate-pulse">
                                     🔴 LIVE
                                   </span>
                                 )}
-                                <span className={`text-[10px] px-2 py-0.5 rounded font-bold border ${
+                                <span className={`text-[11px] px-2 py-0.5 rounded font-bold border ${
                                   isLive
                                     ? "bg-rose-500 text-white border-rose-600 animate-pulse"
                                     : isAccepted
@@ -3979,7 +3674,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                             {/* Participants: Kiske Kiske Beech Mein Scheduled Hai */}
                             <div className="grid sm:grid-cols-2 gap-3 pt-1">
                               <div className={`p-3 rounded-xl border ${isLight ? "bg-slate-50 border-slate-200" : "bg-slate-900/80 border-slate-800"}`}>
-                                <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   Booked Client Partner:
                                 </span>
                                 <p className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{s.client}</p>
@@ -3987,7 +3682,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                               </div>
 
                               <div className={`p-3 rounded-xl border ${isLight ? "bg-slate-50 border-slate-200" : "bg-slate-900/80 border-slate-800"}`}>
-                                <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   Assigned Senior Expert:
                                 </span>
                                 <p className={`text-sm font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>{expertDisplayName}</p>
@@ -3997,7 +3692,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
 
                             {/* Topic Details */}
                             <div className="space-y-1">
-                              <span className={`text-[10px] font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                              <span className={`text-[11px] font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                 Consultation Topic:
                               </span>
                               <p className={`text-xs font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>
@@ -4176,7 +3871,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                               {/* Participants & Topic Header */}
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl border" style={{ borderColor: T.lineInk }}>
                                 <div>
-                                  <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                  <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                     Consultation Parties:
                                   </span>
                                   <p className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
@@ -4185,7 +3880,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                 </div>
 
                                 <div className="text-left sm:text-right">
-                                  <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                  <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                     Topic Handled:
                                   </span>
                                   <p className={`text-xs font-semibold ${isLight ? "text-slate-800" : "text-slate-200"}`}>
@@ -4206,7 +3901,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                         <CheckCircle2 size={15} />
                                         Client Review: Submitted & Logged ✅
                                       </span>
-                                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
                                         isLight ? "bg-emerald-200 text-emerald-900 border-emerald-400" : "bg-emerald-900 text-emerald-200 border-emerald-600"
                                       }`}>
                                         Review Given
@@ -4216,7 +3911,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                       <span className="text-amber-500 font-bold">
                                         {"★".repeat(revInfo.rating || 5)} ({revInfo.rating || 5}/5 Stars)
                                       </span>
-                                      <span className={`text-[10px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                                      <span className={`text-[11px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                                         · {revInfo.date}
                                       </span>
                                     </div>
@@ -4233,7 +3928,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                         <Clock size={15} className="animate-pulse" />
                                         Client Review: Not Given Yet / Pending ⏳
                                       </span>
-                                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
                                         isLight ? "bg-amber-200 text-amber-950 border-amber-400" : "bg-amber-900 text-amber-200 border-amber-600"
                                       }`}>
                                         Review Awaited
@@ -4251,7 +3946,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                 )}
 
                                 {/* Sub-Box 2: Money Transfer / Payout Status */}
-                                {s.payoutTransferred ? (
+                                {isSessionPaidOut(s) ? (
                                   <div className={`p-3.5 rounded-xl border space-y-2 ${
                                     isLight ? "bg-cyan-50 text-cyan-950 border-cyan-300" : "bg-cyan-950/40 text-cyan-200 border-cyan-700/60"
                                   }`}>
@@ -4260,7 +3955,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                         <IndianRupee size={15} />
                                         Money Transfer: Transferred to Expert Wallet ✅
                                       </span>
-                                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
                                         isLight ? "bg-cyan-200 text-cyan-950 border-cyan-400" : "bg-cyan-900 text-cyan-200 border-cyan-600"
                                       }`}>
                                         100% Disbursed
@@ -4282,7 +3977,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                         <AlertCircle size={15} />
                                         Money Transfer: In Escrow / Pending Release ⏳
                                       </span>
-                                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
                                         isLight ? "bg-rose-200 text-rose-950 border-rose-400" : "bg-rose-900 text-rose-200 border-rose-600"
                                       }`}>
                                         Held in Escrow
@@ -4334,7 +4029,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                   Database & Cluster Diagnostics
                 </h1>
                 <p className={`text-xs sm:text-sm mt-1 ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                  Live state of MongoDB Atlas collections, active sessions, and disaster recovery controls.
+                  Live state of the Supabase tables, active sessions and connection health.
                 </p>
               </div>
 
@@ -4362,27 +4057,25 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                 <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: T.lineInk }}>
                   <div className="flex items-center gap-2">
                     <Database className={`w-5 h-5 ${isLight ? "text-emerald-700" : "text-emerald-400"}`} />
-                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>MongoDB Atlas Connection Setup</h3>
+                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Supabase Connection</h3>
                   </div>
                   <button
                     onClick={onOpenMongoModal}
                     className="text-xs px-3.5 py-1.5 rounded-lg font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-all cursor-pointer shadow"
                   >
-                    Configure URI / Connection String
+                    Supabase Connection & Test
                   </button>
                 </div>
 
                 <p className={`text-xs leading-relaxed ${isLight ? "text-slate-700" : "text-slate-300"}`}>
-                  The application is configured to run seamlessly against local in-memory storage with optional direct sync to any cloud MongoDB Atlas cluster (<code className={isLight ? "text-amber-800 font-semibold" : "text-amber-300"}>mongodb+srv://...</code>).
+                  All data lives in Supabase (PostgreSQL + Storage). The browser talks to the server API; the server uses the service-role key.
                 </p>
 
                 <div className="flex flex-wrap gap-3 pt-2">
                   {onResetPendingQueue && (
                     <button
                       onClick={async () => {
-                        await onResetPendingQueue();
-                        confetti({ particleCount: 30, spread: 40 });
-                        alert("✅ Reset pending verification queue with fresh applicant records.");
+                        await onResetPendingQueue(); // shows its own (demo / non-demo) message
                       }}
                       className={`text-xs px-3.5 py-2 rounded-lg font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
                         isLight 
@@ -4719,7 +4412,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                     </div>
                                   )}
                                   <span
-                                    className={`text-[10px] font-medium flex items-center gap-1 mt-0.5 ${
+                                    className={`text-[11px] font-medium flex items-center gap-1 mt-0.5 ${
                                       count > 0
                                         ? isLight ? "text-emerald-700" : "text-emerald-400"
                                         : isLight ? "text-slate-500" : "text-slate-400"
@@ -4770,7 +4463,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                                   {assigned.map((e) => e.name).slice(0, 2).join(", ")}
                                   {assigned.length > 2 ? ` +${assigned.length - 2} more` : ""}
                                 </span>
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500 font-bold shrink-0">
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500 font-bold shrink-0">
                                   Active
                                 </span>
                               </div>
@@ -4782,7 +4475,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                               >
                                 <span className="italic">Ready for new signups</span>
                                 <span
-                                  className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                                  className={`text-[11px] px-1.5 py-0.5 rounded font-mono ${
                                     isLight ? "bg-slate-100 text-slate-500" : "bg-white/5 text-slate-400"
                                   }`}
                                 >
@@ -4807,7 +4500,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                         Any domain added, renamed, or deleted here broadcasts instantly to <strong>Client Portal</strong>, <strong>Expert Registration</strong>, and <strong>Registry Landing Page</strong>.
                       </span>
                     </div>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full font-bold bg-amber-500/20 shrink-0">
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-full font-bold bg-amber-500/20 shrink-0">
                       Live Realtime ⚡
                     </span>
                   </div>
@@ -5003,7 +4696,8 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
               EXPERT AVAILABILITY GOVERNANCE DESK
           ============================================================== */}
           {activeDesk === "availability" && (() => {
-            const allAvailabilities = mongoDB.getLocalAvailabilities();
+            // server data (was: this browser's local cache only, so a fresh browser showed 0 slots)
+            const allAvailabilities = adminSlots ?? mongoDB.getLocalAvailabilities();
             const now = new Date();
             const y = now.getFullYear();
             const m = String(now.getMonth() + 1).padStart(2, '0');
@@ -5056,7 +4750,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                         <CalendarDays className="w-6 h-6 text-amber-500" />
                         Platform Availability Governance Desk
                       </h2>
-                      <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-bold">
+                      <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-bold">
                         Global Audit Mode
                       </span>
                     </div>
@@ -5078,7 +4772,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                     className="p-4 rounded-2xl border shadow-md"
                     style={{ background: T.cardBg, borderColor: T.lineInk }}
                   >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
                       Total Platform Slots
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -5091,7 +4785,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                     className="p-4 rounded-2xl border shadow-md"
                     style={{ background: T.cardBg, borderColor: T.lineInk }}
                   >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-500 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-500 block">
                       Active Open Slots
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -5104,7 +4798,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                     className="p-4 rounded-2xl border shadow-md"
                     style={{ background: T.cardBg, borderColor: T.lineInk }}
                   >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-500 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-500 block">
                       Confirmed Bookings
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -5117,7 +4811,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                     className="p-4 rounded-2xl border shadow-md"
                     style={{ background: T.cardBg, borderColor: T.lineInk }}
                   >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
                       Active Schedule Coverage
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -5236,9 +4930,9 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                               <span className="text-xs font-bold truncate block">{exp.name}</span>
                               {exp.verified && <ShieldCheck size={11} className="text-emerald-400 shrink-0" />}
                             </div>
-                            <span className="text-[10px] text-slate-400 truncate block">{exp.field}</span>
+                            <span className="text-[11px] text-slate-400 truncate block">{exp.field}</span>
                             <div className="flex items-center gap-1.5 pt-0.5">
-                              <span className={`text-[9px] font-mono px-1.5 py-0.2 rounded font-bold ${
+                              <span className={`text-[11px] font-mono px-1.5 py-0.2 rounded font-bold ${
                                 counts.available > 0
                                   ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
                                   : "bg-slate-500/20 text-slate-400"
@@ -5273,11 +4967,11 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-black text-base">{selectedExpert.name}</span>
                             {selectedExpert.verified && (
-                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold flex items-center gap-1">
+                              <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold flex items-center gap-1">
                                 <ShieldCheck size={10} /> Verified Expert
                               </span>
                             )}
-                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border bg-amber-500/10 text-amber-400 border-amber-500/25">
+                            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full border bg-amber-500/10 text-amber-400 border-amber-500/25">
                               {selectedExpert.id}
                             </span>
                           </div>
@@ -5519,7 +5213,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
                   <Video size={16} className={newSessIsLive ? "text-rose-500" : "text-slate-400"} />
                   <div>
                     <span className="font-bold text-xs">Start Immediately as LIVE Meeting 🔴</span>
-                    <p className={`text-[10px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                    <p className={`text-[11px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                       Auto-generate Google Meet URL and stream as active in Section 1 (Live Meetings)
                     </p>
                   </div>

@@ -64,6 +64,9 @@ const readStored = <T,>(key: string, fallback: T): T => {
   }
 };
 
+/** When this browser last saved the platform fee (0 = never); see getProjectReviewPlatformFee. */
+let platformFeeSavedAt = 0;
+
 const writeStored = (key: string, value: unknown) => {
   localStorage.setItem(key, JSON.stringify(value));
   window.dispatchEvent(new Event('mongo_db_updated'));
@@ -82,6 +85,100 @@ const mapAvailability = (slot: any): ExpertAvailabilityDoc => ({
   createdAt: slot.createdAt ?? slot.created_at ?? '',
   updatedAt: slot.updatedAt ?? slot.updated_at ?? ''
 });
+
+// ---- AI assistant search helpers (PDF 5.3) ----------------------------------------------------
+// Synonym groups for the areas the workflow document names: maths/teaching, civil/construction,
+// banking, tax/CFO, legal, HR, marketing, manufacturing, textile. A word typed by the user that is
+// in a group is expanded to every word of that group.
+const SEARCH_SYNONYM_GROUPS: string[][] = [
+  ['math', 'maths', 'mathematics', 'teaching', 'teacher', 'tutor', 'tutoring', 'education', 'academic', 'professor', 'lecturer'],
+  ['civil', 'construction', 'infrastructure', 'structural', 'building', 'architecture', 'real estate', 'site engineer'],
+  ['bank', 'banking', 'banker', 'loan', 'credit', 'lending', 'treasury', 'nbfc'],
+  ['tax', 'taxes', 'taxation', 'gst', 'income tax', 'cfo', 'finance', 'financial', 'accounting', 'accountant', 'audit', 'ca', 'chartered'],
+  ['legal', 'law', 'lawyer', 'advocate', 'attorney', 'compliance', 'contract', 'litigation', 'corporate law'],
+  ['hr', 'human resources', 'human resource', 'recruitment', 'recruiting', 'hiring', 'talent', 'payroll', 'people'],
+  ['marketing', 'branding', 'brand', 'advertising', 'digital marketing', 'seo', 'sales', 'growth'],
+  ['manufacturing', 'production', 'factory', 'plant', 'operations', 'supply chain', 'lean', 'quality', 'shop floor'],
+  ['textile', 'textiles', 'garment', 'garments', 'apparel', 'fabric', 'weaving', 'spinning', 'fashion']
+];
+
+const SEARCH_STOPWORDS = new Set([
+  'i', 'me', 'my', 'we', 'our', 'a', 'an', 'the', 'and', 'or', 'for', 'with', 'to', 'of', 'in', 'on', 'at', 'by',
+  'is', 'are', 'am', 'be', 'need', 'needs', 'want', 'wants', 'looking', 'find', 'search', 'help', 'about', 'some',
+  'any', 'who', 'can', 'please', 'expert', 'experts', 'advisor', 'advisors', 'adviser', 'consultant', 'consultants',
+  'senior', 'someone', 'person', 'professional', 'good', 'best', 'top', 'advice', 'guidance', 'session', 'book'
+]);
+
+function expandSearchTerms(query: string): string[] {
+  const text = String(query || '').toLowerCase();
+  const tokens = text.split(/[^a-z0-9&]+/).filter(Boolean);
+  const terms = new Set<string>();
+  for (const token of tokens) {
+    if (SEARCH_STOPWORDS.has(token)) continue;
+    const group = SEARCH_SYNONYM_GROUPS.find(g => g.includes(token));
+    if (group) {
+      group.forEach(w => terms.add(w));
+    } else if (token.length >= 3) {
+      terms.add(token);
+    }
+  }
+  // Multi-word synonyms typed as a phrase (e.g. "supply chain", "human resources").
+  for (const group of SEARCH_SYNONYM_GROUPS) {
+    if (group.some(w => w.includes(' ') && text.includes(w))) group.forEach(w => terms.add(w));
+  }
+  return Array.from(terms);
+}
+
+/** Same visibility rule as the client directory: verified and not rejected. */
+function isVerifiedListedExpert(e: any): boolean {
+  if (!e || e.verified !== true) return false;
+  if (e.rejected === true) return false;
+  const status = String(e.verificationStatus || '').toLowerCase();
+  return status !== 'rejected' && status !== 'pending';
+}
+
+function expertSearchText(e: any): string {
+  const parts = [
+    e.name, e.field, e.title, e.bio, e.company, e.education,
+    Array.isArray(e.skills) ? e.skills.join(' ') : e.skills,
+    Array.isArray(e.experience) ? e.experience.map((x: any) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ') : ''
+  ];
+  return parts.filter(Boolean).join(' ').toLowerCase();
+}
+
+/** Short terms (≤ 3 letters, e.g. "hr", "ca", "gst") must match a whole word, longer ones any part. */
+function searchTermMatches(haystack: string, term: string): boolean {
+  if (term.length > 3) return haystack.includes(term);
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`).test(haystack);
+}
+
+function expertPrice(e: any): number {
+  const rate = Number(e.rate);
+  if (Number.isFinite(rate) && rate > 0) return rate;
+  const base = Number(e.baseRate ?? e.base_rate) || 0;
+  const markup = Number(e.adminMarkup ?? e.admin_markup ?? 150) || 0;
+  return base + markup;
+}
+
+/** Calls a blog API route; returns the JSON body, or null when the route is not available. */
+async function callBlogApi(url: string, init?: RequestInit): Promise<any | null> {
+  try {
+    const sep = url.includes('?') ? '&' : '?';
+    const response = await fetch(`${url}${sep}role=admin`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', 'x-user-role': 'admin', ...(init?.headers || {}) }
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (response.status === 404 && !contentType.includes('application/json')) return null; // route missing (older backend)
+    if (!contentType.includes('application/json')) return null;
+    const body = await response.json();
+    if (response.status === 404 && body?.error === undefined) return null;
+    return body;
+  } catch {
+    return null;
+  }
+}
 
 // Stub implementation to maintain API compatibility
 export const mongoDB = {
@@ -109,15 +206,7 @@ export const mongoDB = {
     };
 
     const remote = await expertiseService.getExperts(opts);
-    if (remote.length > 0) return remote.map(mapExpert);
-
-    try {
-      const response = await fetch('/api/db');
-      const db = await response.json();
-      return Array.isArray(db?.experts) ? db.experts.map(mapExpert) : [];
-    } catch {
-      return [];
-    }
+    return remote.map(mapExpert); // (old /api/db fallback removed: it exposed the whole local database)
   },
 
   // Admin KYC queue. Cached for 60 s and shared between callers so several components asking
@@ -155,42 +244,7 @@ export const mongoDB = {
       console.error('[AUDIT] Error fetching pending verifications from API:', err);
     }
 
-    try {
-      const response = await fetch('/api/db');
-      if (response.ok) {
-        const db = await response.json();
-        const pendingList = Array.isArray(db?.pendingVerifications) ? db.pendingVerifications : [];
-        const unverifiedExperts = (Array.isArray(db?.experts) ? db.experts : [])
-          .filter((e: any) => !e.verified && e.verificationStatus !== 'approved')
-          .map((e: any) => ({
-            id: e.id,
-            name: e.name,
-            email: e.email,
-            phone: e.phone,
-            field: e.field,
-            company: e.company,
-            title: e.title,
-            years: e.years ?? e.years_of_experience ?? 0,
-            baseRate: e.baseRate ?? e.base_rate ?? 600,
-            projectRate: e.projectRate ?? e.project_rate ?? 1000,
-            bio: e.bio,
-            status: 'Pending Audit',
-            verificationStatus: 'pending',
-            verified: false,
-            submittedAt: e.created_at || new Date().toISOString(),
-            documents: e.documents || {}
-          }));
-
-        const allPending = [...pendingList];
-        unverifiedExperts.forEach((ue: any) => {
-          if (!allPending.some((p: any) => p.id === ue.id || (ue.email && p.email?.toLowerCase() === ue.email?.toLowerCase()))) {
-            allPending.push(ue);
-          }
-        });
-        return allPending.filter((e: any) => !e.verified && e.verificationStatus !== 'approved');
-      }
-    } catch {}
-
+    // (the old /api/db fallback was removed: it exposed the whole local database)
     // Fallback to localStorage (old system)
     const fallback = readStored<any[]>('pending_verifications', []);
     return fallback.filter((e: any) => !e.verified && e.verificationStatus !== 'approved');
@@ -227,10 +281,25 @@ export const mongoDB = {
     return readStored(`audit_status_${id}`, { success: true, status: null });
   },
 
+  // PDF 3 / E13 admin guard: the SERVER decides (GET /api/auth/verify-admin) whether the stored
+  // admin token is valid. A network error throws, so the caller keeps the current session
+  // (same as before). Only if the endpoint does not exist on an older backend (HTTP 404) the
+  // previous local check is used, so an admin is never locked out by a partial deploy.
   async verifyAdminSession(token: string): Promise<{ success: boolean; authenticated: boolean }> {
-    const adminToken = localStorage.getItem('admin_token') || sessionStorage.getItem('admin_token') || localStorage.getItem('admin_session_token');
-    const valid = Boolean(token && (token === adminToken || token === localStorage.getItem('admin_session_token') || token.length > 5));
-    return { success: valid, authenticated: valid };
+    if (!token) return { success: false, authenticated: false };
+    const response = await fetch('/api/auth/verify-admin', {
+      headers: { 'x-admin-token': token },
+      cache: 'no-store'
+    });
+    if (response.status === 404) {
+      const adminToken = localStorage.getItem('admin_token') || sessionStorage.getItem('admin_token') || localStorage.getItem('admin_session_token');
+      const valid = Boolean(token && (token === adminToken || token === localStorage.getItem('admin_session_token') || token.length > 5));
+      return { success: valid, authenticated: valid };
+    }
+    if (!response.ok) throw new Error(`verify-admin HTTP ${response.status}`);
+    const data = await response.json();
+    const authenticated = Boolean(data?.authenticated);
+    return { success: authenticated, authenticated };
   },
 
   subscribe(listener: () => void) {
@@ -243,6 +312,8 @@ export const mongoDB = {
   },
 
   adminLogout() {
+    // PDF 3: revoke the admin session on the server (users.token_version), then clear local keys.
+    try { fetch('/api/auth/admin-logout', { method: 'POST' }).catch(() => {}); } catch {}
     localStorage.removeItem('admin_session_token');
     localStorage.removeItem('admin_logged_in');
     window.dispatchEvent(new Event('mongo_db_updated'));
@@ -323,9 +394,12 @@ export const mongoDB = {
     return { success: true };
   },
 
-  async resetPendingQueue(): Promise<any> {
-    writeStored('pending_verifications', []);
-    return { success: true };
+  /** PDF 9.2: DEMO_MODE seeds labelled sample applicants; otherwise just reloads the real queue. */
+  async resetPendingQueue(): Promise<{ queue: any[]; seeded: number; demoOff: boolean }> {
+    const res = await fetch('/api/admin/demo/seed-applicants', { method: 'POST' });
+    const json: any = await res.json().catch(() => ({}));
+    const queue = await this.getPendingVerificationsRaw(undefined, { force: true }).catch(() => []);
+    return { queue, seeded: res.ok ? Number(json.count) || 0 : 0, demoOff: json?.code === 'demo_off' };
   },
 
   async saveExpertDocuments(id: string, name: string, email: string, docs: Record<string, any>): Promise<ExpertDocumentsRecord> {
@@ -379,16 +453,24 @@ export const mongoDB = {
   },
 
   // Experts
+  // AI assistant search (PDF 5.3): keywords are expanded with built-in synonym groups, matched
+  // against name, field, title, bio, company, education and skills of VERIFIED experts only, and
+  // sorted by rating (highest first) then price (lowest first).
   async searchAndRankExperts(query: string) {
     const experts = await expertiseService.getExperts();
-    // Simple ranking based on rating and rate
-    return experts
-      .filter(e => 
-        e.name?.toLowerCase().includes(query.toLowerCase()) ||
-        e.field?.toLowerCase().includes(query.toLowerCase()) ||
-        e.skills?.some(s => s.toLowerCase().includes(query.toLowerCase()))
-      )
-      .sort((a, b) => (b.rating || 0) - (a.rating || 0));
+    const terms = expandSearchTerms(query);
+    if (terms.length === 0) return [];
+    return (experts as any[])
+      .filter(isVerifiedListedExpert)
+      .filter(e => {
+        const haystack = expertSearchText(e);
+        return terms.some(t => searchTermMatches(haystack, t));
+      })
+      .sort((a, b) => {
+        const byRating = (Number(b.rating) || 0) - (Number(a.rating) || 0);
+        if (byRating !== 0) return byRating;
+        return expertPrice(a) - expertPrice(b);
+      });
   },
 
   getExpertDocuments(_idOrEmailOrName: string): ExpertDocumentsRecord | null {
@@ -400,6 +482,15 @@ export const mongoDB = {
   async getAvailabilities(expertId: string): Promise<any[]> {
     const data = await expertiseService.getExpertAvailability(expertId);
     return data.map(mapAvailability);
+  },
+
+  /** Upcoming slots of ALL experts from the server (admin availability desk, PDF 9.10). */
+  async getUpcomingAvailabilities(fromDate: string): Promise<ExpertAvailabilityDoc[]> {
+    // shortcut: first 1000 upcoming slots only; add a per-expert count RPC when the platform has more
+    const res = await fetch(`/api/availability?from=${encodeURIComponent(fromDate)}&limit=1000`);
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || !Array.isArray(json?.availabilities)) throw new Error(json?.error || `HTTP ${res.status}`);
+    return json.availabilities.map(mapAvailability);
   },
 
   getLocalAvailabilities(expertId?: string): ExpertAvailabilityDoc[] {
@@ -418,6 +509,19 @@ export const mongoDB = {
       body: JSON.stringify({ slotId, ...data })
     });
     return await response.json();
+  },
+
+  /** Hourly checkout in one atomic server call (POST /api/bookings/checkout). */
+  async checkoutBooking(data: { bookingId: string; slotId: string; clientName?: string; topic?: string; idempotencyKey?: string }): Promise<any> {
+    try {
+      const response = await fetch('/api/bookings/checkout', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+      });
+      const json = await response.json().catch(() => ({}));
+      return { ...json, status: response.status };
+    } catch (err: any) {
+      return { success: false, code: 'network', error: err?.message || 'Network error' };
+    }
   },
 
   async releaseAvailability(slotId: string, bookingId?: string) {
@@ -483,6 +587,17 @@ export const mongoDB = {
   },
 
   async getProjectReviewPricing(expertId: string | undefined, all: boolean, _role: string): Promise<any> {
+    // PDF 6.5 / 23: the request modal shows expert charge + platform fee = total "live from
+    // /api/project-reviews/pricing", i.e. the same numbers the server will charge.
+    if (expertId && !all) {
+      try {
+        const response = await fetch(`/api/project-reviews/pricing?expertId=${encodeURIComponent(expertId)}`, { cache: 'no-store' });
+        if (response.ok && (response.headers.get('content-type') || '').includes('application/json')) {
+          const data = await response.json();
+          if (data?.success && typeof data.projectRate === 'number') return data;
+        }
+      } catch {}
+    }
     const experts = await expertiseService.getExperts();
     const selectedExperts = expertId ? experts.filter(expert => expert.id === expertId) : experts;
     const platformFeeConfig = readStored('project_review_platform_fee', { feeType: 'fixed', feeValue: 200 });
@@ -538,6 +653,28 @@ export const mongoDB = {
     return null;
   },
 
+  /** Several KV keys in ONE request (GET /api/kv?keys=…); also refreshes the local cache. */
+  async getKvMany(keys: string[]): Promise<Record<string, any>> {
+    const unique = Array.from(new Set(keys.filter(Boolean))).slice(0, 25);
+    if (!unique.length || typeof window === 'undefined') return {};
+    try {
+      const res = await fetch(`/api/kv?keys=${unique.map(encodeURIComponent).join(',')}`);
+      if (res.ok) {
+        const data = await res.json();
+        const values = (data && data.values) || {};
+        for (const [k, v] of Object.entries(values)) {
+          if (v !== null && v !== undefined) {
+            try { localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)); } catch {}
+          }
+        }
+        return values;
+      }
+    } catch {}
+    const out: Record<string, any> = {};
+    for (const k of unique) { const s = localStorage.getItem(k); if (s !== null) { try { out[k] = JSON.parse(s); } catch { out[k] = s; } } }
+    return out;
+  },
+
   async syncKv(key: string, value: any) {
     if (typeof window !== 'undefined') {
       try {
@@ -553,19 +690,21 @@ export const mongoDB = {
     }
   },
 
-  // MongoDB URI (not used anymore)
-  getMongoUri(): string {
-    return localStorage.getItem('mongo_uri') || '';
-  },
-
-  setMongoUri(uri: string) {
-    localStorage.setItem('mongo_uri', uri);
+  /** PDF 16: Supabase project URL + masked browser (anon) key for the connection panel. */
+  getSupabaseConfig(): { url: string; maskedKey: string } {
+    const url = String(import.meta.env.VITE_SUPABASE_URL || '');
+    const key = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '');
+    const maskedKey = key ? `${key.slice(0, 6)}…${key.slice(-4)} (${key.length} chars)` : '';
+    return { url, maskedKey };
   },
 
   // Additional methods for compatibility
   async getProjectReviewPlatformFee(): Promise<any> {
     try {
-      const response = await fetch('/api/platform-settings');
+      // The server lets the CDN cache this for 30 s; right after this browser saved a new fee,
+      // ask for a fresh copy so the admin sees their own change immediately.
+      const fresh = Date.now() - platformFeeSavedAt < 60_000;
+      const response = await fetch(fresh ? `/api/platform-settings?fresh=${Date.now()}` : '/api/platform-settings');
       const data = await response.json();
       return { ...data, config: data.config || { feeType: 'fixed', feeValue: 200 } };
     } catch {
@@ -580,7 +719,18 @@ export const mongoDB = {
       body: JSON.stringify({ feeType, feeValue, ...(metadata[0] || {}) })
     });
     const result = await response.json();
-    if (result.success) writeStored('project_review_platform_fee', { feeType, feeValue });
+    if (result.success) {
+      platformFeeSavedAt = Date.now();
+      writeStored('project_review_platform_fee', { feeType, feeValue });
+      // PDF 9.11: open booking / request modals recalculate totals. Same tab: window event;
+      // other tabs of this browser: storage key (relayed below). Other browsers fetch the fee
+      // from /api/platform-settings each time a modal opens.
+      if (typeof window !== 'undefined') {
+        const detail = result.config || result.platformCharge || { feeType, feeValue };
+        window.dispatchEvent(new CustomEvent('platform_fee_updated', { detail }));
+        try { localStorage.setItem('platform_fee_updated_at', String(Date.now())); } catch {}
+      }
+    }
     return result;
   },
 
@@ -606,41 +756,45 @@ export const mongoDB = {
     return await response.json();
   },
 
+  // Workspace actions use the endpoint names of the workflow document (PDF 8 / 12):
+  // submit-project, propose-time, respond-time, send-meet-link, complete-meeting, complete-review.
   async submitProjectMaterials(reviewId: string, materials: any): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/materials`, {
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/submit-project`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(materials)
     });
     return await response.json();
   },
 
   async proposeProjectReviewTime(reviewId: string, time: any): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/times`, {
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/propose-time`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(time)
     });
     return await response.json();
   },
 
   async respondProjectReviewTime(reviewId: string, proposedTimeId: string, action: string, responderRole: string): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/times/${proposedTimeId}/respond`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, responderRole })
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/respond-time`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proposedTimeId, action, responderRole })
     });
     return await response.json();
   },
 
   async sendProjectReviewMeetLink(reviewId: string, meetingId: string, link: string): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/meet-link`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meetingId, link })
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/send-meet-link`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meetingId, googleMeetLink: link })
     });
     return await response.json();
   },
 
   async completeProjectReviewMeeting(reviewId: string, meetingId: string): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/meetings/${meetingId}/complete`, { method: 'POST' });
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/complete-meeting`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meetingId })
+    });
     return await response.json();
   },
 
   async completeProjectReview(reviewId: string, feedback: any): Promise<any> {
-    const response = await fetch(`/api/project-reviews/${reviewId}/complete`, {
+    const response = await fetch(`/api/project-reviews/${encodeURIComponent(reviewId)}/complete-review`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(feedback)
     });
     return await response.json();
@@ -670,12 +824,33 @@ export const mongoDB = {
     return { success: true, articles, categories };
   },
 
+  // PDF 5.4 / 17: GET /api/blogs/:slug first, then the local copy.
   async getPublicBlogBySlug(slug: string): Promise<any> {
+    try {
+      const response = await fetch(`/api/blogs/${encodeURIComponent(slug)}`);
+      if (response.ok && (response.headers.get('content-type') || '').includes('application/json')) {
+        const data = await response.json();
+        if (data?.success && data.article) return data;
+      }
+    } catch {}
     const article = readStored<any[]>('admin_blogs', []).find(item => item.slug === slug && item.status === 'published') || null;
     return { success: Boolean(article), article };
   },
 
+  // Admin blog desk (PDF 9.12 / E12): every write goes to /api/admin/blogs so the article is
+  // stored on the server and visible on the public /blogs page. When that API is not available
+  // (older backend) the previous browser-only behaviour below is used unchanged.
   async getAdminBlogs(_role: string, filters: Record<string, any> = {}): Promise<any> {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters || {})) {
+      if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+    }
+    const remote = await callBlogApi(`/api/admin/blogs${params.toString() ? `?${params}` : ''}`);
+    if (remote?.success && Array.isArray(remote.articles)) return remote;
+    return this.getLocalAdminBlogs(filters);
+  },
+
+  getLocalAdminBlogs(filters: Record<string, any> = {}): any {
     const allArticles = readStored<any[]>('admin_blogs', []);
     let articles = allArticles;
     if (filters.status && filters.status !== 'all') articles = articles.filter(item => item.status === filters.status);
@@ -693,6 +868,11 @@ export const mongoDB = {
   },
 
   async createAdminBlog(payload: any, _role: string): Promise<any> {
+    const remote = await callBlogApi('/api/admin/blogs', { method: 'POST', body: JSON.stringify({ ...payload, role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
     const articles = readStored<any[]>('admin_blogs', []);
     const article = { ...payload, id: payload.id || `blog-${Date.now()}`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     writeStored('admin_blogs', [...articles, article]);
@@ -701,6 +881,15 @@ export const mongoDB = {
   },
 
   async updateAdminBlog(id: string, payload: any, _role: string): Promise<any> {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ ...payload, role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
+    return this.updateLocalAdminBlog(id, payload);
+  },
+
+  updateLocalAdminBlog(id: string, payload: any): any {
     const articles = readStored<any[]>('admin_blogs', []).map(article => article.id === id
       ? { ...article, ...payload, updatedAt: new Date().toISOString() }
       : article);
@@ -709,25 +898,50 @@ export const mongoDB = {
     return { success: true, article: articles.find(article => article.id === id), message: 'Article updated.' };
   },
 
-  async publishAdminBlog(id: string, role: string) {
-    return this.updateAdminBlog(id, { status: 'published' }, role);
+  async publishAdminBlog(id: string, _role: string) {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}/publish`, { method: 'POST', body: JSON.stringify({ role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
+    return this.updateLocalAdminBlog(id, { status: 'published' });
   },
 
-  async unpublishAdminBlog(id: string, role: string) {
-    return this.updateAdminBlog(id, { status: 'draft' }, role);
+  async unpublishAdminBlog(id: string, _role: string) {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}/unpublish`, { method: 'POST', body: JSON.stringify({ role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
+    return this.updateLocalAdminBlog(id, { status: 'draft' });
   },
 
-  async toggleFeatureAdminBlog(id: string, featured: boolean, role: string) {
-    return this.updateAdminBlog(id, { featured }, role);
+  async toggleFeatureAdminBlog(id: string, featured: boolean, _role: string) {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}/feature`, { method: 'POST', body: JSON.stringify({ featured, role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
+    return this.updateLocalAdminBlog(id, { featured });
   },
 
   async deleteAdminBlog(id: string, _role: string): Promise<any> {
+    const remote = await callBlogApi(`/api/admin/blogs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
     writeStored('admin_blogs', readStored<any[]>('admin_blogs', []).filter(article => article.id !== id));
     window.dispatchEvent(new Event('blogs_updated'));
     return { success: true };
   },
 
   async createBlogCategory(category: any, _role: string): Promise<any> {
+    const remote = await callBlogApi('/api/admin/blogs/categories', { method: 'POST', body: JSON.stringify({ ...category, role: 'admin' }) });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
     const categories = readStored<any[]>('admin_blog_categories', []);
     const created = { ...category, id: category.id || `category-${Date.now()}` };
     writeStored('admin_blog_categories', [...categories, created]);
@@ -736,6 +950,11 @@ export const mongoDB = {
   },
 
   async deleteBlogCategory(id: string, force: boolean, _role: string): Promise<any> {
+    const remote = await callBlogApi(`/api/admin/blogs/categories/${encodeURIComponent(id)}${force ? '?force=true' : ''}`, { method: 'DELETE' });
+    if (remote) {
+      if (remote.success) window.dispatchEvent(new Event('blogs_updated'));
+      return remote;
+    }
     const categories = readStored<any[]>('admin_blog_categories', []);
     const category = categories.find(item => item.id === id);
     const articles = readStored<any[]>('admin_blogs', []);
@@ -752,37 +971,24 @@ export const mongoDB = {
     const isEdit = Boolean(data.id);
     const url = isEdit ? `/api/availability/${data.id}` : '/api/availability';
     const method = isEdit ? 'PUT' : 'POST';
-
-    let result: any = null;
-    try {
-      const response = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...data,
-          expert_id: data.expert_id ?? data.expertId,
-          availability_date: data.availability_date ?? data.availabilityDate,
-          start_time: data.start_time ?? data.startTime,
-          end_time: data.end_time ?? data.endTime
-        })
-      });
-      if (response.ok) {
-        result = await response.json();
-      } else {
-        const errJson = await response.json().catch(() => ({}));
-        console.warn('saveAvailability server error:', errJson);
-      }
-    } catch (e) {
-      console.warn('Network request failed for saveAvailability, falling back to local store:', e);
+    // Server errors (400 validation, 403 not yours, 409 booked) are thrown so the manager shows
+    // the server's text as a red banner (PDF 24). They used to be hidden behind a fake local save.
+    const response = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...data,
+        expert_id: data.expert_id ?? data.expertId,
+        availability_date: data.availability_date ?? data.availabilityDate,
+        start_time: data.start_time ?? data.startTime,
+        end_time: data.end_time ?? data.endTime
+      })
+    });
+    const result: any = await response.json().catch(() => ({}));
+    if (!response.ok || !result?.success) {
+      throw new Error(result?.error || `Could not save the slot (HTTP ${response.status})`);
     }
-
-    const slot: ExpertAvailabilityDoc = result?.availability
-      ? mapAvailability(result.availability)
-      : mapAvailability({
-          ...data,
-          id: data.id || `avail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          updatedAt: new Date().toISOString()
-        });
+    const slot: ExpertAvailabilityDoc = mapAvailability(result.availability);
 
     if (slot.expertId) {
       const key = `availabilities_${slot.expertId}`;
@@ -797,59 +1003,30 @@ export const mongoDB = {
     return result || { success: true, availability: slot };
   },
 
+  /** Several slots in ONE request (POST /api/availability/batch) — used by "Standard day". */
+  async saveAvailabilityBatch(expertId: string, availabilityDate: string, slots: Array<{ startTime: string; endTime: string }>): Promise<{ created: any[]; rejected: any[] }> {
+    const response = await fetch('/api/availability/batch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expertId, availabilityDate, slots })
+    });
+    const result: any = await response.json().catch(() => ({}));
+    if (!response.ok || !result?.success) throw new Error(result?.error || `Could not save the slots (HTTP ${response.status})`);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mongo_db_updated'));
+    return { created: (result.created || []).map(mapAvailability), rejected: result.rejected || [] };
+  },
+
   async deleteAvailability(id: string) {
-    let apiSuccess = false;
-    let apiErrorMsg: string | null = null;
-
-    try {
-      const response = await fetch(`/api/availability/${id}`, {
-        method: 'DELETE',
-        headers: { 'x-admin-override': 'true' }
-      });
-      if (response.ok) {
-        const json = await response.json().catch(() => ({ success: true }));
-        if (json.success) {
-          apiSuccess = true;
-        } else {
-          apiErrorMsg = json.error || 'Failed to delete slot';
-        }
-      } else {
-        const errJson = await response.json().catch(() => ({}));
-        apiErrorMsg = errJson.error || `Failed to delete slot (HTTP ${response.status})`;
-      }
-    } catch (e: any) {
-      console.warn('Network request failed for deleteAvailability:', e);
-    }
-
-    // Direct Supabase delete if available
-    try {
-      await supabase.from('expert_availability').delete().eq('id', id);
-    } catch {}
-
-    // Clean up from all localStorage caches
-    let foundInLocalStorage = false;
+    // Server only: it checks owner/admin and refuses BOOKED slots (409). No direct browser delete.
+    const response = await fetch(`/api/availability/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const json: any = await response.json().catch(() => ({}));
+    if (!response.ok || !json?.success) throw new Error(json?.error || `Failed to delete slot (HTTP ${response.status})`);
     if (typeof localStorage !== 'undefined') {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i);
-        if (k && k.startsWith('availabilities_')) {
-          const list = readStored<any[]>(k, []);
-          const filtered = list.filter(item => (item.id || item.availability_id) !== id);
-          if (filtered.length !== list.length) {
-            writeStored(k, filtered);
-            foundInLocalStorage = true;
-          }
-        }
+        if (k && k.startsWith('availabilities_')) writeStored(k, readStored<any[]>(k, []).filter(item => (item.id || item.availability_id) !== id));
       }
     }
-
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('mongo_db_updated'));
-    }
-
-    if (!apiSuccess && !foundInLocalStorage && apiErrorMsg) {
-      throw new Error(apiErrorMsg);
-    }
-
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mongo_db_updated'));
     return { success: true };
   }
 };
@@ -874,4 +1051,28 @@ export async function getDocFile(doc: any, fallback?: any): Promise<string> {
   const fallbackValue = fallback?.fileData || fallback?.url || '';
   if (fallbackValue) return fallbackValue;
   return '';
+}
+
+// Relay a fee change made in another tab of this browser as the same window event (PDF 9.11).
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'platform_fee_updated_at') window.dispatchEvent(new CustomEvent('platform_fee_updated'));
+  });
+}
+
+// PDF 2 / 16 event names: supabase_db_updated / supabase_kv_updated. The code base historically
+// fires and listens to mongo_db_updated / mongo_kv_updated; both spellings are kept in step so
+// every listener (old or new) hears every change. A flag prevents echo loops.
+if (typeof window !== 'undefined') {
+  const pairs: Array<[string, string]> = [['mongo_db_updated', 'supabase_db_updated'], ['mongo_kv_updated', 'supabase_kv_updated']];
+  let relaying = false;
+  for (const [a, b] of pairs) {
+    const relay = (to: string) => (e: Event) => {
+      if (relaying) return;
+      relaying = true;
+      try { window.dispatchEvent(new CustomEvent(to, { detail: (e as CustomEvent).detail })); } finally { relaying = false; }
+    };
+    window.addEventListener(a, relay(b));
+    window.addEventListener(b, relay(a));
+  }
 }

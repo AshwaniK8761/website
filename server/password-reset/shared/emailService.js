@@ -106,7 +106,7 @@ ${APP_NAME}
   `.trim();
   
   const mailOptions = {
-    from: \`"\${APP_NAME}" <\${EMAIL_FROM}>\`,
+    from: `"${APP_NAME}" <${EMAIL_FROM}>`,
     to: toEmail,
     subject: 'Password Reset Request',
     text: textBody,
@@ -117,20 +117,16 @@ ${APP_NAME}
   
   if (!transport) {
     // SMTP not configured — log the reset URL for development/testing
-    console.log(\`\\n[PasswordReset:Email] ========================================\`);
-    console.log(\`[PasswordReset:Email] SMTP not configured. Simulating email send.\`);
-    console.log(\`[PasswordReset:Email] To: \${toEmail}\`);
-    console.log(\`[PasswordReset:Email] Reset URL: \${resetUrl}\`);
-    console.log(\`[PasswordReset:Email] ========================================\\n\`);
+    console.warn('[PasswordReset:Email] SMTP not configured - reset e-mail not sent.');
     return { simulated: true, resetUrl };
   }
   
   try {
     const info = await transport.sendMail(mailOptions);
-    console.log(\`[PasswordReset:Email] Reset email sent to \${toEmail}: \${info.messageId}\`);
+    console.log(`[PasswordReset:Email] Reset email sent: ${info.messageId}`);
     return { sent: true, messageId: info.messageId };
   } catch (err) {
-    console.error(\`[PasswordReset:Email] Failed to send email to \${toEmail}:\`, err.message);
+    console.error(`[PasswordReset:Email] Failed to send reset email:`, err.message);
     throw new Error('Failed to send reset email. Please try again later.');
   }
 }

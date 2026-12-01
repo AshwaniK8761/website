@@ -510,7 +510,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                 ? 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
                 : 'bg-slate-900/60 hover:bg-slate-800 text-slate-300 border-white/10'
             }`}
-            title="Refresh from MongoDB"
+            title="Refresh from Supabase"
           >
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             <span className="hidden sm:inline">Sync</span>
@@ -526,7 +526,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           >
             <Layers size={14} className="text-amber-500" />
             <span>Categories</span>
-            <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-amber-500/20 text-amber-500">
+            <span className="text-[11px] px-1.5 py-0.2 rounded-full font-bold bg-amber-500/20 text-amber-500">
               {stats.categories}
             </span>
           </button>
@@ -582,7 +582,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           <p className={`text-2xl font-black mt-2 font-mono ${isLight ? 'text-slate-900' : 'text-white'}`}>
             {stats.total}
           </p>
-          <p className="text-[10px] text-slate-500 mt-1">Live in MongoDB</p>
+          <p className="text-[11px] text-slate-500 mt-1">Live in Supabase</p>
         </div>
 
         <div
@@ -599,7 +599,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           <p className={`text-2xl font-black mt-2 font-mono text-emerald-500`}>
             {stats.published}
           </p>
-          <p className="text-[10px] text-slate-500 mt-1">Visible to public</p>
+          <p className="text-[11px] text-slate-500 mt-1">Visible to public</p>
         </div>
 
         <div
@@ -616,7 +616,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           <p className={`text-2xl font-black mt-2 font-mono ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
             {stats.drafts}
           </p>
-          <p className="text-[10px] text-slate-500 mt-1">Hidden from public</p>
+          <p className="text-[11px] text-slate-500 mt-1">Hidden from public</p>
         </div>
 
         <div
@@ -633,7 +633,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           <p className={`text-2xl font-black mt-2 font-mono text-amber-400`}>
             {stats.featured}
           </p>
-          <p className="text-[10px] text-slate-500 mt-1">Main hero story</p>
+          <p className="text-[11px] text-slate-500 mt-1">Main hero story</p>
         </div>
 
         <div
@@ -650,7 +650,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           <p className={`text-2xl font-black mt-2 font-mono text-blue-500`}>
             {stats.categories}
           </p>
-          <p className="text-[10px] text-slate-500 mt-1">Content topics</p>
+          <p className="text-[11px] text-slate-500 mt-1">Content topics</p>
         </div>
       </div>
 
@@ -814,16 +814,16 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                           </span>
                         </div>
                         <div className="flex items-center gap-2 mt-1">
-                          <span className="text-[10px] text-slate-400 font-mono truncate max-w-[200px]">
+                          <span className="text-[11px] text-slate-400 font-mono truncate max-w-[200px]">
                             /{art.slug}
                           </span>
-                          <span className="text-[10px] text-slate-500">· {art.readTime || '5 min'}</span>
+                          <span className="text-[11px] text-slate-500">· {art.readTime || '5 min'}</span>
                         </div>
                       </td>
 
                       {/* Content Type */}
                       <td className="py-3 px-3">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${
                           art.type === 'blog'
                             ? isLight ? 'bg-indigo-50 text-indigo-700' : 'bg-indigo-950/60 text-indigo-300 border border-indigo-800/40'
                             : isLight ? 'bg-slate-100 text-slate-700' : 'bg-slate-800 text-slate-300 border border-white/10'
@@ -857,7 +857,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
 
                       {/* Status */}
                       <td className="py-3 px-3">
-                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold capitalize ${
                           isPub
                             ? isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/60'
                             : isLight ? 'bg-amber-100 text-amber-800' : 'bg-amber-950/60 text-amber-300 border border-amber-800/60'
@@ -870,7 +870,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                       {/* Featured */}
                       <td className="py-3 px-3">
                         {art.featured ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">
                             <Star size={11} className="fill-amber-400" />
                             Primary
                           </span>
@@ -912,7 +912,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                           {/* Publish / Unpublish Action */}
                           <button
                             onClick={() => handleTogglePublish(art)}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                            className={`px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
                               isPub
                                 ? isLight ? 'bg-slate-100 text-slate-700 hover:bg-slate-200' : 'bg-white/5 text-slate-300 hover:bg-white/10'
                                 : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
@@ -977,7 +977,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                     {editingArticleId ? 'Edit Article & Insight' : 'Create New Article / Blog'}
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    All updates persist to MongoDB and reflect immediately on public Mentora.
+                    All updates are saved in Supabase and reflect immediately on public Mentora.
                   </p>
                 </div>
               </div>
@@ -1060,7 +1060,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                     <label className="font-bold text-slate-400">
                       URL Slug <span className="text-rose-500">*</span>
                     </label>
-                    <span className="text-[10px] text-slate-500">Auto-generated from title</span>
+                    <span className="text-[11px] text-slate-500">Auto-generated from title</span>
                   </div>
                   <div className="flex items-center">
                     <span className={`px-3 py-2.5 rounded-l-xl border border-r-0 font-mono text-[11px] ${
@@ -1156,7 +1156,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                     Author Information
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] text-slate-500">Presets:</span>
+                    <span className="text-[11px] text-slate-500">Presets:</span>
                     {DEFAULT_EDITORIAL_PRESETS.map((p, idx) => (
                       <button
                         key={idx}
@@ -1166,7 +1166,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                           setFormAuthorRole(p.role);
                           setFormAuthorAvatar(p.avatar);
                         }}
-                        className="px-2 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 cursor-pointer"
+                        className="px-2 py-0.5 rounded text-[11px] bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 cursor-pointer"
                       >
                         {p.title.split(' ')[0]}
                       </button>
@@ -1203,7 +1203,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                       type="text"
                       value={formAuthorAvatar}
                       onChange={(e) => setFormAuthorAvatar(e.target.value)}
-                      className={`w-full px-3 py-2 rounded-xl border font-mono text-[10px] ${
+                      className={`w-full px-3 py-2 rounded-xl border font-mono text-[11px] ${
                         isLight ? 'bg-white border-slate-300' : 'bg-black/30 border-white/10 text-white'
                       }`}
                     />
@@ -1242,7 +1242,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                       }}
                     />
                     <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                      <span className="text-[10px] text-white font-bold">Preview</span>
+                      <span className="text-[11px] text-white font-bold">Preview</span>
                     </div>
                   </div>
 
@@ -1260,14 +1260,14 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                       />
                     </div>
                     <div>
-                      <span className="text-[10px] text-slate-500 mr-2">Curated Presets:</span>
+                      <span className="text-[11px] text-slate-500 mr-2">Curated Presets:</span>
                       <div className="inline-flex gap-1.5 flex-wrap mt-1">
                         {CURATED_IMAGE_PRESETS.map((p, idx) => (
                           <button
                             key={idx}
                             type="button"
                             onClick={() => setFormCoverImage(p.url)}
-                            className="px-2 py-0.5 rounded text-[10px] border border-white/10 hover:border-amber-500 cursor-pointer text-slate-400 hover:text-white"
+                            className="px-2 py-0.5 rounded text-[11px] border border-white/10 hover:border-amber-500 cursor-pointer text-slate-400 hover:text-white"
                           >
                             {p.label}
                           </button>
@@ -1298,7 +1298,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                 <div className="space-y-2">
                   {formKeyTakeaways.map((point, idx) => (
                     <div key={idx} className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center font-bold text-[10px] flex-shrink-0">
+                      <span className="w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center font-bold text-[11px] flex-shrink-0">
                         {idx + 1}
                       </span>
                       <input
@@ -1337,32 +1337,32 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                     Article Content Sections
                   </span>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] text-slate-500">Insert block:</span>
+                    <span className="text-[11px] text-slate-500">Insert block:</span>
                     <button
                       type="button"
                       onClick={() => setFormSections([...formSections, { type: 'paragraph', text: 'New paragraph text...' }])}
-                      className="px-2 py-1 rounded text-[10px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
+                      className="px-2 py-1 rounded text-[11px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
                     >
                       <AlignLeft size={11} /> + Paragraph
                     </button>
                     <button
                       type="button"
                       onClick={() => setFormSections([...formSections, { type: 'heading', text: 'Subheading Title' }])}
-                      className="px-2 py-1 rounded text-[10px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
+                      className="px-2 py-1 rounded text-[11px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
                     >
                       <Heading size={11} /> + Heading
                     </button>
                     <button
                       type="button"
                       onClick={() => setFormSections([...formSections, { type: 'quote', text: 'Key quote text...', quotee: 'Senior Leader' }])}
-                      className="px-2 py-1 rounded text-[10px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
+                      className="px-2 py-1 rounded text-[11px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
                     >
                       <Quote size={11} /> + Quote
                     </button>
                     <button
                       type="button"
                       onClick={() => setFormSections([...formSections, { type: 'callout', text: 'Key highlight statement...' }])}
-                      className="px-2 py-1 rounded text-[10px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
+                      className="px-2 py-1 rounded text-[11px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 flex items-center gap-1 cursor-pointer"
                     >
                       <Sparkles size={11} /> + Callout
                     </button>
@@ -1378,7 +1378,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-500">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-amber-500">
                           {sec.type} {idx + 1}
                         </span>
                         <div className="flex items-center gap-1">
@@ -1657,12 +1657,12 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                             <span className={`font-bold text-xs ${isLight ? 'text-slate-900' : 'text-white'}`}>
                               {c.name}
                             </span>
-                            <span className="text-[10px] px-1.5 py-0.2 rounded-full font-mono bg-amber-500/10 text-amber-500">
+                            <span className="text-[11px] px-1.5 py-0.2 rounded-full font-mono bg-amber-500/10 text-amber-500">
                               {articleCount} {articleCount === 1 ? 'article' : 'articles'}
                             </span>
                           </div>
                           {c.description && (
-                            <p className="text-[10px] text-slate-500 mt-0.5">{c.description}</p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">{c.description}</p>
                           )}
                         </div>
 
@@ -1751,7 +1751,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                 <span className="text-xs font-bold uppercase tracking-wider text-amber-500">
                   Live Public Preview
                 </span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/20 text-amber-400 font-mono">
+                <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/20 text-amber-400 font-mono">
                   /{previewArticle.slug}
                 </span>
               </div>

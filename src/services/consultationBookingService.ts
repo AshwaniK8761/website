@@ -83,6 +83,9 @@ export function parseIstDateTimeToUtc(
 }
 
 export interface ConsultationBooking {
+  payout?: number;
+  expert_payout?: number;
+  payout_transferred?: boolean;
   id: string;
   client_id: string;
   client_name: string;
@@ -242,6 +245,11 @@ export function normalizeBooking(row: any): ConsultationBooking {
     meet_link: meetUrl || null,
     meeting_link: meetUrl || null,
     meeting_link_sent_at: row.meeting_link_sent_at || null,
+    // Session Ops (PDF 6.3 / 9.6): expert payout = 85 % of the price, stored on the booking
+    payout: Number(row.expert_payout ?? row.payout ?? Math.round(value * 0.85)),
+    expert_payout: Number(row.expert_payout ?? row.payout ?? Math.round(value * 0.85)),
+    payoutTransferred: Boolean(row.payout_transferred ?? row.payoutTransferred ?? false),
+    payout_transferred: Boolean(row.payout_transferred ?? row.payoutTransferred ?? false),
     notes: row.notes || topic,
     created_at: row.created_at || new Date().toISOString(),
     updated_at: row.updated_at || new Date().toISOString(),
@@ -268,8 +276,7 @@ export function normalizeBooking(row: any): ConsultationBooking {
     meetUrl,
     completed: isCompleted,
     isLive,
-    reviewed: row.reviewed === true,
-    payoutTransferred: row.payoutTransferred === true
+    reviewed: row.reviewed === true
   };
 }
 
@@ -691,18 +698,23 @@ export async function fetchAllBookingsForAdmin(): Promise<ConsultationBooking[]>
 
   // 1. Primary Read Path: Call backend endpoint /api/bookings?role=admin
   try {
-    const res = await fetch('/api/bookings?role=admin', {
-      headers: {
-        'x-user-role': 'admin'
-      }
-    });
-    if (res.ok) {
+    // All pages (was: only the newest 200, so older completed sessions awaiting payout were missing).
+    // shortcut: loads at most 10 x 500 bookings; move Session Ops to server-side filters past that.
+    const list: any[] = [];
+    let ok = false;
+    for (let offset = 0; offset < 5000; offset += 500) {
+      const res = await fetch(`/api/bookings?role=admin&limit=500&offset=${offset}`, { headers: { 'x-user-role': 'admin' } });
+      if (!res.ok) break;
       const json = await res.json();
-      const list = json.bookings || json.data;
-      if (json.success && Array.isArray(list) && list.length > 0) {
-        const normalized = list.map(normalizeBooking);
-        return normalized.filter(b => !b.deletedByAdmin && !isAdminRoleDeleted(b.id));
-      }
+      const page = json.bookings || json.data;
+      if (!json.success || !Array.isArray(page)) break;
+      ok = true;
+      list.push(...page);
+      if (page.length < 500) break;
+    }
+    if (ok && list.length > 0) {
+      const normalized = list.map(normalizeBooking);
+      return normalized.filter(b => !b.deletedByAdmin && !isAdminRoleDeleted(b.id));
     }
   } catch (apiErr: any) {
     console.warn('[ADMIN PORTAL FETCH] /api/bookings endpoint fetch failed, falling back:', apiErr.message);
@@ -847,9 +859,6 @@ export async function deleteBooking(
     const role = (callerInfo.userRole || 'admin').toLowerCase().trim();
     console.log(`🗑️ [BOOKINGS SOFT-DELETE] Soft-deleting booking ${bookingId} for role: ${role}`);
 
-    // Track in local persistent role deleted store immediately
-    recordRoleDeleted(bookingId, role, callerInfo.userEmail);
-
     const updateField = role === 'admin'
       ? { deleted_by_admin: true, updated_at: new Date().toISOString() }
       : role === 'expert'
@@ -869,7 +878,7 @@ export async function deleteBooking(
         body: JSON.stringify({ role })
       });
       const json = await res.json();
-      if (json.success) return { success: true };
+      if (json.success) { recordRoleDeleted(bookingId, role, callerInfo.userEmail); return { success: true }; }
       if (json.error) console.warn('[BOOKINGS SOFT-DELETE] API endpoint note:', json.error);
     } catch (apiErr: any) {
       console.warn('[BOOKINGS SOFT-DELETE] API endpoint call failed, attempting direct Supabase fallback:', apiErr.message);
@@ -877,18 +886,24 @@ export async function deleteBooking(
 
     // Direct Supabase Client fallback (SOFT DELETE - UPDATE ONLY, NEVER DELETE)
     try {
-      const { error } = await supabase
+      const { data: changed, error } = await supabase
         .from('bookings')
         .update(updateField)
-        .eq('id', bookingId);
+        .eq('id', bookingId)
+        .select('id');
 
-      if (error) {
-        console.warn('[BOOKINGS SOFT-DELETE] Direct Supabase update note (columns might need migration):', error.message);
+      // RLS makes a refused update look like "0 rows, no error": treat that as a failure too
+      if (error || !changed?.length) {
+        console.warn('[BOOKINGS SOFT-DELETE] Direct Supabase update note:', error?.message || 'no row updated');
+        return { success: false, error: error?.message || 'The booking could not be removed.' };
       }
     } catch (sbErr: any) {
       console.warn('[BOOKINGS SOFT-DELETE] Supabase fallback catch note:', sbErr.message);
+      return { success: false, error: sbErr.message };
     }
 
+    // (was: success reported even when nothing was saved; the row is hidden only after a real save)
+    recordRoleDeleted(bookingId, role, callerInfo.userEmail);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };

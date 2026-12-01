@@ -10,8 +10,8 @@ import {
   Mail,
   FileText
 } from 'lucide-react';
-import mentoraLogoHorizontalDark from '../assets/mentora-logo-horizontal-dark.png';
-import mentoraLogoHorizontalLight from '../assets/mentora-logo-horizontal-light.png';
+import mentoraLogoHorizontalDark from '../assets/mentora-logo-horizontal-dark.webp';
+import mentoraLogoHorizontalLight from '../assets/mentora-logo-horizontal-light.webp';
 
 export interface FooterProps {
   theme?: 'dark' | 'light';
@@ -608,7 +608,7 @@ export const Footer: React.FC<FooterProps> = ({
               -------------------------------------------------------- */}
               <div className="space-y-2.5 pt-1">
                 <p
-                  className={`text-[10px] font-black uppercase tracking-widest ${
+                  className={`text-[11px] font-black uppercase tracking-widest ${
                     isLight ? 'text-slate-500' : 'text-slate-400'
                   }`}
                 >

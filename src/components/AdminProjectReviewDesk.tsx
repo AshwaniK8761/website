@@ -19,6 +19,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
 }) => {
   const [reviews, setReviews] = useState<ProjectReviewRecord[]>([]);
   const [activityEvents, setActivityEvents] = useState<any[]>([]); // admin audit feed (latest 100)
+  const [pricingAudit, setPricingAudit] = useState<any[]>([]); // pricing_audit_logs (fee / project price / markup)
   const [isLoading, setIsLoading] = useState(true);
   const [activeSubTab, setActiveSubTab] = useState<
     'requests' | 'active' | 'completed' | 'meetings' | 'financials' | 'audit' | 'pricing'
@@ -76,6 +77,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
 
   const loadPricingAndFees = async () => {
     try {
+      fetch('/api/admin/pricing-audit?limit=50').then(r => r.ok ? r.json() : null).then(j => { if (j?.success) setPricingAudit(j.logs || []); }).catch(() => {});
       const feeRes = await mongoDB.getProjectReviewPlatformFee();
       if (feeRes.success && (feeRes.config || feeRes.platformCharge)) {
         const cfg = feeRes.config || feeRes.platformCharge;
@@ -245,8 +247,18 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
   // All activity events, newest first. They come from the server feed (latest 100) and are
   // limited to the reviews currently shown by the filters.
   const visibleReviewIds = new Set(filteredReviews.map((r) => r.projectReviewId));
-  const allAuditEvents = activityEvents
-    .filter((a) => visibleReviewIds.has(a.reviewId))
+  const pricingEvents = pricingAudit.map((p) => ({
+    reviewId: p.expert_id ? `expert ${p.expert_id}` : 'platform',
+    eventType: p.change_type,
+    description: p.change_type === 'platform_fee'
+      ? `Platform fee: ${p.old_value?.feeType ?? '?'} ${p.old_value?.feeValue ?? '?'} → ${p.new_value?.feeType} ${p.new_value?.feeValue}`
+      : p.change_type === 'project_price'
+        ? `Project price: ₹${p.old_value?.projectRate ?? '?'} → ₹${p.new_value?.projectRate}`
+        : `Markup: base ₹${p.new_value?.baseRate} + markup ₹${p.new_value?.markup} = ₹${p.new_value?.rate}`,
+    userName: p.actor_email, role: p.actor_role, clientName: '-', expertName: p.expert_id || '-',
+    timestamp: p.created_at, isPricing: true
+  }));
+  const allAuditEvents = [...activityEvents.filter((a) => visibleReviewIds.has(a.reviewId)), ...pricingEvents]
     .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
   // Metrics
@@ -290,7 +302,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
             <h2 className={`text-xl font-bold tracking-tight ${isLight ? 'text-slate-900' : 'text-white'}`}>
               Project Review Operations & Governance Desk
             </h2>
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/30">
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/30">
               Dedicated Workflow B
             </span>
           </div>
@@ -315,7 +327,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
       {/* Top Financial & Operational Metric Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className={`p-4 rounded-2xl border space-y-1 ${isLight ? 'bg-white border-slate-200 shadow-sm' : 'bg-[#0B111A] border-white/10'}`}>
-          <span className={`text-[10px] uppercase font-bold tracking-wider ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
+          <span className={`text-[11px] uppercase font-bold tracking-wider ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
             Pending Requests
           </span>
           <p className="text-2xl font-bold font-mono text-amber-400">{pendingRequestsCount}</p>
@@ -323,7 +335,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
         </div>
 
         <div className={`p-4 rounded-2xl border space-y-1 ${isLight ? 'bg-white border-slate-200 shadow-sm' : 'bg-[#0B111A] border-white/10'}`}>
-          <span className={`text-[10px] uppercase font-bold tracking-wider ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
+          <span className={`text-[11px] uppercase font-bold tracking-wider ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
             Active Reviews
           </span>
           <p className="text-2xl font-bold font-mono text-cyan-400">{activeReviewsList.length}</p>
@@ -331,7 +343,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
         </div>
 
         <div className={`p-4 rounded-2xl border space-y-1 ${isLight ? 'bg-white border-slate-200 shadow-sm' : 'bg-[#0B111A] border-white/10'}`}>
-          <span className={`text-[10px] uppercase font-bold tracking-wider ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
+          <span className={`text-[11px] uppercase font-bold tracking-wider ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
             Completed Reviews
           </span>
           <p className="text-2xl font-bold font-mono text-emerald-400">{completedReviewsList.length}</p>
@@ -339,7 +351,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
         </div>
 
         <div className={`p-4 rounded-2xl border space-y-1 ${isLight ? 'bg-white border-slate-200 shadow-sm' : 'bg-[#0B111A] border-white/10'}`}>
-          <span className={`text-[10px] uppercase font-bold tracking-wider ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
+          <span className={`text-[11px] uppercase font-bold tracking-wider ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>
             Settled Volume (GMV)
           </span>
           <p className="text-2xl font-bold font-mono text-amber-400">₹{totalVolume.toLocaleString('en-IN')}</p>
@@ -376,7 +388,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
               >
                 <span>{tab.label}</span>
                 {tab.count !== undefined && (
-                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
+                  <span className={`text-[11px] px-1.5 py-0.2 rounded-full font-mono ${
                     isActive ? 'bg-black/20 text-black' : isLight ? 'bg-slate-200 text-slate-700' : 'bg-white/10 text-slate-400'
                   }`}>
                     {tab.count}
@@ -468,7 +480,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                           ₹{r.price.toLocaleString('en-IN')}
                         </td>
                         <td className="p-3.5 whitespace-nowrap">
-                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
                             r.status === 'Accepted'
                               ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
                               : r.status === 'Declined'
@@ -542,7 +554,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                       {r.completedMeetingCount} / 2
                     </td>
                     <td className="p-3.5">
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
                         {r.status}
                       </span>
                     </td>
@@ -602,7 +614,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                       ₹{r.expertEarning.toLocaleString('en-IN')}
                     </td>
                     <td className="p-3.5">
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                         {r.expertEarningStatus}
                       </span>
                     </td>
@@ -664,7 +676,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                       )}
                     </td>
                     <td className="p-3.5">
-                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                      <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
                         m.meetingStatus === 'Completed'
                           ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
                           : m.googleMeetLink
@@ -723,7 +735,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                     <td className="p-3.5 text-right font-mono font-bold text-emerald-400">₹{r.expertEarning.toLocaleString('en-IN')}</td>
                     <td className="p-3.5 text-right font-mono font-bold text-cyan-400">₹{r.platformFee.toLocaleString('en-IN')}</td>
                     <td className="p-3.5">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
                         r.expertEarningStatus === 'EarningReleased'
                           ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
                           : 'bg-amber-500/20 text-amber-400 border-amber-500/30'
@@ -761,7 +773,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="font-bold text-sm">Platform Charge</h3>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/30">
                       Governance Rule
                     </span>
                   </div>
@@ -894,7 +906,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                             </div>
                             <div>
                               <strong className="block text-slate-200">{exp.name}</strong>
-                              <span className="text-[10px] font-mono text-slate-500">{exp.id}</span>
+                              <span className="text-[11px] font-mono text-slate-500">{exp.id}</span>
                             </div>
                           </div>
                         </td>
@@ -927,7 +939,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                             />
                           </div>
                           {feedback && (
-                            <span className={`block text-[10px] mt-1 font-bold ${feedback.startsWith('✅') ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            <span className={`block text-[11px] mt-1 font-bold ${feedback.startsWith('✅') ? 'text-emerald-400' : 'text-rose-400'}`}>
                               {feedback}
                             </span>
                           )}
@@ -971,7 +983,7 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="font-mono font-bold text-amber-400">{act.reviewId}</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-white/10 uppercase font-mono">
+                      <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-white/10 uppercase font-mono">
                         {act.eventType}
                       </span>
                     </div>
@@ -981,15 +993,15 @@ export const AdminProjectReviewDesk: React.FC<AdminProjectReviewDeskProps> = ({
                     </p>
                   </div>
                   <div className="text-right whitespace-nowrap ml-4">
-                    <span className="font-mono text-[10px] text-slate-500 block">
+                    <span className="font-mono text-[11px] text-slate-500 block">
                       {new Date(act.timestamp).toLocaleString()}
                     </span>
-                    <button
+                    {!act.isPricing && <button
                       onClick={() => onInspectReview(act.reviewId)}
                       className="text-amber-400 hover:underline text-[11px] font-bold mt-1 cursor-pointer"
                     >
                       View Workspace →
-                    </button>
+                    </button>}
                   </div>
                 </div>
               ))

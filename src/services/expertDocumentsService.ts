@@ -1,4 +1,5 @@
 import { supabase } from '../supabaseClient';
+import { sendRealtimeBroadcast } from '../lib/realtimeBroadcast';
 import { COLUMNS } from '../lib/columns';
 
 export type ExpertDocType = 'work_experience_cert' | 'offer_relieving_letter' | 'executive_cv';
@@ -194,19 +195,14 @@ export async function uploadSingleExpertDocument(
 
         // Broadcast realtime update
         try {
-          const channel = supabase.channel('admin-kyc-desk');
-          await channel.send({
-            type: 'broadcast',
-            event: 'document_uploaded',
-            payload: {
+          await sendRealtimeBroadcast('admin-kyc-desk', 'document_uploaded', {
               expertId,
               docType,
               document: resData.document,
               fileName: file.name,
               status: resData.status || 'Pending Review',
               timestamp: new Date().toISOString()
-            }
-          });
+            });
         } catch {}
 
         return { success: true, document: resData.document as ExpertDocumentItem };
@@ -229,63 +225,36 @@ export async function uploadSingleExpertDocument(
       updated_at: new Date().toISOString()
     };
 
-    console.log('[DATABASE] Upserting expert_documents record:', payload);
+    // Metadata row through the server (session-checked: own folder only). The browser no longer
+    // writes the expert_documents table directly.
     let docRecord: ExpertDocumentItem | null = null;
-    try {
-      const { data: docData, error: dbErr } = await supabase
-        .from('expert_documents')
-        .upsert(payload, { onConflict: 'expert_id,doc_type' })
-        .select()
-        .single();
 
-      if (!dbErr && docData) {
-        docRecord = docData as ExpertDocumentItem;
-      } else if (dbErr) {
-        console.warn('[DATABASE] Direct upsert note:', dbErr.message);
-      }
-    } catch (e: any) {
-      console.warn('[DATABASE] Upsert exception:', e);
-    }
-
-    // If client direct upsert failed, sync record via backend
-    if (!docRecord) {
+    {
       try {
         const syncRes = await fetch('/api/expert-documents/sync-record', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        if (syncRes.ok) {
-          const sJson = await syncRes.json();
-          if (sJson.success && sJson.document) {
-            docRecord = sJson.document as ExpertDocumentItem;
-          }
+        const sJson = await syncRes.json().catch(() => ({}));
+        if (!syncRes.ok || !sJson.success || !sJson.document) {
+          return { success: false, error: sJson.error || `Document record could not be saved (HTTP ${syncRes.status})` };
         }
-      } catch {}
-    }
-
-    if (!docRecord) {
-      docRecord = {
-        id: `doc-${expertId}-${docType}`,
-        ...payload,
-        uploaded_at: new Date().toISOString()
-      };
+        docRecord = sJson.document as ExpertDocumentItem;
+      } catch (e: any) {
+        return { success: false, error: e?.message || 'Document record could not be saved' };
+      }
     }
 
     // Broadcast realtime update to Admin Governance desk
     try {
-      const channel = supabase.channel('admin-kyc-desk');
-      await channel.send({
-        type: 'broadcast',
-        event: 'document_uploaded',
-        payload: {
+      await sendRealtimeBroadcast('admin-kyc-desk', 'document_uploaded', {
           expertId,
           docType,
           document: docRecord,
           fileName: file.name,
           timestamp: new Date().toISOString()
-        }
-      });
+        });
     } catch {}
 
     return { success: true, document: docRecord };
@@ -316,28 +285,8 @@ export async function fetchExpertDocuments(
     const resultMap = { ...emptyResult };
     let found = false;
 
-    // 1. Try client direct query
-    try {
-      const { data, error } = await supabase
-        .from('expert_documents')
-        .select(COLUMNS.EXPERT_DOCUMENT) // only real columns, never select('*')
-        .eq('expert_id', expertId)
-        .limit(20);
-
-      if (!error && Array.isArray(data) && data.length > 0) {
-        data.forEach((row: any) => {
-          if (row.doc_type && resultMap.hasOwnProperty(row.doc_type)) {
-            resultMap[row.doc_type as ExpertDocType] = row as ExpertDocumentItem;
-            found = true;
-          }
-        });
-      }
-    } catch (directErr) {
-      console.warn('[DATABASE] Client direct fetch note:', directErr);
-    }
-
-    // 2. If client direct query had 0 results or failed, query backend API
-    if (!found) {
+    // Server only (owner or admin; metadata only, never file bytes)
+    {
       try {
         const resp = await fetch(`/api/expert-documents?expertId=${encodeURIComponent(expertId)}`);
         if (resp.ok) {
@@ -385,7 +334,7 @@ export async function deleteExpertDocument(
     // 2. Try direct DB delete
     try {
       console.log(`[DATABASE] Deleting document record: ${expertId} / ${docType}`);
-      await supabase.from('expert_documents').delete().match({ expert_id: expertId, doc_type: docType });
+      // (the table row is deleted by the server route below)
     } catch (dbErr) {
       console.warn('[DATABASE] Client delete note:', dbErr);
     }
@@ -403,16 +352,11 @@ export async function deleteExpertDocument(
 
     // 4. Broadcast deletion event to Admin queue
     try {
-      const channel = supabase.channel('admin-kyc-desk');
-      await channel.send({
-        type: 'broadcast',
-        event: 'document_deleted',
-        payload: {
+      await sendRealtimeBroadcast('admin-kyc-desk', 'document_deleted', {
           expertId,
           docType,
           timestamp: new Date().toISOString()
-        }
-      });
+        });
     } catch {}
 
     return { success: true };
@@ -464,26 +408,7 @@ export async function updateDocumentAuditStatus(
     console.log(`[ADMIN] Updating doc ${docId} to status: ${status}, remark: ${adminRemark}`);
     let updatedDoc: ExpertDocumentItem | null = null;
 
-    // 1. Try direct Supabase update
-    try {
-      const { data, error } = await supabase
-        .from('expert_documents')
-        .update({
-          status,
-          admin_remark: adminRemark || null,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', docId)
-        .select()
-        .single();
-
-      if (!error && data) {
-        updatedDoc = data as ExpertDocumentItem;
-      }
-    } catch (directErr) {
-      console.warn('[ADMIN] Direct audit update note:', directErr);
-    }
-
+    // Admin-only server route (the direct browser update is refused by RLS).
     // 2. Delegate to backend endpoint for service-role persistence
     if (!updatedDoc) {
       try {
@@ -536,71 +461,22 @@ export async function checkAndPromoteVerifiedProfile(
   expertId: string,
   email?: string
 ): Promise<{ allVerified: boolean; promoted: boolean; error?: string }> {
+  // Everything through the server: documents via GET /api/expert-documents (owner/admin), and the
+  // promotion via the admin-only approve endpoint. (Before, the browser wrote users/experts
+  // directly, so any visitor could mark any expert verified.)
   try {
-    const { data: docs, error } = await supabase
-      .from('expert_documents')
-      .select('doc_type, status')
-      .eq('expert_id', expertId);
-
-    if (error) throw error;
-
-    const verifiedTypes = (docs || [])
-      .filter((d: any) => d.status === 'verified')
-      .map((d: any) => d.doc_type);
-
+    const res = await fetch(`/api/expert-documents?expertId=${encodeURIComponent(expertId)}`);
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) throw new Error(json?.error || `HTTP ${res.status}`);
+    const verifiedTypes = (json.documents || []).filter((d: any) => d.status === 'verified').map((d: any) => d.doc_type);
     const allVerified = REQUIRED_DOC_TYPES.every(t => verifiedTypes.includes(t));
-
-    if (allVerified) {
-      console.log(`[VERIFICATION] All documents verified for ${expertId}. Awarding Verified Badge!`);
-
-      // 1. Update profiles table
-      try {
-        await supabase
-          .from('profiles')
-          .update({ is_verified: true, updated_at: new Date().toISOString() })
-          .eq('id', expertId);
-      } catch (e) {
-        console.warn('profiles update note:', e);
-      }
-
-      // 2. Update users table
-      try {
-        await supabase
-          .from('users')
-          .update({ is_verified: true, updated_at: new Date().toISOString() })
-          .or(`id.eq.${expertId}${email ? `,email.eq.${email}` : ''}`);
-      } catch (e) {
-        console.warn('users update note:', e);
-      }
-
-      // 3. Update experts table
-      try {
-        await supabase
-          .from('experts')
-          .update({ verified: true, updated_at: new Date().toISOString() })
-          .or(`id.eq.${expertId},user_id.eq.${expertId}${email ? `,email.eq.${email}` : ''}`);
-      } catch (e) {
-        console.warn('experts update note:', e);
-      }
-
-      // 4. Realtime broadcast to Expert
-      try {
-        const ch = supabase.channel('admin-kyc-desk');
-        await ch.send({
-          type: 'broadcast',
-          event: 'expert_status_changed',
-          payload: {
-            expertId,
-            email,
-            status: 'approved'
-          }
-        });
-      } catch {}
-
-      return { allVerified: true, promoted: true };
-    }
-
-    return { allVerified: false, promoted: false };
+    if (!allVerified) return { allVerified: false, promoted: false };
+    const ap = await fetch('/api/admin/approve-expert', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expertId, email })
+    });
+    const apJson: any = await ap.json().catch(() => ({}));
+    if (!ap.ok || apJson?.success === false) return { allVerified: true, promoted: false, error: apJson?.error || `HTTP ${ap.status}` };
+    return { allVerified: true, promoted: true };
   } catch (err: any) {
     console.error('[VERIFICATION] Error checking verified status:', err);
     return { allVerified: false, promoted: false, error: err?.message };

@@ -44,30 +44,47 @@ export function isSupabaseUnavailable() {
  *  - in development, logs each response size and time so heavy queries are easy to spot.
  * Server-side responses count toward egress exactly like browser ones.
  */
-// ---- egress guard: per-minute cap per endpoint + in-flight de-duplication ----------------
-// Counts calls per endpoint ("GET /rest/v1/experts") over a rolling minute for this server process.
-//  - development: console warning once an endpoint passes WARN_PER_MINUTE (looks like a loop),
-//  - everywhere: READS beyond HARD_CAP_PER_MINUTE get a 429 until the minute rolls over.
-//    Writes are never blocked, so no save is ever lost.
+// ---- egress guard: per-minute caps + in-flight de-duplication ---------------------------------
+// Purpose: stop a runaway loop from burning the Supabase egress quota (Nov 2026 incident).
+//  - development: console warning once one endpoint passes WARN_PER_MINUTE (looks like a loop),
+//  - everywhere, for READS only (writes are never blocked, so no save is ever lost):
+//      * the SAME url (path + query) more than IDENTICAL_CAP_PER_MINUTE times -> 429 (a loop),
+//      * one table/endpoint more than PATH_CAP_PER_MINUTE times in total -> 429 (runaway traffic).
+//  - blocked calls are not counted, so the guard lets traffic through again as soon as the
+//    rolling minute drains (before: the cap was 300 per TABLE across all queries and blocked
+//    calls kept the window full, so ~5 sign-ins per second locked the experts table for good).
+// Counters are per server instance.
 const WARN_PER_MINUTE = 30;
-const HARD_CAP_PER_MINUTE = 300;
+const IDENTICAL_CAP_PER_MINUTE = 300;
+const PATH_CAP_PER_MINUTE = 6000;
 const rateWindow = new Map();
 const warned = new Set();
+function recentHits(key, now) {
+  const recent = (rateWindow.get(key) || []).filter((t) => now - t < 60_000);
+  rateWindow.set(key, recent);
+  return recent;
+}
 function allowByRateCap(method, url) {
   if (url.includes('/auth/v1/')) return true;
-  const endpoint = `${method} ${new URL(url).pathname}`;
+  const u = new URL(url);
+  const endpoint = `${method} ${u.pathname}`;
+  const exact = `${method} ${u.pathname}${u.search}`;
   const now = Date.now();
-  const recent = (rateWindow.get(endpoint) || []).filter((t) => now - t < 60_000);
-  recent.push(now);
-  rateWindow.set(endpoint, recent);
-  if (IS_DEV && recent.length > WARN_PER_MINUTE && !warned.has(endpoint)) {
+  const byPath = recentHits(endpoint, now);
+  const byUrl = recentHits(exact, now);
+  if (IS_DEV && byPath.length + 1 > WARN_PER_MINUTE && !warned.has(endpoint)) {
     warned.add(endpoint);
-    console.warn(`[egress-guard:server] ${endpoint} called ${recent.length}× in the last minute — check for a loop.`);
+    console.warn(`[egress-guard:server] ${endpoint} called ${byPath.length + 1}× in the last minute — check for a loop.`);
     setTimeout(() => warned.delete(endpoint), 60_000);
   }
   const isRead = method === 'GET' || method === 'HEAD';
-  return !(isRead && recent.length > HARD_CAP_PER_MINUTE);
+  if (isRead && (byUrl.length >= IDENTICAL_CAP_PER_MINUTE || byPath.length >= PATH_CAP_PER_MINUTE)) return false;
+  byPath.push(now);
+  byUrl.push(now);
+  return true;
 }
+// keep the map small: forget keys that had no call in the last minute
+setInterval(() => { const now = Date.now(); for (const [k, v] of rateWindow) if (!v.length || now - v[v.length - 1] > 60_000) rateWindow.delete(k); }, 60_000).unref?.();
 const inFlight = new Map(); // identical GETs running at the same moment share one request
 
 async function serverFetch(input, init) {

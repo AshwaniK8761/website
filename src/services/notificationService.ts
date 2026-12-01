@@ -75,6 +75,9 @@ const INITIAL_NOTIFICATIONS: AppNotification[] = [
 ];
 
 let isFetching = false;
+const lastSyncAt: Record<string, number> = {};
+
+const clearedKey = (role?: string, recipientId?: string) => `app_notifications_cleared_${(role || '').toLowerCase()}_${(recipientId || '').toLowerCase()}`;
 
 export const notificationService = {
   getLocal(): AppNotification[] {
@@ -106,20 +109,31 @@ export const notificationService = {
       const effectiveRole = role || 'landing';
       params.append('role', effectiveRole);
       if (recipientId) params.append('recipientId', recipientId);
+      // Incremental sync: only rows newer than the last successful sync for this role/recipient.
+      const sinceKey = `app_notifications_since_${effectiveRole}_${(recipientId || '').toLowerCase()}`;
+      // Two bells (top bar + portal header) poll the same inbox: one fetch per 15 s is enough.
+      if (Date.now() - (lastSyncAt[sinceKey] || 0) < 15_000) return this.getLocal();
+      const since = localStorage.getItem(sinceKey);
+      if (since) params.append('since', since);
 
       const res = await fetch(`/api/notifications?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.notifications)) {
-          if (effectiveRole === 'admin') {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(data.notifications));
-          } else {
-            const existing = this.getLocal();
-            const map = new Map(existing.map(n => [n.id, n]));
-            data.notifications.forEach((n: AppNotification) => map.set(n.id, n));
-            const merged = Array.from(map.values());
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-          }
+          lastSyncAt[sinceKey] = Date.now();
+          const existing = this.getLocal().filter(n => !/^notif-[1-4]$/.test(String(n.id))); // drop the 4 built-in sample items
+          const map = new Map<string, AppNotification>(existing.map(n => [n.id, n] as [string, AppNotification]));
+          data.notifications.forEach((n: AppNotification) => {
+            const prev = map.get(n.id);
+            // a broadcast's read flag is kept per browser (one shared row on the server)
+            map.set(n.id, prev && prev.read && !n.recipientId ? { ...n, read: true, status: 'read' as const } : n);
+          });
+          const merged = Array.from(map.values())
+            .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+            .slice(0, 200); // bounded local cache
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+          const newest = data.serverTime || data.notifications[0]?.createdAt;
+          if (newest) { try { localStorage.setItem(sinceKey, String(newest)); } catch {} }
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent(NOTIFICATION_EVENT_NAME, { detail: { action: 'sync' } }));
           }
@@ -135,7 +149,10 @@ export const notificationService = {
   },
 
   getForUser(role?: string, recipientId?: string): AppNotification[] {
-    const all = this.getAll(role, recipientId);
+    // "Clear all" also hides shared broadcasts for this user (they are one row for everyone on
+    // the server, so they cannot be deleted per user) — PDF 19.1: list empty after Clear all.
+    const clearedAt = Number(localStorage.getItem(clearedKey(role, recipientId)) || 0);
+    const all = this.getAll(role, recipientId).filter((n) => !clearedAt || new Date(n.createdAt || n.timestamp).getTime() > clearedAt);
     const normalizedRole = (role || '').toLowerCase().trim();
     const normalizedRecipient = (recipientId || '').toLowerCase().trim();
 
@@ -345,6 +362,7 @@ export const notificationService = {
 
     const remaining = all.filter((n) => !userIds.has(n.id));
     try {
+      localStorage.setItem(clearedKey(role, recipientId), String(Date.now()));
       localStorage.setItem(STORAGE_KEY, JSON.stringify(remaining));
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent(NOTIFICATION_EVENT_NAME, { detail: { action: 'clear' } }));

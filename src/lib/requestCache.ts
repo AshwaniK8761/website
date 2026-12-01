@@ -67,10 +67,42 @@ export function installWriteInvalidation() {
   if (typeof window === 'undefined' || (window as any).__writeInvalidationInstalled) return;
   (window as any).__writeInvalidationInstalled = true;
   const originalFetch = window.fetch.bind(window);
+  // M10: the same GET fired by several effects at once (sign-in: bookings x3, project reviews x3,
+  // wallet x2) becomes ONE request; every caller gets its own copy of the answer. Any write
+  // clears this at once, so a read after a save is always fresh.
+  // shortcut: a change made by ANOTHER user within 1.5 s may be missed by one refresh; realtime
+  // events and the next poll pick it up.
+  const inflight = new Map<string, { at: number; p: Promise<Response> }>();
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method0 = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    if (method0 === 'GET') {
+      try {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const url = new URL(raw, window.location.origin);
+        if (url.origin === window.location.origin && url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth')) {
+          const key = `${url.href}|${new Headers(init?.headers || (input instanceof Request ? input.headers : undefined)).get('Authorization') || ''}`;
+          const now = Date.now();
+          const hit = inflight.get(key);
+          if (hit && now - hit.at < 1500) return (await hit.p).clone();
+          const p = originalFetch(input as any, init);
+          inflight.set(key, { at: now, p });
+          if (inflight.size > 200) for (const [k, v] of inflight) if (now - v.at >= 1500) inflight.delete(k);
+          return (await p).clone();
+        }
+      } catch {
+        /* fall through to a normal request */
+      }
+    }
     const res = await originalFetch(input as any, init);
     try {
       const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD' && res.ok) {
+        // a KV write can only make KV reads stale; any other write clears everything
+        const raw0 = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (new URL(raw0, window.location.origin).pathname.startsWith('/api/kv')) {
+          for (const k of Array.from(inflight.keys())) if (k.includes('/api/kv')) inflight.delete(k);
+        } else inflight.clear();
+      }
       if (method !== 'GET' && method !== 'HEAD' && res.ok) {
         const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         const url = new URL(raw, window.location.origin);

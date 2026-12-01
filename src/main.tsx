@@ -5,10 +5,19 @@ import App from './App.tsx'
 import { DomainsProvider } from './context/DomainsContext'
 import ServiceStatusBanner from './components/ServiceStatusBanner'
 import { installWriteInvalidation } from './lib/requestCache'
+import { installApiAuth } from './lib/apiAuth'
+import { installToastAlerts } from './lib/toastAlerts'
 
 // Clear cached reads automatically after any successful save to our /api server,
 // so users always see the data they just saved (see src/lib/requestCache.ts).
 installWriteInvalidation()
+
+// Send the signed-in user's session (Authorization: Bearer) on calls to our /api server, so the
+// server can check who is asking (e.g. KYC document links). See src/lib/apiAuth.ts.
+installApiAuth()
+
+// alert() → accessible, non-blocking toasts (see src/lib/toastAlerts.ts).
+installToastAlerts()
 
 interface ErrorBoundaryProps {
   children: ReactNode;

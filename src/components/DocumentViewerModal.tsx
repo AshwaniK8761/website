@@ -68,7 +68,10 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
         try {
           const staticUrl = `/uploaded_docs/${encodeURIComponent(doc.fileName)}`;
           const headRes = await fetch(staticUrl, { method: "HEAD" });
-          if (headRes.ok && active) {
+          // On Vercel a missing static file is rewritten to the SPA (index.html, 200 OK):
+          // an HTML answer is not the document, so fall through to fileData / signed URL.
+          const isHtml = (headRes.headers.get("content-type") || "").includes("text/html");
+          if (headRes.ok && !isHtml && active) {
             setBlobUrl(staticUrl);
             return;
           }
@@ -234,7 +237,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                 <span className={`text-sm sm:text-base font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>
                   {doc.title}
                 </span>
-                <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+                <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
                   <ShieldCheck size={11} /> {doc.status || "Verified"}
                 </span>
               </div>
