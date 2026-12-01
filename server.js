@@ -3635,6 +3635,21 @@ app.patch('/api/bookings/:id', rateLimit('booking-update', 60, 60_000), async (r
       if (clean && !existing.meeting_link_sent_at) patch.meeting_link_sent_at = new Date().toISOString();
     }
     if (!Object.keys(patch).length) return res.json({ success: true, booking: existing, unchanged: true });
+    // Decline / cancel: refund the client's booking debit once and free the slot, in one DB
+    // transaction (PDF 27 C3 known gap). Without migration 02 the old status-only update runs.
+    if (patch.status === 'rejected' || patch.status === 'cancelled') {
+      const { data: closed, error: cErr } = await supabase.rpc('close_booking', { p_booking_id: id, p_new_status: patch.status, p_from_status: existing.status });
+      if (!cErr) {
+        if (closed?.error === 'conflict') return res.status(409).json({ success: false, code: 'conflict', error: closed.message });
+        if (closed?.error === 'payout_credited') return res.status(409).json({ success: false, code: 'payout_credited', error: closed.message });
+        if (closed?.error) return res.status(400).json({ success: false, code: closed.error, error: closed.message || 'Could not close the booking.' });
+        delete patch.status;
+        if (Object.keys(patch).length) await supabase.from('bookings').update(patch).eq('id', id);
+        return res.json({ success: true, booking: { ...closed.booking, ...patch }, refunded: Number(closed.refunded) || 0 });
+      }
+      if (!isMissingFunction(cErr)) throw cErr;
+      console.warn('[bookings] close_booking missing (run migration 02): status changes without refund');
+    }
     // optimistic guard: only apply if the status did not change since we read it
     let q = supabase.from('bookings').update(patch).eq('id', id);
     q = existing.status == null ? q.is('status', null) : q.eq('status', existing.status);

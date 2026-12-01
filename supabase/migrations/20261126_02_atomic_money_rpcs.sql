@@ -204,6 +204,46 @@ begin
                             'expert_balance', (v_pay->>'balance')::numeric);
 end $$;
 
+-- Expert decline / client cancel of an hourly booking (PDF 27 C3 / E5 known gap: the client was
+-- never refunded and the slot stayed BOOKED). One transaction: status change (only from the
+-- status the caller saw), refund of the client's booking debit exactly once (key refund:<id>),
+-- slot released. Refused once the expert payout for the session was credited.
+create or replace function public.close_booking(p_booking_id text, p_new_status text, p_from_status text)
+returns jsonb language plpgsql as $$
+declare
+  v_b public.bookings;
+  v_paid numeric;
+  v_pay jsonb := null;
+begin
+  if p_new_status not in ('rejected','cancelled') then
+    return jsonb_build_object('error','invalid','message','Only rejected or cancelled');
+  end if;
+  select * into v_b from public.bookings where id = p_booking_id for update;
+  if not found then return jsonb_build_object('error','not_found'); end if;
+  if v_b.status is distinct from p_from_status then
+    return jsonb_build_object('error','conflict','message','The booking was changed by someone else');
+  end if;
+  if exists (select 1 from public.wallet_transactions where idempotency_key = 'payout:' || v_b.id) then
+    return jsonb_build_object('error','payout_credited','message','The expert was already paid for this session; ask an admin');
+  end if;
+  update public.bookings set status = p_new_status where id = v_b.id returning * into v_b;
+  select coalesce(sum(amount), 0) into v_paid from public.wallet_transactions
+   where related_booking_id = v_b.id and type = 'DEBIT' and status = 'SUCCESS'
+     and lower(user_email) = lower(v_b.client_email);
+  if v_paid > 0 then
+    v_pay := public.wallet_apply_transaction(jsonb_build_object(
+      'user_id', v_b.client_id, 'user_email', v_b.client_email, 'user_role', 'client', 'amount', v_paid,
+      'type', 'CREDIT', 'description', 'Refund: ' || coalesce(v_b.topic,'Consultation') || ' (' || p_new_status || ')',
+      'idempotency_key', 'refund:' || v_b.id, 'related_booking_id', v_b.id));
+    if v_pay ? 'error' then raise exception 'refund failed: %', v_pay; end if;
+    update public.bookings set payment_status = 'REFUNDED' where id = v_b.id returning * into v_b;
+  end if;
+  update public.expert_availability set status = 'AVAILABLE', booking_id = null, client_id = null, client_name = null
+   where id = v_b.availability_id and booking_id = v_b.id;
+  return jsonb_build_object('booking', to_jsonb(v_b), 'refunded', v_paid,
+                            'client_balance', case when v_pay is null then null else (v_pay->>'balance')::numeric end);
+end $$;
+
 -- Release a booked slot atomically (PDF E9 /cancel).
 create or replace function public.cancel_availability(p_id text, p_reason text default 'Cancelled by user')
 returns setof public.expert_availability language sql as $$
@@ -223,7 +263,8 @@ declare
     'public.wallet_balance(text, text)', 'public.wallet_history(text, text, int, timestamptz, text)',
     'public._wallet_default_key(jsonb)', 'public.wallet_apply_transaction(jsonb)',
     'public.book_availability(text, text, text, text)', 'public.book_slot_and_pay(jsonb)',
-    'public.credit_session_payout(text, boolean)', 'public.cancel_availability(text, text)'];
+    'public.credit_session_payout(text, boolean)', 'public.cancel_availability(text, text)',
+    'public.close_booking(text, text, text)'];
 begin
   foreach f in array fns loop
     execute format('revoke execute on function %s from public', f);
