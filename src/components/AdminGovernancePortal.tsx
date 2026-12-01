@@ -530,6 +530,19 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   const pendingVerifications = Array.isArray(propPendingVerifications) ? propPendingVerifications : [];
   // Navigation Desks State
   const [activeDesk, setActiveDesk] = useState<"kpi" | "kyc" | "pricing" | "spotlight" | "reviews" | "sessions" | "broadcast" | "diagnostics" | "expertise" | "availability" | "project_reviews" | "blogs">("kpi");
+  // PDF 9.10: platform-wide upcoming slots for the availability desk, reloaded after any slot change
+  const [adminSlots, setAdminSlots] = useState<any[] | null>(null);
+  useEffect(() => {
+    if (activeDesk !== "availability") return;
+    const load = () => {
+      const t = new Date();
+      const today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+      mongoDB.getUpcomingAvailabilities(today).then(setAdminSlots).catch((e) => console.error("[admin availability] load failed:", e));
+    };
+    load();
+    window.addEventListener("mongo_db_updated", load);
+    return () => window.removeEventListener("mongo_db_updated", load);
+  }, [activeDesk]);
   const [adminInspectingReviewId, setAdminInspectingReviewId] = useState<string | null>(null);
   const [selectedAuditItem, setSelectedAuditItem] = useState<any | null>(null);
   const [auditInitialSlot, setAuditInitialSlot] = useState<ExpertDocType>('work_experience_cert');
@@ -4879,7 +4892,8 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               EXPERT AVAILABILITY GOVERNANCE DESK
           ============================================================== */}
           {activeDesk === "availability" && (() => {
-            const allAvailabilities = mongoDB.getLocalAvailabilities();
+            // server data (was: this browser's local cache only, so a fresh browser showed 0 slots)
+            const allAvailabilities = adminSlots ?? mongoDB.getLocalAvailabilities();
             const now = new Date();
             const y = now.getFullYear();
             const m = String(now.getMonth() + 1).padStart(2, '0');

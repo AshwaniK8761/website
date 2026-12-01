@@ -481,6 +481,15 @@ export const mongoDB = {
     return data.map(mapAvailability);
   },
 
+  /** Upcoming slots of ALL experts from the server (admin availability desk, PDF 9.10). */
+  async getUpcomingAvailabilities(fromDate: string): Promise<ExpertAvailabilityDoc[]> {
+    // shortcut: first 1000 upcoming slots only; add a per-expert count RPC when the platform has more
+    const res = await fetch(`/api/availability?from=${encodeURIComponent(fromDate)}&limit=1000`);
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || !Array.isArray(json?.availabilities)) throw new Error(json?.error || `HTTP ${res.status}`);
+    return json.availabilities.map(mapAvailability);
+  },
+
   getLocalAvailabilities(expertId?: string): ExpertAvailabilityDoc[] {
     const slots = expertId
       ? readStored<any[]>(`availabilities_${expertId}`, [])

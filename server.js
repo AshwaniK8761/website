@@ -1421,7 +1421,7 @@ app.post('/api/admin/start-review', async (req, res) => {
 // Get Availability
 app.get('/api/availability', async (req, res) => {
   try {
-    const { expertId, date, status } = req.query;
+    const { expertId, date, status, from } = req.query;
     // Explicit columns, stable order, capped (paged with ?limit=&offset=, default 500).
     const aLimit = clampInt(req.query.limit, 500, 1, 1000);
     const aOffset = clampInt(req.query.offset, 0, 0, 100000);
@@ -1438,6 +1438,7 @@ app.get('/api/availability', async (req, res) => {
     if (expertId) query = query.eq('expert_id', expertId);
     if (date) query = query.eq('availability_date', date);
     if (status) query = query.eq('status', status);
+    if (from && /^\d{4}-\d{2}-\d{2}$/.test(String(from))) query = query.gte('availability_date', String(from)); // upcoming only (admin desk)
 
     const { data: availabilities, error } = await query
       .order('availability_date', { ascending: true })
