@@ -11503,12 +11503,16 @@ export default function App() {
   };
 
   const handleResetPendingQueue = async () => {
-    const fresh = await mongoDB.resetPendingQueue();
-    setPendingVerifications(fresh);
+    const { queue, seeded, demoOff } = await mongoDB.resetPendingQueue();
+    setPendingVerifications(queue);
     localStorage.setItem("mongo_last_admin_action", Date.now().toString());
     window.dispatchEvent(new CustomEvent("mongo_db_updated"));
     confetti({ particleCount: 40, spread: 50, origin: { y: 0.5 } });
-    alert("✅ Loaded fresh sample applicants into Document Audit & Verification Queue!");
+    alert(seeded
+      ? `✅ DEMO MODE: ${seeded} labelled sample applicants are in the verification queue.`
+      : demoOff
+        ? "Queue reloaded from the server. Sample applicants are only added in DEMO_MODE (never in production)."
+        : "Queue reloaded from the server.");
   };
 
   const handleDemoteToAuditQueue = async (expId: string) => {

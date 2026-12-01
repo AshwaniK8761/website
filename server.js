@@ -14,6 +14,7 @@ import { supabase } from './server/supabaseClient.js';
 import {
   COLUMNS,
   fetchExpertsListCached,
+  isDemoMode,
   EXPERTS_LIST_CACHE_HEADER,
   PROJECT_REVIEW_PAGE_SIZE,
   withCamelAliases,
@@ -209,6 +210,30 @@ app.get('/api/experts/list', async (req, res) => {
     res.json(experts.filter((e) => e && e.verified === true && e.rejected !== true).map(({ phone, ...pub }) => pub));
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PDF 9.2 "Reset sample queue": in DEMO_MODE only, admin seeds 3 clearly labelled sample KYC
+// applicants (idempotent upsert on fixed ids). Outside demo mode nothing fake is ever inserted.
+app.post('/api/admin/demo/seed-applicants', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Admin only' });
+    if (!isDemoMode()) return res.status(403).json({ success: false, code: 'demo_off', error: 'Sample applicants are only available in DEMO_MODE (never in production).' });
+    const fields = ['Finance & Taxation', 'Legal & Compliance', 'HR & Talent'];
+    const rows = fields.map((field, i) => ({
+      id: `demo-applicant-${i + 1}`, name: `[DEMO] Sample Applicant ${i + 1}`, email: `demo-applicant-${i + 1}@demo.invalid`,
+      field, title: 'Demo applicant (sample data)', years_of_experience: 25 + i * 5, base_rate: 600, admin_markup: 150, rate: 750,
+      project_rate: 1500, verified: false, rejected: false, bio: 'DEMO MODE sample applicant. Not a real person.'
+    }));
+    const { error } = await supabase.from('experts').upsert(rows, { onConflict: 'id' });
+    if (error) throw error;
+    await fetchExpertsListCached({ force: true }).catch(() => {});
+    res.json({ success: true, count: rows.length });
+  } catch (err) {
+    console.error('[demo] seed applicants failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not seed sample applicants.' });
   }
 });
 

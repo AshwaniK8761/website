@@ -351,3 +351,11 @@ export async function uploadAvatarFromDataUrl({ ownerId, fileData, contentType }
   const { data } = supabase.storage.from(AVATAR_BUCKET).getPublicUrl(path);
   return data.publicUrl;
 }
+
+/**
+ * DEMO_MODE (PDF 4.1 sample wallet, 9.2 sample applicants) — opt-in, never in production.
+ * On: DEMO_MODE=true and not NODE_ENV/VERCEL_ENV=production. Everything it creates is labelled DEMO.
+ */
+export function isDemoMode() {
+  return process.env.DEMO_MODE === 'true' && process.env.NODE_ENV !== 'production' && process.env.VERCEL_ENV !== 'production';
+}

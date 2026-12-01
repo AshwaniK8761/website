@@ -4269,9 +4269,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   {onResetPendingQueue && (
                     <button
                       onClick={async () => {
-                        await onResetPendingQueue();
-                        confetti({ particleCount: 30, spread: 40 });
-                        alert("✅ Reset pending verification queue with fresh applicant records.");
+                        await onResetPendingQueue(); // shows its own (demo / non-demo) message
                       }}
                       className={`text-xs px-3.5 py-2 rounded-lg font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
                         isLight 

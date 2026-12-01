@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import bcrypt from 'bcryptjs';
 import { supabase } from './supabaseClient.js';
 import { issueSessionToken, verifySessionToken, isAdminEmail, resolveCaller, currentTokenVersion, forgetIdentity } from './session.js';
+import { applyWalletTransaction, isDemoMode } from './egressHelpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -336,6 +337,13 @@ async function registerUser(payload) {
       }
     }
 
+    // PDF 4.1 sample wallet, only in DEMO_MODE (never production): once per account, labelled.
+    if (isDemoMode() && (localRecord.role || 'client') === 'client') {
+      try {
+        await applyWalletTransaction({ user_id: localRecord.id, user_email: localRecord.email, user_role: 'client', amount: 25000, type: 'CREDIT',
+          description: 'DEMO MODE sample wallet credit (not real money)', idempotency_key: `demo-wallet:${String(localRecord.email).toLowerCase()}` });
+      } catch (e) { console.warn('[AUTH] demo wallet credit failed:', e.message); }
+    }
     return { status: 200, body: registeredPayload(localRecord) };
   } catch (err) {
     return { status: 200, body: registeredPayload(localRecord) };

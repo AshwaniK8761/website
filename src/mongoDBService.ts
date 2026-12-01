@@ -394,9 +394,12 @@ export const mongoDB = {
     return { success: true };
   },
 
-  async resetPendingQueue(): Promise<any> {
-    writeStored('pending_verifications', []);
-    return { success: true };
+  /** PDF 9.2: DEMO_MODE seeds labelled sample applicants; otherwise just reloads the real queue. */
+  async resetPendingQueue(): Promise<{ queue: any[]; seeded: number; demoOff: boolean }> {
+    const res = await fetch('/api/admin/demo/seed-applicants', { method: 'POST' });
+    const json: any = await res.json().catch(() => ({}));
+    const queue = await this.getPendingVerificationsRaw(undefined, { force: true }).catch(() => []);
+    return { queue, seeded: res.ok ? Number(json.count) || 0 : 0, demoOff: json?.code === 'demo_off' };
   },
 
   async saveExpertDocuments(id: string, name: string, email: string, docs: Record<string, any>): Promise<ExpertDocumentsRecord> {
