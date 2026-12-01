@@ -567,7 +567,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
           <div className={`p-4 rounded-2xl border transition-all ${
             isLight ? 'bg-slate-50/80 border-slate-200' : 'bg-[#111A27]/60 border-white/10'
           }`}>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
               Today's Slots
             </span>
             <div className="flex items-baseline gap-2 mt-1">
@@ -581,7 +581,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
           <div className={`p-4 rounded-2xl border transition-all ${
             isLight ? 'bg-emerald-50/50 border-emerald-200' : 'bg-emerald-950/20 border-emerald-500/20'
           }`}>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-500 block">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-500 block">
               Upcoming Bookable
             </span>
             <div className="flex items-baseline gap-2 mt-1">
@@ -593,7 +593,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
           <div className={`p-4 rounded-2xl border transition-all ${
             isLight ? 'bg-amber-50/50 border-amber-200' : 'bg-amber-950/20 border-amber-500/20'
           }`}>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-500 block">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-500 block">
               Confirmed Bookings
             </span>
             <div className="flex items-baseline gap-2 mt-1">
@@ -605,7 +605,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
           <div className={`p-4 rounded-2xl border transition-all ${
             isLight ? 'bg-slate-50/80 border-slate-200' : 'bg-[#111A27]/60 border-white/10'
           }`}>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
               Configured Capacity
             </span>
             <div className="flex items-baseline gap-2 mt-1">
@@ -656,13 +656,13 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                   <CalendarIcon size={18} className="text-amber-500" />
                   {monthNames[calendarMonth.getMonth()]} {calendarMonth.getFullYear()}
                 </h3>
-                <span className="text-[10px] text-slate-400">Click any date to inspect or configure slots</span>
+                <span className="text-[11px] text-slate-400">Click any date to inspect or configure slots</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={jumpToToday}
-                  className={`text-[10px] font-bold px-2 py-1 rounded-lg border transition-all cursor-pointer ${
+                  className={`text-[11px] font-bold px-2 py-1 rounded-lg border transition-all cursor-pointer ${
                     isLight ? 'hover:bg-slate-200 border-slate-300 text-slate-700' : 'hover:bg-white/10 border-white/15 text-slate-300'
                   }`}
                   title="Jump to Current Date"
@@ -693,7 +693,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
             </div>
 
             {/* Days of week header */}
-            <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-black uppercase tracking-wider mb-2.5 text-slate-400">
+            <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-black uppercase tracking-wider mb-2.5 text-slate-400">
               <div>Su</div><div>Mo</div><div>Tu</div><div>We</div><div>Th</div><div>Fr</div><div>Sa</div>
             </div>
 
@@ -768,11 +768,11 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
           }`}>
             <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <span className="text-[10px] font-black uppercase tracking-widest text-amber-500">
+                <span className="text-[11px] font-black uppercase tracking-widest text-amber-500">
                   Target Schedule Date
                 </span>
                 {selectedDate === todayStr && (
-                  <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                  <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
                     Today
                   </span>
                 )}
@@ -871,7 +871,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
 
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div>
-                            <label htmlFor="av-f1" className="text-[10px] font-bold uppercase block mb-1 opacity-80">Start Time</label>
+                            <label htmlFor="av-f1" className="text-[11px] font-bold uppercase block mb-1 opacity-80">Start Time</label>
                             <select id="av-f1"
                               value={editStartTime}
                               onChange={(e) => handleEditStartTimeChange(e.target.value)}
@@ -886,7 +886,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                           </div>
 
                           <div>
-                            <label htmlFor="av-f2" className="text-[10px] font-bold uppercase block mb-1 opacity-80">End Time</label>
+                            <label htmlFor="av-f2" className="text-[11px] font-bold uppercase block mb-1 opacity-80">End Time</label>
                             <select id="av-f2"
                               value={editEndTime}
                               onChange={(e) => handleEditEndTimeChange(e.target.value)}
@@ -901,7 +901,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                           </div>
 
                           <div>
-                            <label htmlFor="av-f3" className="text-[10px] font-bold uppercase block mb-1 opacity-80">Status</label>
+                            <label htmlFor="av-f3" className="text-[11px] font-bold uppercase block mb-1 opacity-80">Status</label>
                             <select id="av-f3"
                               value={editStatus}
                               onChange={(e) => setEditStatus(e.target.value as any)}
@@ -918,7 +918,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                         {/* Duration Preset & Action Controls */}
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-white/5">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[10px] font-bold uppercase text-slate-400">Duration Preset:</span>
+                            <span className="text-[11px] font-bold uppercase text-slate-400">Duration Preset:</span>
                             <div className="flex items-center gap-1.5 flex-wrap">
                               {[30, 45, 60, 90, 120].map((dur) => (
                                 <button
@@ -979,12 +979,12 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                             <span className="font-extrabold text-sm tracking-tight">
                               {slot.startTime} – {slot.endTime}
                             </span>
-                            <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold border ${
+                            <span className={`text-[11px] font-mono px-2 py-0.5 rounded-full font-bold border ${
                               isLight ? 'bg-slate-100 border-slate-300 text-slate-700' : 'bg-white/5 border-white/10 text-slate-300'
                             }`}>
                               {duration} mins
                             </span>
-                            <span className={`text-[10px] font-mono px-2.5 py-0.5 rounded-full font-bold border ${
+                            <span className={`text-[11px] font-mono px-2.5 py-0.5 rounded-full font-bold border ${
                               isAvailable
                                 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
                                 : isBooked
@@ -1091,14 +1091,14 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                 <span className="text-xs font-black uppercase tracking-wider flex items-center gap-2 text-amber-500">
                   <Plus size={15} /> Quick Slot Studio for Selected Date
                 </span>
-                <span className="text-[10px] text-slate-400 font-mono">
+                <span className="text-[11px] text-slate-400 font-mono">
                   Atomic schedule publish
                 </span>
               </div>
 
               {/* Duration Quick-Selector */}
               <div className="space-y-1.5">
-                <label className="text-[10px] font-black uppercase tracking-wider block text-slate-400">
+                <label className="text-[11px] font-black uppercase tracking-wider block text-slate-400">
                   Step 1: Session Duration Preset
                 </label>
                 <div className="flex items-center gap-2 flex-wrap">
@@ -1122,7 +1122,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
               {/* Time Pickers */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-[10px] font-black uppercase tracking-wider block mb-1 text-slate-400">
+                  <label className="text-[11px] font-black uppercase tracking-wider block mb-1 text-slate-400">
                     Step 2: Start Time
                   </label>
                   <select
@@ -1139,7 +1139,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-black uppercase tracking-wider block mb-1 text-slate-400">
+                  <label className="text-[11px] font-black uppercase tracking-wider block mb-1 text-slate-400">
                     Step 3: End Time
                   </label>
                   <select
@@ -1162,7 +1162,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
 
               {/* Quick Presets */}
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <span className="text-[10px] font-bold uppercase text-slate-400">Popular Windows:</span>
+                <span className="text-[11px] font-bold uppercase text-slate-400">Popular Windows:</span>
                 {[
                   { label: '09:00 – 10:00 AM', s: '09:00 AM', e: '10:00 AM' },
                   { label: '10:00 – 11:00 AM', s: '10:00 AM', e: '11:00 AM' },
@@ -1174,7 +1174,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                     key={idx}
                     type="button"
                     onClick={() => handleAddPreset(p.s, p.e)}
-                    className={`text-[10px] px-2.5 py-1 rounded-lg border font-mono transition-colors cursor-pointer ${
+                    className={`text-[11px] px-2.5 py-1 rounded-lg border font-mono transition-colors cursor-pointer ${
                       isLight ? 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700' : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
                     }`}
                   >
@@ -1276,7 +1276,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono">
+                      <span className="text-[11px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono">
                         {weekday}
                       </span>
                       <span className="text-xs font-bold">
@@ -1284,7 +1284,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                       </span>
                     </div>
 
-                    <span className={`text-[9px] font-mono px-2 py-0.5 rounded-full font-bold border ${
+                    <span className={`text-[11px] font-mono px-2 py-0.5 rounded-full font-bold border ${
                       slot.status === 'AVAILABLE'
                         ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
                         : slot.status === 'BOOKED'
@@ -1302,13 +1302,13 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                         {slot.startTime} – {slot.endTime}
                       </span>
                     </div>
-                    <span className="text-[10px] text-slate-400 font-mono">
+                    <span className="text-[11px] text-slate-400 font-mono">
                       {duration}m
                     </span>
                   </div>
 
                   {slot.status === 'BOOKED' && slot.clientName && (
-                    <div className="flex items-center gap-1.5 text-[10px] text-amber-400 font-mono mt-2 bg-amber-500/10 p-1.5 rounded-lg border border-amber-500/20 truncate">
+                    <div className="flex items-center gap-1.5 text-[11px] text-amber-400 font-mono mt-2 bg-amber-500/10 p-1.5 rounded-lg border border-amber-500/20 truncate">
                       <User size={11} />
                       <span className="truncate">Client: <strong>{slot.clientName}</strong></span>
                     </div>

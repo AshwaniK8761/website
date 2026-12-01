@@ -375,7 +375,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               <span className={`text-2xl font-black mt-1 block font-mono ${isLight ? "text-slate-900" : "text-white"}`}>
                 {totalLogs}
               </span>
-              <span className="text-[10px] text-emerald-400 font-semibold mt-0.5 block flex items-center gap-1">
+              <span className="text-[11px] text-emerald-400 font-semibold mt-0.5 block flex items-center gap-1">
                 <Check className="w-3 h-3" /> Multi-channel
               </span>
             </div>
@@ -385,7 +385,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               <span className="text-2xl font-black text-emerald-400 mt-1 block font-mono">
                 {deliveredCount}
               </span>
-              <span className="text-[10px] text-slate-400 font-semibold mt-0.5 block">
+              <span className="text-[11px] text-slate-400 font-semibold mt-0.5 block">
                 {deliveryRate}% success
               </span>
             </div>
@@ -395,7 +395,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               <span className="text-2xl font-black text-amber-400 mt-1 block font-mono">
                 {readRate}%
               </span>
-              <span className="text-[10px] text-slate-400 font-semibold mt-0.5 block">
+              <span className="text-[11px] text-slate-400 font-semibold mt-0.5 block">
                 {readCount} read receipts
               </span>
             </div>
@@ -405,7 +405,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               <span className={`text-2xl font-black mt-1 block font-mono ${failedCount > 0 ? 'text-rose-500' : 'text-slate-400'}`}>
                 {failedCount}
               </span>
-              <span className="text-[10px] text-slate-400 font-semibold mt-0.5 block">
+              <span className="text-[11px] text-slate-400 font-semibold mt-0.5 block">
                 {failedCount === 0 ? 'Zero failures' : 'Action needed'}
               </span>
             </div>
@@ -415,7 +415,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               <span className="text-2xl font-black text-blue-400 mt-1 block font-mono">
                 {scheduled.filter(s => s.status === 'scheduled').length}
               </span>
-              <span className="text-[10px] text-slate-400 font-semibold mt-0.5 block">
+              <span className="text-[11px] text-slate-400 font-semibold mt-0.5 block">
                 24h, 1h & 15m active
               </span>
             </div>
@@ -425,7 +425,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               <span className="text-2xl font-black text-amber-500 mt-1 block font-mono">
                 {activeRulesCount} / {rules.length}
               </span>
-              <span className="text-[10px] text-slate-400 font-semibold mt-0.5 block">
+              <span className="text-[11px] text-slate-400 font-semibold mt-0.5 block">
                 Engine automated
               </span>
             </div>
@@ -506,7 +506,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                     <span className="font-bold">24-Hour Prior Consultation Countdown</span>
                   </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                  <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
                     {settings.sessionReminders.remind24h ? 'ACTIVE' : 'DISABLED'}
                   </span>
                 </div>
@@ -516,7 +516,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                     <span className="font-bold">1-Hour Prior Advisory Readiness Check</span>
                   </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                  <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
                     {settings.sessionReminders.remind1h ? 'ACTIVE' : 'DISABLED'}
                   </span>
                 </div>
@@ -526,7 +526,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                     <span className="font-bold">15-Minute Direct Google Meet Call Prompt</span>
                   </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                  <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
                     {settings.sessionReminders.remind15m ? 'ACTIVE' : 'DISABLED'}
                   </span>
                 </div>
@@ -571,10 +571,10 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                       <td className="py-2.5 px-3 font-semibold text-amber-400 whitespace-nowrap">{item.eventName}</td>
                       <td className="py-2.5 px-3 font-medium whitespace-nowrap">
                         {item.recipientName || item.recipientId}
-                        <span className="text-[10px] text-slate-500 block uppercase">{item.recipientType}</span>
+                        <span className="text-[11px] text-slate-500 block uppercase">{item.recipientType}</span>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`text-[10px] px-2 py-0.5 rounded font-mono font-bold uppercase ${
+                        <span className={`text-[11px] px-2 py-0.5 rounded font-mono font-bold uppercase ${
                           item.channel === 'email' ? 'bg-blue-500/20 text-blue-400' :
                           item.channel === 'push' ? 'bg-emerald-500/20 text-emerald-400' :
                           'bg-amber-500/20 text-amber-300'
@@ -583,7 +583,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                         </span>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`text-[10px] px-2 py-0.5 rounded font-bold uppercase flex items-center gap-1 w-fit ${
+                        <span className={`text-[11px] px-2 py-0.5 rounded font-bold uppercase flex items-center gap-1 w-fit ${
                           item.status === 'read' ? 'bg-amber-500/20 text-amber-300' :
                           item.status === 'delivered' ? 'bg-emerald-500/20 text-emerald-400' :
                           'bg-rose-500/20 text-rose-400'
@@ -637,10 +637,10 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                     <h4 className={`text-xs font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
                       {rule.title}
                     </h4>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/5 text-amber-400 border border-white/10">
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-white/5 text-amber-400 border border-white/10">
                       {rule.eventName}
                     </span>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
+                    <span className={`text-[11px] font-bold px-2 py-0.5 rounded uppercase ${
                       rule.priority === 'urgent' ? 'bg-rose-500/20 text-rose-400' :
                       rule.priority === 'high' ? 'bg-amber-500/20 text-amber-400' :
                       'bg-slate-500/20 text-slate-300'
@@ -657,7 +657,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                     <span className="text-slate-400 font-medium flex items-center gap-1.5">
                       Channels:
                       {rule.channels.map(c => (
-                        <span key={c} className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/20 uppercase">
+                        <span key={c} className="text-[11px] font-mono px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/20 uppercase">
                           {c}
                         </span>
                       ))}
@@ -726,18 +726,18 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                     <h4 className={`text-xs font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
                       {tmpl.name}
                     </h4>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 uppercase">
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 uppercase">
                       {tmpl.category}
                     </span>
                   </div>
 
                   <div className="text-xs space-y-1">
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Subject / Header:</span>
+                    <span className="text-[11px] uppercase font-bold text-slate-400 block">Subject / Header:</span>
                     <p className="font-semibold text-amber-300 text-xs">{tmpl.subject || tmpl.titleTemplate}</p>
                   </div>
 
                   <div className="text-xs space-y-1">
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Body Template:</span>
+                    <span className="text-[11px] uppercase font-bold text-slate-400 block">Body Template:</span>
                     <p className={`p-2.5 rounded-xl border text-xs leading-relaxed ${
                       isLight ? "bg-slate-100 border-slate-200 text-slate-800" : "bg-slate-900/60 border-white/10 text-slate-300"
                     }`}>
@@ -747,9 +747,9 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
 
                   {/* Variables */}
                   <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                    <span className="text-[10px] text-slate-400 font-semibold">Variables:</span>
+                    <span className="text-[11px] text-slate-400 font-semibold">Variables:</span>
                     {tmpl.variables.map(v => (
-                      <span key={v} className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                      <span key={v} className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
                         {v}
                       </span>
                     ))}
@@ -1049,7 +1049,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                       <h4 className={`text-xs font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
                         {item.title}
                       </h4>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${
+                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded uppercase ${
                         item.status === 'scheduled' ? 'bg-blue-500/20 text-blue-400' :
                         item.status === 'completed' ? 'bg-emerald-500/20 text-emerald-400' :
                         'bg-slate-500/20 text-slate-400'
@@ -1066,7 +1066,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                       <span className="flex items-center gap-1">
                         Channels: 
                         {item.channels.map(c => (
-                          <span key={c} className="text-[10px] uppercase font-mono px-1.5 py-0.2 rounded bg-white/5 border border-white/10">
+                          <span key={c} className="text-[11px] uppercase font-mono px-1.5 py-0.2 rounded bg-white/5 border border-white/10">
                             {c}
                           </span>
                         ))}
@@ -1176,15 +1176,15 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                 ) : (
                   filteredLogs.map((log) => (
                     <tr key={log.id} className={isLight ? "hover:bg-slate-100/60" : "hover:bg-slate-900/40"}>
-                      <td className="py-2.5 px-3 font-mono text-slate-500 text-[10px]">{log.id.slice(0, 12)}...</td>
+                      <td className="py-2.5 px-3 font-mono text-slate-500 text-[11px]">{log.id.slice(0, 12)}...</td>
                       <td className="py-2.5 px-3 text-slate-400 font-mono whitespace-nowrap">{log.createdAt}</td>
                       <td className="py-2.5 px-3 font-semibold text-amber-400 whitespace-nowrap">{log.eventName}</td>
                       <td className="py-2.5 px-3 font-medium whitespace-nowrap">
                         {log.recipientName || log.recipientId}
-                        <span className="text-[10px] text-slate-500 block uppercase">{log.recipientType}</span>
+                        <span className="text-[11px] text-slate-500 block uppercase">{log.recipientType}</span>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`text-[10px] px-2 py-0.5 rounded font-mono font-bold uppercase ${
+                        <span className={`text-[11px] px-2 py-0.5 rounded font-mono font-bold uppercase ${
                           log.channel === 'email' ? 'bg-blue-500/20 text-blue-400' :
                           log.channel === 'push' ? 'bg-emerald-500/20 text-emerald-400' :
                           'bg-amber-500/20 text-amber-300'
@@ -1193,7 +1193,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                         </span>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`text-[10px] px-2 py-0.5 rounded font-bold uppercase flex items-center gap-1 w-fit ${
+                        <span className={`text-[11px] px-2 py-0.5 rounded font-bold uppercase flex items-center gap-1 w-fit ${
                           log.status === 'read' ? 'bg-amber-500/20 text-amber-300' :
                           log.status === 'delivered' ? 'bg-emerald-500/20 text-emerald-400' :
                           'bg-rose-500/20 text-rose-400'
@@ -1221,7 +1221,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                             <button
                               type="button"
                               onClick={() => handleRetryLog(log.id)}
-                              className="px-2 py-1 text-[10px] font-bold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors cursor-pointer"
+                              className="px-2 py-1 text-[11px] font-bold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors cursor-pointer"
                             >
                               Retry
                             </button>
@@ -1309,7 +1309,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                   <label className="flex items-center justify-between p-3.5 rounded-xl border border-white/5 bg-slate-900/40 cursor-pointer">
                     <span className="text-xs font-bold">
                       <span>24 Hours Prior Countdown</span>
-                      <span className="text-[10px] text-slate-400 block font-normal">Dispatches day-before session reminder</span>
+                      <span className="text-[11px] text-slate-400 block font-normal">Dispatches day-before session reminder</span>
                     </span>
                     <input
                       type="checkbox"
@@ -1325,7 +1325,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                   <label className="flex items-center justify-between p-3.5 rounded-xl border border-white/5 bg-slate-900/40 cursor-pointer">
                     <span className="text-xs font-bold">
                       <span>1 Hour Prior Readiness Check</span>
-                      <span className="text-[10px] text-slate-400 block font-normal">Prompts camera/audio readiness</span>
+                      <span className="text-[11px] text-slate-400 block font-normal">Prompts camera/audio readiness</span>
                     </span>
                     <input
                       type="checkbox"
@@ -1341,7 +1341,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                   <label className="flex items-center justify-between p-3.5 rounded-xl border border-white/5 bg-slate-900/40 cursor-pointer">
                     <span className="text-xs font-bold">
                       <span>15 Minutes Direct Call Prompt</span>
-                      <span className="text-[10px] text-slate-400 block font-normal">Urgent push with Google Meet link</span>
+                      <span className="text-[11px] text-slate-400 block font-normal">Urgent push with Google Meet link</span>
                     </span>
                     <input
                       type="checkbox"
@@ -1374,7 +1374,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
 
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <div>
-                      <span className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Start Time:</span>
+                      <span className="text-[11px] text-slate-400 uppercase font-bold block mb-1">Start Time:</span>
                       <input
                         type="time"
                         value={settings.quietHoursStart}
@@ -1385,7 +1385,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                       />
                     </div>
                     <div>
-                      <span className="text-[10px] text-slate-400 uppercase font-bold block mb-1">End Time:</span>
+                      <span className="text-[11px] text-slate-400 uppercase font-bold block mb-1">End Time:</span>
                       <input
                         type="time"
                         value={settings.quietHoursEnd}
@@ -1405,7 +1405,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                   </div>
 
                   <div>
-                    <span className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Max Retries:</span>
+                    <span className="text-[11px] text-slate-400 uppercase font-bold block mb-1">Max Retries:</span>
                     <input
                       type="number"
                       min={1}
@@ -1489,7 +1489,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
                 <span className="text-slate-400 block mb-1">Allowed Variables:</span>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {editingTemplate.variables.map(v => (
-                    <span key={v} className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                    <span key={v} className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
                       {v}
                     </span>
                   ))}
@@ -1631,33 +1631,33 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
             <div className="space-y-2.5 text-xs">
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <span className="text-[10px] text-slate-400 block uppercase font-bold">Event Name:</span>
+                  <span className="text-[11px] text-slate-400 block uppercase font-bold">Event Name:</span>
                   <span className="font-mono text-amber-400 font-bold">{viewingLog.eventName}</span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 block uppercase font-bold">Channel:</span>
+                  <span className="text-[11px] text-slate-400 block uppercase font-bold">Channel:</span>
                   <span className="font-mono text-emerald-400 font-bold uppercase">{viewingLog.channel}</span>
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <span className="text-[10px] text-slate-400 block uppercase font-bold">Recipient:</span>
+                  <span className="text-[11px] text-slate-400 block uppercase font-bold">Recipient:</span>
                   <span className="text-white font-medium">{viewingLog.recipientName || viewingLog.recipientId}</span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 block uppercase font-bold">Status:</span>
+                  <span className="text-[11px] text-slate-400 block uppercase font-bold">Status:</span>
                   <span className="text-amber-400 font-bold uppercase">{viewingLog.status}</span>
                 </div>
               </div>
 
               <div>
-                <span className="text-[10px] text-slate-400 block uppercase font-bold">Title:</span>
+                <span className="text-[11px] text-slate-400 block uppercase font-bold">Title:</span>
                 <p className="text-white font-semibold">{viewingLog.title}</p>
               </div>
 
               <div>
-                <span className="text-[10px] text-slate-400 block uppercase font-bold">Message Content:</span>
+                <span className="text-[11px] text-slate-400 block uppercase font-bold">Message Content:</span>
                 <p className="p-3 rounded-xl bg-slate-900 border border-white/10 text-slate-300 leading-relaxed">
                   {viewingLog.message}
                 </p>
@@ -1665,8 +1665,8 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
 
               {viewingLog.metadata && Object.keys(viewingLog.metadata).length > 0 && (
                 <div>
-                  <span className="text-[10px] text-slate-400 block uppercase font-bold">Metadata Payload:</span>
-                  <pre className="p-2.5 rounded-xl bg-slate-950 font-mono text-[10px] text-slate-400 overflow-x-auto">
+                  <span className="text-[11px] text-slate-400 block uppercase font-bold">Metadata Payload:</span>
+                  <pre className="p-2.5 rounded-xl bg-slate-950 font-mono text-[11px] text-slate-400 overflow-x-auto">
                     {JSON.stringify(viewingLog.metadata, null, 2)}
                   </pre>
                 </div>

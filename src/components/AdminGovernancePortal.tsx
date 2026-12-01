@@ -309,7 +309,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
               <span className={`text-lg sm:text-xl font-serif font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
                 Credential Document Audit Viewer
               </span>
-              <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
+              <span className="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
                 Live DB Sync
               </span>
             </div>
@@ -349,7 +349,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="text-xs font-bold truncate">{meta.title}</span>
-                  <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                  <span className={`text-[11px] font-mono font-bold px-1.5 py-0.5 rounded border shrink-0 ${
                     isUploaded
                       ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
                       : "bg-slate-500/10 text-slate-400 border-slate-500/30"
@@ -357,7 +357,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
                     {isUploaded ? "✓ (Uploaded)" : "(Not uploaded yet)"}
                   </span>
                 </div>
-                <span className="text-[10px] text-slate-400 font-mono truncate">
+                <span className="text-[11px] text-slate-400 font-mono truncate">
                   {isUploaded ? (d.file_name || d.fileName || 'PDF Document') : 'Slot empty'}
                 </span>
               </button>
@@ -384,7 +384,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
                     <span className={`text-xs font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>
                       {activeDoc.file_name || activeDoc.fileName || `${activeMeta.title}.pdf`}
                     </span>
-                    <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30">
+                    <span className="text-[11px] font-mono text-emerald-400 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30">
                       Verified Slot
                     </span>
                   </div>
@@ -1955,7 +1955,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
             <div className="hidden sm:block border-l pl-3" style={{ borderColor: T.lineInk }}>
               <div className="flex items-center gap-2">
                 <span
-                  className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded border"
+                  className="text-[11px] uppercase font-bold tracking-wider px-2 py-0.5 rounded border"
                   style={{
                     background: isLight ? "#FEF3C7" : "rgba(201,160,99,0.15)",
                     color: isLight ? "#92400E" : T.brassLight,
@@ -1965,7 +1965,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   Governance HQ
                 </span>
               </div>
-              <p className={`text-[10px] font-mono mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+              <p className={`text-[11px] font-mono mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                 Executive Command Center · Standalone Portal
               </p>
             </div>
@@ -2008,7 +2008,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
           <div className="flex items-center gap-2">
             <div className="hidden sm:flex flex-col text-right">
               <span className={`text-xs font-bold leading-tight ${isLight ? "text-slate-900" : "text-white"}`}>Super Admin</span>
-              <span className={`text-[10px] font-mono ${isLight ? "text-amber-800" : "text-amber-300/80"}`}>Chief Governance Officer</span>
+              <span className={`text-[11px] font-mono ${isLight ? "text-amber-800" : "text-amber-300/80"}`}>Chief Governance Officer</span>
             </div>
             <div
               className="w-8 h-8 rounded-full border flex items-center justify-center font-bold text-xs shadow-inner"
@@ -2088,7 +2088,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               <span>Document Audit & KYC</span>
             </div>
             {localPendingVerifications.filter(p => !p.verified && p.verificationStatus !== 'approved' && p.status !== 'Approved').length > 0 && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950">
+              <span className="text-[11px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950">
                 {localPendingVerifications.filter(p => !p.verified && p.verificationStatus !== 'approved' && p.status !== 'Approved').length}
               </span>
             )}
@@ -2109,7 +2109,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               <IndianRupee size={16} />
               <span>Expert Rates & Markups</span>
             </div>
-            <span className={`text-[10px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>{verifiedExperts.length}</span>
+            <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>{verifiedExperts.length}</span>
           </button>
 
           <button
@@ -2146,11 +2146,11 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               <span>Client Reviews Moderation</span>
             </div>
             {pendingReviewsCount > 0 ? (
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950">
+              <span className="text-[11px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950">
                 {pendingReviewsCount}
               </span>
             ) : (
-              <span className={`text-[10px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>{platformReviews.length}</span>
+              <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>{platformReviews.length}</span>
             )}
           </button>
 
@@ -2170,11 +2170,11 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               <span>Meeting & Session Ops</span>
             </div>
             {liveSessionsList.length > 0 ? (
-              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-rose-500 text-white animate-pulse">
+              <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-rose-500 text-white animate-pulse">
                 ● {liveSessionsList.length} Live
               </span>
             ) : (
-              <span className={`text-[10px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+              <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                 {platformSessions.length}
               </span>
             )}
@@ -2231,7 +2231,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               <Layers size={16} />
               <span>Expertise Fields Manager</span>
             </div>
-            <span className="text-[10px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950 font-mono">
+            <span className="text-[11px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500 text-slate-950 font-mono">
               {expertiseFields.length}
             </span>
           </button>
@@ -2389,9 +2389,9 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <PieChartIcon className="w-4 h-4 text-amber-500" />
-                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Revenue Streams Breakdown <span className={`ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
+                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Revenue Streams Breakdown <span className={`ml-2 text-[11px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
                     </div>
-                    <span className={`text-[10px] font-mono font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>Total ARR: ₹34.8L</span>
+                    <span className={`text-[11px] font-mono font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>Total ARR: ₹34.8L</span>
                   </div>
                   <div style={{ height: 210 }}>
                     <ResponsiveContainer width="100%" height="100%">
@@ -2418,9 +2418,9 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <TrendingUp className={`w-4 h-4 ${isLight ? "text-emerald-700" : "text-emerald-400"}`} />
-                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentora Expansion & Growth Curve <span className={`ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
+                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentora Expansion & Growth Curve <span className={`ml-2 text-[11px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
                     </div>
-                    <span className={`text-[10px] font-mono font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>Trajectory</span>
+                    <span className={`text-[11px] font-mono font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>Trajectory</span>
                   </div>
                   <div style={{ height: 210 }}>
                     <ResponsiveContainer width="100%" height="100%">
@@ -2450,7 +2450,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               <div className="p-6 rounded-2xl border shadow-xl space-y-4" style={{ background: T.cardBg, borderColor: T.lineInk }}>
                 <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: T.lineInk }}>
                   <div>
-                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Escrow Settlements Ledger <span className={`ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
+                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Escrow Settlements Ledger <span className={`ml-2 text-[11px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
                     <p className={`text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                       Illustrative rows. Real payouts are in Meeting &amp; Session Ops.
                     </p>
@@ -2496,7 +2496,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   <div className="flex items-center gap-3">
                     <span className="text-xs uppercase font-bold tracking-widest text-amber-500">Desk 02 • Document Governance</span>
                     {/* Live Sync Status Pill */}
-                    <div className={`px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border flex items-center gap-1.5 ${
+                    <div className={`px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold border flex items-center gap-1.5 ${
                       realtimeSyncStatus === 'connected'
                         ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
                         : realtimeSyncStatus === 'reconnecting'
@@ -2576,19 +2576,19 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                               )}
                               {/* Status Badge */}
                               {isRejected ? (
-                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border bg-rose-950/80 text-rose-400 border-rose-600 flex items-center gap-1 shadow-xs">
+                                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-rose-950/80 text-rose-400 border-rose-600 flex items-center gap-1 shadow-xs">
                                   <AlertCircle size={11} className="text-rose-400" /> Rejected
                                 </span>
                               ) : isResubmitted ? (
-                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border bg-indigo-950/80 text-indigo-300 border-indigo-600 flex items-center gap-1 shadow-xs">
+                                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-indigo-950/80 text-indigo-300 border-indigo-600 flex items-center gap-1 shadow-xs">
                                   <RefreshCw size={11} className="animate-spin" /> Pending Review (Re-submitted)
                                 </span>
                               ) : isPendingDocs ? (
-                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border bg-slate-800 text-slate-400 border-slate-700">
+                                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-slate-800 text-slate-400 border-slate-700">
                                   Registered / Documents Pending
                                 </span>
                               ) : (
-                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded border bg-amber-950/80 text-amber-300 border-amber-600 flex items-center gap-1 shadow-xs">
+                                <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded border bg-amber-950/80 text-amber-300 border-amber-600 flex items-center gap-1 shadow-xs">
                                   <Clock size={11} /> Pending Review
                                 </span>
                               )}
@@ -2837,7 +2837,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                 <div className="space-y-1">
                                   <div className="flex items-center gap-1.5">
                                     <span className={`font-bold text-xs ${isLight ? "text-slate-900" : "text-white"}`}>{e.name}</span>
-                                    <span className={`text-[10px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>({e.field})</span>
+                                    <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>({e.field})</span>
                                   </div>
                                   <input
                                     type="text"
@@ -2849,7 +2849,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                       }
                                     }}
                                     placeholder="Paste photo URL..."
-                                    className={`w-40 px-2 py-0.5 text-[10px] rounded outline-none font-mono border ${
+                                    className={`w-40 px-2 py-0.5 text-[11px] rounded outline-none font-mono border ${
                                       isLight 
                                         ? "bg-white border-slate-300 text-amber-800 focus:border-amber-500" 
                                         : "bg-slate-900 border-slate-700 text-amber-300 focus:border-amber-400"
@@ -2990,7 +2990,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         <span className={`text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 ${isLight ? "text-amber-800" : "text-amber-300"}`}>
                           <Sparkles size={14} /> Spotlight Card 1 (Top-Right Hero)
                         </span>
-                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                        <span className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
                           isLight ? "bg-amber-100 text-amber-900 border-amber-300" : "bg-amber-950 text-amber-200 border-amber-800"
                         }`}>
                           Floating Card Top
@@ -3053,7 +3053,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         <span className={`text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 ${isLight ? "text-emerald-800" : "text-emerald-300"}`}>
                           <Sparkles size={14} /> Spotlight Card 2 (Bottom-Left Hero)
                         </span>
-                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                        <span className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
                           isLight ? "bg-emerald-100 text-emerald-900 border-emerald-300" : "bg-emerald-950 text-emerald-200 border-emerald-800"
                         }`}>
                           Floating Card Bottom
@@ -3148,7 +3148,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                           <div>
                             <div className="flex items-center gap-2">
                               <p className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{rev.clientName}</p>
-                              <span className={`text-[10px] px-2 py-0.5 rounded font-mono border ${
+                              <span className={`text-[11px] px-2 py-0.5 rounded font-mono border ${
                                 isLight ? "bg-slate-100 text-amber-800 border-slate-300" : "bg-slate-800 text-amber-300 border-slate-700"
                               }`}>
                                 Target: {rev.expertName}
@@ -3156,14 +3156,14 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                             </div>
                             <div className={`flex items-center gap-1.5 text-xs mt-0.5 ${isLight ? "text-amber-600" : "text-amber-400"}`}>
                               <span>{"★".repeat(rev.rating || 5)}</span>
-                              <span className={`text-[10px] ml-1 ${isLight ? "text-slate-500" : "text-slate-400"}`}>{rev.date}</span>
+                              <span className={`text-[11px] ml-1 ${isLight ? "text-slate-500" : "text-slate-400"}`}>{rev.date}</span>
                             </div>
                           </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
                           <span
-                            className={`text-[10px] font-bold px-2.5 py-0.5 rounded border ${
+                            className={`text-[11px] font-bold px-2.5 py-0.5 rounded border ${
                               rev.visibleToExpert
                                 ? isLight 
                                   ? "bg-emerald-100 text-emerald-900 border-emerald-300" 
@@ -3176,7 +3176,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                             {rev.visibleToExpert ? "✓ Visible on Expert Profile" : "❌ Hidden from Expert"}
                           </span>
                           <span
-                            className={`text-[10px] font-bold px-2.5 py-0.5 rounded border ${
+                            className={`text-[11px] font-bold px-2.5 py-0.5 rounded border ${
                               rev.featuredOnLanding
                                 ? isLight 
                                   ? "bg-amber-100 text-amber-900 border-amber-300" 
@@ -3484,7 +3484,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="flex items-center gap-2">
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500 text-white shadow-sm animate-pulse">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500 text-white shadow-sm animate-pulse">
                                   ● LIVE NOW
                                 </span>
                                 <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -3503,7 +3503,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                               isLight ? "bg-slate-50 border-slate-200" : "bg-slate-900/90 border-slate-800"
                             }`}>
                               <div className="flex-1 min-w-0">
-                                <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   Client Partner:
                                 </span>
                                 <p className={`text-sm font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>
@@ -3516,7 +3516,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                               </div>
 
                               <div className="flex-1 min-w-0 text-right">
-                                <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   Senior Expert:
                                 </span>
                                 <p className={`text-sm font-bold truncate ${isLight ? "text-amber-800" : "text-amber-300"}`}>
@@ -3527,7 +3527,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
 
                             {/* Topic: Kis Topic Pe Chal Raha Hai */}
                             <div className="space-y-1">
-                              <span className={`text-[10px] font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                              <span className={`text-[11px] font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                 Consultation Subject & Topic:
                               </span>
                               <p className={`text-xs font-semibold leading-snug ${isLight ? "text-slate-800" : "text-slate-200"}`}>
@@ -3647,11 +3647,11 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                   Scheduled: {s.when}
                                 </span>
                                 {isLive && (
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500 text-white shadow-sm animate-pulse">
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-rose-500 text-white shadow-sm animate-pulse">
                                     🔴 LIVE
                                   </span>
                                 )}
-                                <span className={`text-[10px] px-2 py-0.5 rounded font-bold border ${
+                                <span className={`text-[11px] px-2 py-0.5 rounded font-bold border ${
                                   isLive
                                     ? "bg-rose-500 text-white border-rose-600 animate-pulse"
                                     : isAccepted
@@ -3674,7 +3674,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                             {/* Participants: Kiske Kiske Beech Mein Scheduled Hai */}
                             <div className="grid sm:grid-cols-2 gap-3 pt-1">
                               <div className={`p-3 rounded-xl border ${isLight ? "bg-slate-50 border-slate-200" : "bg-slate-900/80 border-slate-800"}`}>
-                                <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   Booked Client Partner:
                                 </span>
                                 <p className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{s.client}</p>
@@ -3682,7 +3682,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                               </div>
 
                               <div className={`p-3 rounded-xl border ${isLight ? "bg-slate-50 border-slate-200" : "bg-slate-900/80 border-slate-800"}`}>
-                                <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   Assigned Senior Expert:
                                 </span>
                                 <p className={`text-sm font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>{expertDisplayName}</p>
@@ -3692,7 +3692,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
 
                             {/* Topic Details */}
                             <div className="space-y-1">
-                              <span className={`text-[10px] font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                              <span className={`text-[11px] font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                 Consultation Topic:
                               </span>
                               <p className={`text-xs font-semibold ${isLight ? "text-slate-900" : "text-white"}`}>
@@ -3871,7 +3871,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                               {/* Participants & Topic Header */}
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl border" style={{ borderColor: T.lineInk }}>
                                 <div>
-                                  <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                  <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                     Consultation Parties:
                                   </span>
                                   <p className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>
@@ -3880,7 +3880,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                 </div>
 
                                 <div className="text-left sm:text-right">
-                                  <span className={`text-[10px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                  <span className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                     Topic Handled:
                                   </span>
                                   <p className={`text-xs font-semibold ${isLight ? "text-slate-800" : "text-slate-200"}`}>
@@ -3901,7 +3901,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                         <CheckCircle2 size={15} />
                                         Client Review: Submitted & Logged ✅
                                       </span>
-                                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
                                         isLight ? "bg-emerald-200 text-emerald-900 border-emerald-400" : "bg-emerald-900 text-emerald-200 border-emerald-600"
                                       }`}>
                                         Review Given
@@ -3911,7 +3911,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                       <span className="text-amber-500 font-bold">
                                         {"★".repeat(revInfo.rating || 5)} ({revInfo.rating || 5}/5 Stars)
                                       </span>
-                                      <span className={`text-[10px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                                      <span className={`text-[11px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                                         · {revInfo.date}
                                       </span>
                                     </div>
@@ -3928,7 +3928,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                         <Clock size={15} className="animate-pulse" />
                                         Client Review: Not Given Yet / Pending ⏳
                                       </span>
-                                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
                                         isLight ? "bg-amber-200 text-amber-950 border-amber-400" : "bg-amber-900 text-amber-200 border-amber-600"
                                       }`}>
                                         Review Awaited
@@ -3955,7 +3955,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                         <IndianRupee size={15} />
                                         Money Transfer: Transferred to Expert Wallet ✅
                                       </span>
-                                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
                                         isLight ? "bg-cyan-200 text-cyan-950 border-cyan-400" : "bg-cyan-900 text-cyan-200 border-cyan-600"
                                       }`}>
                                         100% Disbursed
@@ -3977,7 +3977,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                         <AlertCircle size={15} />
                                         Money Transfer: In Escrow / Pending Release ⏳
                                       </span>
-                                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${
                                         isLight ? "bg-rose-200 text-rose-950 border-rose-400" : "bg-rose-900 text-rose-200 border-rose-600"
                                       }`}>
                                         Held in Escrow
@@ -4412,7 +4412,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                     </div>
                                   )}
                                   <span
-                                    className={`text-[10px] font-medium flex items-center gap-1 mt-0.5 ${
+                                    className={`text-[11px] font-medium flex items-center gap-1 mt-0.5 ${
                                       count > 0
                                         ? isLight ? "text-emerald-700" : "text-emerald-400"
                                         : isLight ? "text-slate-500" : "text-slate-400"
@@ -4463,7 +4463,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                   {assigned.map((e) => e.name).slice(0, 2).join(", ")}
                                   {assigned.length > 2 ? ` +${assigned.length - 2} more` : ""}
                                 </span>
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500 font-bold shrink-0">
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500 font-bold shrink-0">
                                   Active
                                 </span>
                               </div>
@@ -4475,7 +4475,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                               >
                                 <span className="italic">Ready for new signups</span>
                                 <span
-                                  className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                                  className={`text-[11px] px-1.5 py-0.5 rounded font-mono ${
                                     isLight ? "bg-slate-100 text-slate-500" : "bg-white/5 text-slate-400"
                                   }`}
                                 >
@@ -4500,7 +4500,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         Any domain added, renamed, or deleted here broadcasts instantly to <strong>Client Portal</strong>, <strong>Expert Registration</strong>, and <strong>Registry Landing Page</strong>.
                       </span>
                     </div>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full font-bold bg-amber-500/20 shrink-0">
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-full font-bold bg-amber-500/20 shrink-0">
                       Live Realtime ⚡
                     </span>
                   </div>
@@ -4750,7 +4750,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         <CalendarDays className="w-6 h-6 text-amber-500" />
                         Platform Availability Governance Desk
                       </h2>
-                      <span className="text-[10px] font-mono px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-bold">
+                      <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-bold">
                         Global Audit Mode
                       </span>
                     </div>
@@ -4772,7 +4772,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                     className="p-4 rounded-2xl border shadow-md"
                     style={{ background: T.cardBg, borderColor: T.lineInk }}
                   >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
                       Total Platform Slots
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -4785,7 +4785,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                     className="p-4 rounded-2xl border shadow-md"
                     style={{ background: T.cardBg, borderColor: T.lineInk }}
                   >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-500 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-500 block">
                       Active Open Slots
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -4798,7 +4798,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                     className="p-4 rounded-2xl border shadow-md"
                     style={{ background: T.cardBg, borderColor: T.lineInk }}
                   >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-500 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-500 block">
                       Confirmed Bookings
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -4811,7 +4811,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                     className="p-4 rounded-2xl border shadow-md"
                     style={{ background: T.cardBg, borderColor: T.lineInk }}
                   >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
                       Active Schedule Coverage
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
@@ -4930,9 +4930,9 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                               <span className="text-xs font-bold truncate block">{exp.name}</span>
                               {exp.verified && <ShieldCheck size={11} className="text-emerald-400 shrink-0" />}
                             </div>
-                            <span className="text-[10px] text-slate-400 truncate block">{exp.field}</span>
+                            <span className="text-[11px] text-slate-400 truncate block">{exp.field}</span>
                             <div className="flex items-center gap-1.5 pt-0.5">
-                              <span className={`text-[9px] font-mono px-1.5 py-0.2 rounded font-bold ${
+                              <span className={`text-[11px] font-mono px-1.5 py-0.2 rounded font-bold ${
                                 counts.available > 0
                                   ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
                                   : "bg-slate-500/20 text-slate-400"
@@ -4967,11 +4967,11 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-black text-base">{selectedExpert.name}</span>
                             {selectedExpert.verified && (
-                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold flex items-center gap-1">
+                              <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold flex items-center gap-1">
                                 <ShieldCheck size={10} /> Verified Expert
                               </span>
                             )}
-                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border bg-amber-500/10 text-amber-400 border-amber-500/25">
+                            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full border bg-amber-500/10 text-amber-400 border-amber-500/25">
                               {selectedExpert.id}
                             </span>
                           </div>
@@ -5213,7 +5213,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   <Video size={16} className={newSessIsLive ? "text-rose-500" : "text-slate-400"} />
                   <div>
                     <span className="font-bold text-xs">Start Immediately as LIVE Meeting 🔴</span>
-                    <p className={`text-[10px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                    <p className={`text-[11px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                       Auto-generate Google Meet URL and stream as active in Section 1 (Live Meetings)
                     </p>
                   </div>

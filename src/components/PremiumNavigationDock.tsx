@@ -126,7 +126,7 @@ function DockItem({ item, isActive, onClick, mouseX, isLight, showIcons }: DockI
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 4, scale: 0.92 }}
             transition={{ duration: 0.15 }}
-            className={`sm:hidden absolute -top-8 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-md text-[10px] font-bold shadow-xl pointer-events-none whitespace-nowrap z-40 border ${
+            className={`sm:hidden absolute -top-8 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-md text-[11px] font-bold shadow-xl pointer-events-none whitespace-nowrap z-40 border ${
               isLight
                 ? "bg-slate-900 text-white border-slate-700 shadow-slate-900/20"
                 : "bg-slate-900 text-slate-100 border-white/20 shadow-black/40"

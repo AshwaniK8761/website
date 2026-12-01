@@ -986,7 +986,6 @@ function ExpertPage({
   const [activeCallSession, setActiveCallSession] = useState<any | null>(null);
   const [meetSetupRequest, setMeetSetupRequest] = useState<any | null>(null);
   const [enteredMeetUrl, setEnteredMeetUrl] = useState<string>("");
-  const [boostActive, setBoostActive] = useState(false);
   const [selectedExpertForProfile, setSelectedExpertForProfile] = useState<any | null>(null);
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
 
@@ -2615,7 +2614,7 @@ function ExpertPage({
                 const allVerified = REQUIRED_DOC_TYPES.every(t => supabaseDocs[t]?.status === 'verified');
                 if (uploaded.length > 0) {
                   return (
-                    <span className={`text-[9px] font-mono px-2 py-0.5 rounded-full border ${
+                    <span className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
                       allVerified
                         ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
                         : "bg-amber-500/15 text-amber-400 border-amber-500/30"
@@ -2649,16 +2648,16 @@ function ExpertPage({
                           <span className={`font-semibold block text-[11px] truncate ${isLight ? "text-slate-700" : "text-slate-300"}`}>
                             {meta.title}
                           </span>
-                          <span className={`text-[10px] font-mono block truncate ${isLight ? "text-slate-600" : "text-slate-400"}`} title={doc.file_name}>
+                          <span className={`text-[11px] font-mono block truncate ${isLight ? "text-slate-600" : "text-slate-400"}`} title={doc.file_name}>
                             {doc.file_name}
                           </span>
-                          <span className="text-[9px] text-amber-500 font-mono block">
+                          <span className="text-[11px] text-amber-500 font-mono block">
                             {formatDocumentSize(doc.file_size)} · {new Date(doc.uploaded_at).toLocaleDateString()}
                           </span>
                         </div>
 
                         {/* Status Badge */}
-                        <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full border shrink-0 flex items-center gap-1 uppercase tracking-wider ${
+                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border shrink-0 flex items-center gap-1 uppercase tracking-wider ${
                           doc.status === 'verified'
                             ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
                             : doc.status === 'rejected'
@@ -2677,7 +2676,7 @@ function ExpertPage({
 
                       {/* Admin Remark if Rejected */}
                       {doc.status === 'rejected' && doc.admin_remark && (
-                        <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-[10px] text-rose-300 font-mono">
+                        <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-[11px] text-rose-300 font-mono">
                           <span className="font-bold">Admin Remark:</span> {doc.admin_remark}
                         </div>
                       )}
@@ -2693,7 +2692,7 @@ function ExpertPage({
                           <ExternalLink size={12} /> View
                         </button>
 
-                        <span className="text-slate-500 text-[10px]">·</span>
+                        <span className="text-slate-500 text-[11px]">·</span>
 
                         <label className="text-[11px] font-bold text-sky-500 hover:text-sky-400 flex items-center gap-1 cursor-pointer transition-colors">
                           <RefreshCw size={12} /> Replace
@@ -2710,7 +2709,7 @@ function ExpertPage({
                           />
                         </label>
 
-                        <span className="text-slate-500 text-[10px]">·</span>
+                        <span className="text-slate-500 text-[11px]">·</span>
 
                         <button
                           type="button"
@@ -2734,12 +2733,12 @@ function ExpertPage({
                     <span className={`font-semibold block text-[11px] ${isLight ? "text-slate-700" : "text-slate-300"}`}>
                       {meta.title}
                     </span>
-                    <span className="text-[10px] text-slate-500 block">
+                    <span className="text-[11px] text-slate-500 block">
                       {meta.subtitle} (PDF only, max 10MB)
                     </span>
 
                     {selectedFile ? (
-                      <div className="flex items-center justify-between p-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[10px]">
+                      <div className="flex items-center justify-between p-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[11px]">
                         <span className="truncate text-amber-400 font-mono font-medium">
                           📄 {selectedFile.name} ({formatDocumentSize(selectedFile.size)})
                         </span>
@@ -2761,7 +2760,7 @@ function ExpertPage({
                           const file = e.target.files?.[0] || null;
                           handleSelectDocFile(docType, file);
                         }}
-                        className={`text-[10px] mt-1 block w-full file:mr-2 file:py-1 file:px-2 file:rounded-md file:border-0 file:text-[10px] file:font-semibold file:bg-amber-500/10 file:text-amber-500 hover:file:bg-amber-500/20 cursor-pointer ${
+                        className={`text-[11px] mt-1 block w-full file:mr-2 file:py-1 file:px-2 file:rounded-md file:border-0 file:text-[11px] file:font-semibold file:bg-amber-500/10 file:text-amber-500 hover:file:bg-amber-500/20 cursor-pointer ${
                           isLight ? "text-slate-600" : "text-slate-400"
                         }`}
                       />
@@ -2893,7 +2892,7 @@ function ExpertPage({
             >
               <Briefcase size={14} /> Dedicated Project Reviews
               {expertProjectReviews.filter(r => r.status === 'PendingExpertAcceptance').length > 0 && (
-                <span className="bg-red-500 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-full animate-pulse ml-1">
+                <span className="bg-red-500 text-white text-[11px] font-extrabold px-1.5 py-0.5 rounded-full animate-pulse ml-1">
                   {expertProjectReviews.filter(r => r.status === 'PendingExpertAcceptance').length}
                 </span>
               )}
@@ -2939,7 +2938,7 @@ function ExpertPage({
                   <div>
                     <div className="flex items-center gap-2">
                       <h3 className="font-bold text-xs tracking-wider uppercase text-slate-400">PROJECT REVIEW PRICE</h3>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                         Synchronized
                       </span>
                     </div>
@@ -2950,7 +2949,7 @@ function ExpertPage({
                     <p className={`text-xs mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                       This is the amount charged for your Project Review service.
                     </p>
-                    <span className="text-[10px] text-slate-500 font-medium block mt-0.5">
+                    <span className="text-[11px] text-slate-500 font-medium block mt-0.5">
                       Maximum allowed price: ₹2,000
                     </span>
                   </div>
@@ -3082,13 +3081,13 @@ function ExpertPage({
                           <div className="space-y-1.5 max-w-xl">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-mono text-xs text-amber-500 font-bold">{pr.projectReviewId}</span>
-                              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40">
+                              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40">
                                 Pending Expert Acceptance
                               </span>
-                              <span className={`text-[10px] px-2 py-0.5 rounded-full border ${isLight ? "bg-white border-slate-200 text-slate-700" : "bg-white/5 border-white/10 text-slate-300"}`}>
+                              <span className={`text-[11px] px-2 py-0.5 rounded-full border ${isLight ? "bg-white border-slate-200 text-slate-700" : "bg-white/5 border-white/10 text-slate-300"}`}>
                                 {pr.packageName || "Dedicated Project Review"}
                               </span>
-                              <span className="text-[10px] text-slate-400 flex items-center gap-1 font-mono">
+                              <span className="text-[11px] text-slate-400 flex items-center gap-1 font-mono">
                                 <Clock size={11} className="text-amber-400" />
                                 {new Date(pr.createdAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}
                               </span>
@@ -3106,11 +3105,11 @@ function ExpertPage({
 
                           <div className="flex flex-wrap items-center gap-6 lg:justify-end">
                             <div className="text-right">
-                              <div className={`text-[10px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Your Net Payout</div>
+                              <div className={`text-[11px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Your Net Payout</div>
                               <div className="text-xl font-black font-mono text-emerald-400">
                                 ₹{(pr.expertEarning || Math.round(pr.price * 0.85)).toLocaleString('en-IN')}
                               </div>
-                              <div className={`text-[10px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                              <div className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                 Client Escrow: ₹{pr.price.toLocaleString('en-IN')} {pr.paymentStatus === 'PaymentSuccessful' ? '(Funded)' : ''}
                               </div>
                             </div>
@@ -3179,7 +3178,7 @@ function ExpertPage({
                             <div className="space-y-1">
                               <div className="flex items-center gap-2">
                                 <span className="font-mono text-xs text-slate-500">{pr.projectReviewId}</span>
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
                                   isComplete
                                     ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
                                     : isDeclined
@@ -3188,7 +3187,7 @@ function ExpertPage({
                                 }`}>
                                   {isComplete ? "Completed" : isDeclined ? "Declined" : "Active In Progress"}
                                 </span>
-                                <span className={`text-[10px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <span className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   Client: {pr.clientName}
                                 </span>
                               </div>
@@ -3202,21 +3201,21 @@ function ExpertPage({
 
                             <div className="flex flex-wrap items-center gap-6 lg:justify-end">
                               <div className="text-right">
-                                <div className={`text-[10px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Your Payout</div>
+                                <div className={`text-[11px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Your Payout</div>
                                 <div className="text-base font-bold font-mono text-emerald-400">
                                   ₹{(pr.expertEarning || Math.round(pr.price * 0.85)).toLocaleString('en-IN')}
                                 </div>
-                                <div className={`text-[10px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <div className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   {pr.expertEarningStatus === 'EarningReleased' ? '✅ Released to Wallet' : '⏳ Escrow Pending'}
                                 </div>
                               </div>
 
                               <div className={`text-right border-l pl-4 ${isLight ? "border-slate-200" : "border-white/10"}`}>
-                                <div className={`text-[10px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Consultations</div>
+                                <div className={`text-[11px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Consultations</div>
                                 <div className="text-base font-bold font-mono text-cyan-400">
                                   {pr.completedMeetingCount} / 2 used
                                 </div>
-                                <div className={`text-[10px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                                <div className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                                   {pr.submission?.files?.length || 0} docs · {pr.chat?.length ?? pr.chatCount ?? 0} msgs
                                 </div>
                               </div>
@@ -3298,7 +3297,7 @@ function ExpertPage({
           <div className="mb-8 p-6 rounded-3xl border border-amber-500/30 shadow-2xl space-y-6" style={{ background: isLight ? "#FFFFFF" : "#0B111A" }}>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-white/10 pb-4">
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-widest text-amber-500 font-mono block">
+                <span className="text-[11px] font-bold uppercase tracking-widest text-amber-500 font-mono block">
                   Calendar & Consultation Slots
                 </span>
                 <h3 className={`text-xl font-black flex items-center gap-2 mt-0.5 ${isLight ? "text-slate-900" : "text-white"}`}>
@@ -3370,7 +3369,7 @@ function ExpertPage({
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{r.topic}</p>
-                          <span className={`text-[10px] px-2 py-0.5 rounded font-mono border font-bold flex items-center gap-1 ${
+                          <span className={`text-[11px] px-2 py-0.5 rounded font-mono border font-bold flex items-center gap-1 ${
                             isLight ? "bg-amber-50 text-amber-800 border-amber-300" : "bg-amber-950/60 text-amber-300 border-amber-500/30"
                           }`}>
                             Pending
@@ -3515,7 +3514,7 @@ function ExpertPage({
                           <span className={`text-xs font-semibold flex items-center gap-1 ${isLight ? "text-emerald-700" : "text-emerald-400"}`}>
                             <Check size={14} className={isLight ? "text-emerald-600" : "text-emerald-400"} /> Allotted Slot: {s.when}
                           </span>
-                          <span className={`text-[10px] font-mono px-2.5 py-0.5 rounded border font-bold flex items-center gap-1 ${
+                          <span className={`text-[11px] font-mono px-2.5 py-0.5 rounded border font-bold flex items-center gap-1 ${
                             isCompleted
                               ? (isLight ? "bg-emerald-100 text-emerald-900 border-emerald-300" : "bg-emerald-950/80 text-emerald-300 border-emerald-500/50")
                               : (s.isLive || s.status?.toLowerCase().includes("live"))
@@ -3646,7 +3645,7 @@ function ExpertPage({
                                 <span className={`text-xs font-bold flex items-center gap-1.5 ${isLight ? "text-slate-800" : "text-white"}`}>
                                   <Video size={13} className={isLight ? "text-emerald-600" : "text-emerald-400"} /> Google Meet Link:
                                 </span>
-                                <span className="text-[10px] font-semibold text-emerald-400 flex items-center gap-1 bg-emerald-950/40 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                                <span className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1 bg-emerald-950/40 border border-emerald-500/30 px-2 py-0.5 rounded-full">
                                   <CheckCircle2 size={11} className="text-emerald-400" /> Link sent to client and admin
                                 </span>
                               </div>
@@ -3707,7 +3706,7 @@ function ExpertPage({
                               <CheckCircle2 size={14} className="text-emerald-500" /> Meeting Marked Completed ✅
                             </span>
                             <div className="flex items-center gap-2">
-                              <span className="text-[10px] opacity-80">Client invited to Rate & Review</span>
+                              <span className="text-[11px] opacity-80">Client invited to Rate & Review</span>
                               <button
                                 onClick={() => handleDeleteAcceptedSession(s)}
                                 className={`px-2 py-1 text-[11px] rounded-md font-bold border flex items-center gap-1 cursor-pointer transition-colors ${

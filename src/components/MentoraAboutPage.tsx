@@ -630,7 +630,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
                       </p>
                     </div>
                     <span
-                      className="px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider"
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-black uppercase tracking-wider"
                       style={{
                         backgroundColor: colors.pillBg,
                         color: colors.pillText,

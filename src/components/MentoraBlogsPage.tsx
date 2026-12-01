@@ -438,7 +438,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
             }}
           >
             <div className="flex flex-col items-center">
-              <span className="text-[10px] font-bold uppercase tracking-wider">Read</span>
+              <span className="text-[11px] font-bold uppercase tracking-wider">Read</span>
               <ArrowRight className="w-4 h-4 mt-0.5 animate-pulse" />
             </div>
           </motion.div>
@@ -1499,7 +1499,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                       </div>
                       <div className="absolute bottom-3 right-3">
                         <span
-                          className="px-2 py-0.5 rounded-md text-[10px] font-semibold backdrop-blur-md shadow-sm flex items-center gap-1"
+                          className="px-2 py-0.5 rounded-md text-[11px] font-semibold backdrop-blur-md shadow-sm flex items-center gap-1"
                           style={{
                             backgroundColor: isLight ? 'rgba(255, 255, 255, 0.90)' : 'rgba(0, 0, 0, 0.75)',
                             color: palette.text,

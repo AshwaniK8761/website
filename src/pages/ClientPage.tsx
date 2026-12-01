@@ -1193,7 +1193,7 @@ function ClientPage({
             title="Top up wallet balance"
           >
             <Wallet size={14} className="text-amber-500" /> ₹{walletBalance.toLocaleString("en-IN")}
-            <span className="hidden sm:inline text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-600 font-bold">Deposit</span>
+            <span className="hidden sm:inline text-[11px] uppercase font-mono px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-600 font-bold">Deposit</span>
           </button>
 
           <button onClick={onLogout || (() => setPage("landing"))} className={`p-2 rounded-lg transition-colors cursor-pointer ${isLight ? "text-slate-500 hover:text-slate-900 hover:bg-slate-100" : "text-slate-400 hover:text-white hover:bg-white/10"}`} title="Sign Out" aria-label="Sign out">
@@ -1238,9 +1238,6 @@ function ClientPage({
           <Button3D size="sm" variant="ghost" onClick={() => setShowEditProfileModal(true)}>
             <Edit3 size={13} /> Edit Profile
           </Button3D>
-          <Button3D size="sm" variant="ghostDark" onClick={() => alert("Business Pass is coming soon. Nothing has been charged and your plan has not changed.")}>
-            Business Pass (₹999/mo)
-          </Button3D>
         </div>
       </div>
 
@@ -1266,7 +1263,7 @@ function ClientPage({
         >
           <Briefcase size={15} /> My Dedicated Project Reviews
           {safeProjectReviews.length > 0 && (
-            <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold ${
+            <span className={`text-[11px] font-mono px-2 py-0.5 rounded-full font-bold ${
               clientActiveView === 'project_reviews'
                 ? 'bg-cyan-500 text-slate-950'
                 : (isLight ? 'bg-slate-200 text-slate-700' : 'bg-white/10 text-slate-300')
@@ -1288,7 +1285,7 @@ function ClientPage({
             <p className={`text-xs mb-3 flex items-center gap-1.5 font-bold uppercase tracking-wider ${isLight ? "text-slate-600" : "text-slate-400"}`}>
               <SlidersHorizontal size={13} className={isLight ? "text-amber-600" : "text-amber-400"} /> Domain Category
             </p>
-            <div className="flex flex-col gap-1.5 overflow-y-auto max-h-[min(340px,42vh)] pr-1.5 scrollbar-thin select-text">
+            <div className="flex md:flex-col gap-1.5 overflow-x-auto md:overflow-x-visible md:overflow-y-auto md:max-h-[min(340px,42vh)] pb-1 md:pb-0 pr-1.5 scrollbar-thin select-text" role="group" aria-label="Filter experts by domain">{/* L3: one scrollable row on phones, the list on desktop */}
               {["All", ...expertiseFields].map((c) => {
                 const active = activeCategory === c;
                 return (
@@ -1298,7 +1295,8 @@ function ClientPage({
                       setActiveCategory(c);
                       e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                     }}
-                    className={`text-left text-xs px-3.5 py-2 rounded-xl transition-all font-semibold cursor-pointer border shrink-0 ${
+                    aria-pressed={active}
+                    className={`text-left text-xs px-3.5 py-2 rounded-xl transition-all font-semibold cursor-pointer border shrink-0 whitespace-nowrap md:whitespace-normal ${
                       active
                         ? isLight
                           ? "text-amber-800 border-amber-500/60 bg-amber-50 shadow-sm"
@@ -1321,8 +1319,10 @@ function ClientPage({
             }`}
             style={{ background: isLight ? "#FFFFFF" : "#0B111A" }}
           >
-            <p className={`text-xs mb-3 font-bold uppercase tracking-wider ${isLight ? "text-slate-700" : "text-slate-400"}`}>Hourly Budget Cap</p>
+            <label htmlFor="client-budget-cap" className={`block text-xs mb-3 font-bold uppercase tracking-wider ${isLight ? "text-slate-700" : "text-slate-400"}`}>Hourly Budget Cap</label>
             <input
+              id="client-budget-cap"
+              aria-valuetext={`₹${rateLimit} per hour`}
               type="range"
               min={0}
               max={1500}
@@ -1381,7 +1381,7 @@ function ClientPage({
                         <ShieldCheck size={16} className={isLight ? "text-emerald-600" : "text-emerald-400"} />
                       </span>
                     ) : (
-                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ml-auto shrink-0 ${
+                      <span className={`text-[11px] px-2 py-0.5 rounded-full font-semibold border ml-auto shrink-0 ${
                         isLight ? "bg-amber-100 text-amber-800 border-amber-300" : "bg-amber-500/20 text-amber-400 border-amber-500/30"
                       }`}>New Expert</span>
                     )}
@@ -1407,7 +1407,7 @@ function ClientPage({
 
                 <div className={`flex items-center justify-between mt-5 pt-3 border-t ${isLight ? "border-slate-100" : "border-white/10"}`}>
                   <div>
-                    <span className={`text-[10px] uppercase font-mono block ${isLight ? "text-slate-400" : "text-slate-500"}`}>Hourly Rate</span>
+                    <span className={`text-[11px] uppercase font-mono block ${isLight ? "text-slate-400" : "text-slate-500"}`}>Hourly Rate</span>
                     <span className={`text-base font-bold font-mono ${isLight ? "text-amber-600" : "text-amber-400"}`}>₹{e.rate}/hr</span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -1508,7 +1508,7 @@ function ClientPage({
                             <AlertCircle size={13} className="text-rose-400 shrink-0" />
                             <span>Request Rejected</span>
                           </div>
-                          <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold border ${
+                          <span className={`text-[11px] font-mono px-2 py-0.5 rounded font-bold border ${
                             isLight ? "bg-white text-rose-800 border-rose-300" : "bg-rose-900/50 text-rose-300 border-rose-500/30"
                           }`}>
                             Rejected
@@ -1538,7 +1538,7 @@ function ClientPage({
                             <CheckCircle2 size={14} className={isLight ? "text-emerald-600" : "text-emerald-400"} />
                             <span>Session Completed ✅</span>
                           </div>
-                          <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold border ${
+                          <span className={`text-[11px] font-mono px-2 py-0.5 rounded font-bold border ${
                             isLight ? "bg-white text-emerald-800 border-emerald-300" : "bg-emerald-900/60 text-emerald-300 border-emerald-500/40"
                           }`}>
                             Meet Ended
@@ -1580,7 +1580,7 @@ function ClientPage({
                             </span>
                             <span>🔴 Live Meeting In Progress</span>
                           </div>
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded font-bold border bg-rose-500 text-white border-rose-600 animate-pulse">
+                          <span className="text-[11px] font-mono px-2 py-0.5 rounded font-bold border bg-rose-500 text-white border-rose-600 animate-pulse">
                             LIVE NOW
                           </span>
                         </div>
@@ -1588,7 +1588,7 @@ function ClientPage({
                           Your consultation with <strong>{s.expert}</strong> is active right now! Please join the Google Meet room.
                         </p>
                         {s.meetUrl && (
-                          <div className={`p-2 rounded-lg border text-[10px] font-mono truncate select-all ${
+                          <div className={`p-2 rounded-lg border text-[11px] font-mono truncate select-all ${
                             isLight ? "bg-white border-rose-200 text-slate-800" : "bg-black/40 border-rose-500/30 text-rose-200"
                           }`}>
                             {s.meetUrl}
@@ -1636,7 +1636,7 @@ function ClientPage({
                             )}
                             <span>{isAccepted ? "Request Accepted" : "Awaiting Expert Acceptance"}</span>
                           </div>
-                          <span className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold border ${
+                          <span className={`text-[11px] font-mono px-2 py-0.5 rounded font-bold border ${
                             isAccepted
                               ? isLight ? "bg-white text-emerald-800 border-emerald-300" : "bg-emerald-900/50 text-emerald-300 border-emerald-500/30"
                               : isLight ? "bg-white text-amber-800 border-amber-300" : "bg-amber-900/50 text-amber-300 border-amber-500/30"
@@ -1666,12 +1666,12 @@ function ClientPage({
                             <Video size={13} />
                             <span>Google Meet Ready</span>
                           </div>
-                          <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                          <span className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
                             isLight ? "text-cyan-700 bg-cyan-50 border-cyan-200 font-bold" : "text-cyan-300 bg-cyan-950/60 border-cyan-500/30"
                           }`}>{s.meetCode || (s.meetUrl ? (s.meetUrl.match(/meet\.google\.com\/([a-z0-9-]+)/i)?.[1] || s.meetUrl.split("/").pop()) : "")}</span>
                         </div>
 
-                        <div className={`p-2 rounded-lg border text-[10px] font-mono truncate select-all ${
+                        <div className={`p-2 rounded-lg border text-[11px] font-mono truncate select-all ${
                           isLight ? "bg-white border-slate-200 text-slate-700" : "bg-black/40 border-white/10 text-cyan-300"
                         }`}>
                           {s.meetUrl}
@@ -1829,10 +1829,10 @@ function ClientPage({
                         <div>
                           <div className="flex flex-wrap items-center gap-2 mb-1">
                             <span className="font-mono text-xs text-slate-500">{pr.projectReviewId}</span>
-                            <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${pill.color}`}>
+                            <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${pill.color}`}>
                               {pill.label}
                             </span>
-                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${isLight ? "bg-slate-100 border-slate-200 text-slate-600" : "bg-white/5 border-white/10 text-slate-400"}`}>
+                            <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${isLight ? "bg-slate-100 border-slate-200 text-slate-600" : "bg-white/5 border-white/10 text-slate-400"}`}>
                               {pr.packageName || "Dedicated Project Review"}
                             </span>
                           </div>
@@ -1848,19 +1848,19 @@ function ClientPage({
 
                       <div className="flex flex-wrap items-center gap-6 lg:justify-end">
                         <div className="text-right">
-                          <div className={`text-[10px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Escrow Value</div>
+                          <div className={`text-[11px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Escrow Value</div>
                           <div className={`text-base font-bold font-mono ${isLight ? "text-amber-700" : "text-amber-400"}`}>₹{pr.price.toLocaleString('en-IN')}</div>
-                          <div className={`text-[10px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          <div className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                             {pr.paymentStatus === 'PaymentSuccessful' ? '✅ Escrow Funded' : '⏳ Awaiting Deposit'}
                           </div>
                         </div>
 
                         <div className={`text-right border-l pl-4 ${isLight ? "border-slate-200" : "border-white/10"}`}>
-                          <div className={`text-[10px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Consultations</div>
+                          <div className={`text-[11px] uppercase font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Consultations</div>
                           <div className="text-base font-bold font-mono text-cyan-400">
                             {pr.completedMeetingCount} / 2 used
                           </div>
-                          <div className={`text-[10px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          <div className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>
                             {pr.submission?.files?.length || 0} docs · {pr.chat?.length ?? pr.chatCount ?? 0} msgs
                           </div>
                         </div>
@@ -2019,14 +2019,14 @@ function ClientPage({
                         }`}
                       >
                         <div
-                          className="w-7 h-7 rounded-lg flex items-center justify-center font-black text-[10px] shrink-0 shadow-sm"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center font-black text-[11px] shrink-0 shadow-sm"
                           style={{ background: app.color, color: "#fff" }}
                         >
                           {app.logo.slice(0, 2)}
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className={`text-xs font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>{app.name}</p>
-                          <p className={`text-[10px] truncate font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Instant UPI</p>
+                          <p className={`text-[11px] truncate font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>Instant UPI</p>
                         </div>
                         {isSelected && (
                           <div className={`w-2 h-2 rounded-full shrink-0 ${isLight ? "bg-amber-600" : "bg-amber-400 shadow-[0_0_6px_#F59E0B]"}`} />

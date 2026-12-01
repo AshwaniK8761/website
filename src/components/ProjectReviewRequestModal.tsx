@@ -202,7 +202,7 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-bold text-base">Request Dedicated Project Review</h3>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide uppercase bg-amber-500/20 text-amber-400 border border-amber-500/30">
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold tracking-wide uppercase bg-amber-500/20 text-amber-400 border border-amber-500/30">
                   Dedicated Workflow
                 </span>
               </div>
@@ -248,11 +248,11 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
             </div>
 
             <div className="text-right">
-              <span className={`text-[10px] uppercase font-mono block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Total Review Fee</span>
+              <span className={`text-[11px] uppercase font-mono block ${isLight ? 'text-slate-400' : 'text-slate-500'}`}>Total Review Fee</span>
               <span className="text-lg font-mono font-bold text-amber-400">
                 ₹{totalAmount.toLocaleString('en-IN')}
               </span>
-              <span className={`text-[10px] block ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>Audit + 2 Calls</span>
+              <span className={`text-[11px] block ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>Audit + 2 Calls</span>
             </div>
           </div>
 
@@ -262,7 +262,7 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
               <span className={`text-xs font-bold uppercase tracking-wider ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
                 Pricing Breakdown
               </span>
-              <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full font-mono">
+              <span className="text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full font-mono">
                 Authoritative Active Rate
               </span>
             </div>
@@ -284,7 +284,7 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
               </div>
             </div>
 
-            <div className={`text-[10px] pt-1 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+            <div className={`text-[11px] pt-1 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
               Transparent billing: Expert receives Expert Review Charge upon completion; Platform Charge covers escrow & session infrastructure.
             </div>
           </div>
@@ -300,7 +300,7 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
               </span>
             </div>
             <div className="text-right">
-              <span className="text-[10px] opacity-80 block">Held in Escrow:</span>
+              <span className="text-[11px] opacity-80 block">Held in Escrow:</span>
               <strong className="font-mono text-amber-400">₹{totalAmount.toLocaleString('en-IN')}</strong>
             </div>
           </div>

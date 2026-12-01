@@ -581,15 +581,18 @@ export async function handleApiMiddleware(req, res, next) {
       const email = String(body.email || '').toLowerCase().trim();
       const token = String(body.token || '').trim();
       const newPassword = String(body.newPassword || '');
-      if (!email || !token) { sendJson(res, 400, { success: false, error: 'E-mail and reset token are required.' }); return; }
+      // L1: the e-mailed link carries only the token; the account is found from the token (an
+      // unguessable 64-hex value), so the page does not have to ask for the e-mail again.
+      if (!token) { sendJson(res, 400, { success: false, error: 'Reset token is required.' }); return; }
       if (newPassword.length < 6) { sendJson(res, 400, { success: false, error: 'New password must be at least 6 characters.' }); return; }
       if (body.confirmPassword !== undefined && body.confirmPassword !== newPassword) { sendJson(res, 400, { success: false, error: 'Passwords do not match.' }); return; }
       const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
       // single-use: mark used atomically, only if still valid
-      const { data: used } = await supabase.from('password_reset_tokens').update({ used_at: new Date().toISOString() })
-        .eq('token_hash', tokenHash).eq('email', email).is('used_at', null).gt('expires_at', new Date().toISOString()).select('email');
+      let tq = supabase.from('password_reset_tokens').update({ used_at: new Date().toISOString() }).eq('token_hash', tokenHash);
+      if (email) tq = tq.eq('email', email);
+      const { data: used } = await tq.is('used_at', null).gt('expires_at', new Date().toISOString()).select('email');
       if (!used || !used.length) { sendJson(res, 400, { success: false, error: 'This reset link is invalid or has expired. Please request a new one.' }); return; }
-      await setPasswordEverywhere(email, newPassword);
+      await setPasswordEverywhere(String(used[0].email).toLowerCase(), newPassword);
       sendJson(res, 200, { success: true, message: 'Password updated. Please sign in with your new password.' });
       return;
     }

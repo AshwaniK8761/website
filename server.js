@@ -49,7 +49,19 @@ process.on('unhandledRejection', (reason, promise) => {
   console.error('[server] Unhandled Rejection:', reason);
 });
 
-app.use(cors());
+// M12: CORS only for this site's own origin, FRONTEND_URL (comma-separated) and the Vercel
+// deployment URL; local development also allows localhost / 127.0.0.1. Others get no CORS
+// headers, so browsers block cross-site reads of the API.
+const CORS_ORIGINS = String(process.env.FRONTEND_URL || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
+const CORS_DEV = !process.env.VERCEL && process.env.NODE_ENV !== 'production';
+function corsAllowed(origin, host) {
+  if (!origin) return true; // same-origin navigation, curl, server-to-server
+  try { if (new URL(origin).host === host) return true; } catch { return false; }
+  if (CORS_ORIGINS.includes(origin)) return true;
+  if (process.env.VERCEL_URL && origin === `https://${process.env.VERCEL_URL}`) return true;
+  return CORS_DEV && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+}
+app.use(cors((req, cb) => cb(null, { origin: corsAllowed(req.headers.origin, req.headers.host) })));
 // Body caps: Vercel functions accept at most 4.5 MB anyway; keep JSON small so a bad client
 // cannot make an instance parse huge payloads (base64 blog covers are limited to 5 MB in the UI).
 app.use(express.json({ limit: '7mb' }));
@@ -444,22 +456,44 @@ function callerOwns(caller, email, id) {
 // Fixed-window rate limiter (per server instance). Vercel runs several instances, so this is a
 // per-instance ceiling against bursts/abuse, not a global quota.
 const rateBuckets = new Map();
+// M11: optional shared counter in Upstash Redis (REST API, no extra dependency), so a limit holds
+// across all Vercel instances. Set UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN to enable.
+// Not configured, slow (> 800 ms) or failing: the per-instance in-memory counter below is used.
+async function sharedCount(key, windowMs) {
+  const url = process.env.UPSTASH_REDIS_REST_URL, token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return null;
+  try {
+    const r = await fetch(`${url.replace(/\/$/, '')}/pipeline`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify([['INCR', `rl:${key}`], ['PEXPIRE', `rl:${key}`, String(windowMs), 'NX'], ['PTTL', `rl:${key}`]]),
+      signal: AbortSignal.timeout(800)
+    });
+    if (!r.ok) return null;
+    const [inc, , ttl] = await r.json();
+    const n = Number(inc?.result);
+    return Number.isFinite(n) ? { n, retryMs: Math.max(0, Number(ttl?.result) || windowMs) } : null;
+  } catch { return null; }
+}
 function rateLimit(name, maxPerWindow, windowMs) {
   // RATE_LIMIT_SCALE: test environments only (multiplies every limit); unset/1 in production
   const max = maxPerWindow * Math.max(1, Number(process.env.RATE_LIMIT_SCALE) || 1);
-  return (req, res, next) => {
+  return async (req, res, next) => {
     // per signed-in user when a token is present (many users can share one office IP), else per IP
     const auth = String(req.headers.authorization || '');
     const who = auth.length > 20 ? 't:' + crypto.createHash('sha256').update(auth).digest('base64url').slice(0, 22)
       : 'ip:' + String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim();
     const key = `${name}:${who}`;
     const now = Date.now();
-    let b = rateBuckets.get(key);
-    if (!b || now - b.start >= windowMs) { b = { start: now, n: 0 }; rateBuckets.set(key, b); }
-    b.n += 1;
-    if (rateBuckets.size > 50000) rateBuckets.clear(); // memory guard
-    if (b.n > max) {
-      res.setHeader('Retry-After', String(Math.ceil((b.start + windowMs - now) / 1000)));
+    let count = await sharedCount(key, windowMs);
+    if (!count) {
+      let b = rateBuckets.get(key);
+      if (!b || now - b.start >= windowMs) { b = { start: now, n: 0 }; rateBuckets.set(key, b); }
+      b.n += 1;
+      if (rateBuckets.size > 50000) rateBuckets.clear(); // memory guard
+      count = { n: b.n, retryMs: b.start + windowMs - now };
+    }
+    if (count.n > max) {
+      res.setHeader('Retry-After', String(Math.ceil(count.retryMs / 1000)));
       return res.status(429).json({ success: false, code: 'rate_limited', error: 'Too many requests. Please wait a moment and try again.' });
     }
     next();
@@ -3921,6 +3955,7 @@ app.post('/api/payment/verify', rateLimit('wallet', 30, 60_000), async (req, res
 
 app.get('/api/payment/status/:orderId', async (req, res) => {
   try {
+    if (!(await requireCaller(req, res))) return; // L2: signed-in users only (was: anyone with an order id)
     const { orderId } = req.params;
 
     const Razorpay = (await import('razorpay')).default;

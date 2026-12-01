@@ -58,7 +58,8 @@ export function PasswordResetPanel({ token, initialEmail = "", onDone }: { token
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg(null);
-    if (!email.trim()) return setMsg({ ok: false, text: "Enter your e-mail address." });
+    // L1: opened from the e-mailed link, the token identifies the account: no e-mail needed
+    if (!token && !email.trim()) return setMsg({ ok: false, text: "Enter your e-mail address." });
     if (activeToken && pw !== pw2) return setMsg({ ok: false, text: "Passwords do not match." });
     setBusy(true);
     try {
@@ -86,15 +87,17 @@ export function PasswordResetPanel({ token, initialEmail = "", onDone }: { token
       <p className="text-xs text-slate-300">
         {activeToken ? "Choose a new password for your account." : "Enter your account e-mail. If it exists, we send a reset link valid for 30 minutes."}
       </p>
-      <div>
-        <label htmlFor="reset-email" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">E-mail</label>
-        <input id="reset-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" className={inputCls} />
-      </div>
+      {!token && (
+        <div>
+          <label htmlFor="reset-email" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">E-mail</label>
+          <input id="reset-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" className={inputCls} />
+        </div>
+      )}
       {activeToken && (
         <>
           <div>
             <label htmlFor="reset-pw" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">New password</label>
-            <input id="reset-pw" type="password" value={pw} onChange={(e) => setPw(e.target.value)} minLength={6} className={inputCls} />
+            <input id="reset-pw" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} minLength={6} className={inputCls} />
           </div>
           <div>
             <label htmlFor="reset-pw2" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Confirm new password</label>

@@ -647,7 +647,7 @@ function ProtoBar({ page, setPage, userRole, recipientId, onOpenMongoModal, them
             <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
           </span>
           <span className="text-xs font-bold tracking-wide" style={{ color: isLight ? "#B45309" : "#FCD34D" }}>
-            Mentora <span className="hidden lg:inline opacity-60 text-[10px] uppercase tracking-widest font-mono">Advisory Engine</span>
+            Mentora <span className="hidden lg:inline opacity-60 text-[11px] uppercase tracking-widest font-mono">Advisory Engine</span>
           </span>
         </div>
 
@@ -804,7 +804,7 @@ function AIChatbotWidget({
               <Sparkles size={18} className="text-amber-500" />
               <div>
                 <p style={{ ...display }} className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentora AI Assistant</p>
-                <p className={`text-[10px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>Ranked by Highest Rating ⭐ & Lowest Price 💰</p>
+                <p className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>Ranked by Highest Rating ⭐ & Lowest Price 💰</p>
               </div>
             </div>
             <button 
@@ -834,7 +834,7 @@ function AIChatbotWidget({
                 {/* Ranked Expert Response Cards */}
                 {m.experts && m.experts.length > 0 && (
                   <div className="w-full mt-3 space-y-3">
-                    <p className={`text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                    <p className={`text-[11px] font-bold uppercase tracking-wider flex items-center gap-1 ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                       <Filter size={11} className="text-amber-500" /> Ranked Results (Highest Rating → Lowest Price)
                     </p>
                     {m.experts.map((exp, rankIdx) => (
@@ -843,7 +843,7 @@ function AIChatbotWidget({
                       }`}>
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
-                            <span className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] ${
+                            <span className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[11px] ${
                               isLight ? "bg-amber-100 text-amber-800 border border-amber-300" : "bg-amber-500/20 text-amber-400 border border-amber-500/40"
                             }`}>
                               #{rankIdx + 1}
@@ -861,7 +861,7 @@ function AIChatbotWidget({
                             <Stars n={exp.rating} />
                             <span className={`font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{exp.rating}</span>
                           </div>
-                          <span className={`text-[10px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>({exp.sessions} sessions)</span>
+                          <span className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>({exp.sessions} sessions)</span>
                         </div>
 
                         <div className="flex gap-1.5 pt-1">
@@ -894,7 +894,7 @@ function AIChatbotWidget({
           </div>
 
           {/* Prompt Suggestions */}
-          <div className={`px-3 py-2 border-t border-b flex gap-1.5 overflow-x-auto text-[10px] ${
+          <div className={`px-3 py-2 border-t border-b flex gap-1.5 overflow-x-auto text-[11px] ${
             isLight ? "bg-slate-50 border-slate-200" : "bg-[#070C15] border-white/10"
           }`}>
             <button 
@@ -989,7 +989,7 @@ function SupabaseSetupModal({ onClose }: { onClose: () => void }) {
             {status.state === 'ok' ? <Check size={16} className="text-emerald-400" /> : <Database size={16} />}
             {status.state === 'testing' ? 'Testing connection…' : status.state === 'ok' ? 'Connected' : status.state === 'fail' ? 'Not connected' : 'Status unknown'}
           </span>
-          <span className="font-mono text-[10px] text-slate-300">{status.detail || ''}</span>
+          <span className="font-mono text-[11px] text-slate-300">{status.detail || ''}</span>
         </div>
         <div className="space-y-2 text-xs">
           <div><span className="text-slate-400">Project URL: </span><span className="font-mono text-amber-300 break-all">{cfg.url || '(not set)'}</span></div>
@@ -1497,9 +1497,9 @@ export function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark
                 </label>
               </div>
             </div>
-            <p className={`text-[10px] mt-1 ${isLight ? "text-slate-500" : "text-slate-500"}`}>Upload your professional headshot image to showcase on the Mentora landing page.</p>
-            {isUploadingImg && <p className="text-[10px] mt-1 text-amber-500">Optimising and uploading photo…</p>}
-            {imgUploadError && <p role="alert" className="text-[10px] mt-1 text-red-500">❌ {imgUploadError}</p>}
+            <p className={`text-[11px] mt-1 ${isLight ? "text-slate-500" : "text-slate-500"}`}>Upload your professional headshot image to showcase on the Mentora landing page.</p>
+            {isUploadingImg && <p className="text-[11px] mt-1 text-amber-500">Optimising and uploading photo…</p>}
+            {imgUploadError && <p role="alert" className="text-[11px] mt-1 text-red-500">❌ {imgUploadError}</p>}
           </div>
 
           <div>
@@ -1607,7 +1607,7 @@ export function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark
                   : "bg-[#111A27] border-white/10 text-cyan-400 focus:border-cyan-500/60"
               }`}
             />
-            <p className="text-[10px] mt-0.5 text-slate-400">Authoritative Project Review price synchronized across Client, Expert & Admin.</p>
+            <p className="text-[11px] mt-0.5 text-slate-400">Authoritative Project Review price synchronized across Client, Expert & Admin.</p>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
@@ -1753,7 +1753,7 @@ export function ExpertProfileModal({ expert, onClose, onBook, theme = "dark" }: 
                     <span className="text-[11px] font-bold">Verified Pro</span>
                   </span>
                 ) : (
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${
+                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${
                     isLight ? "bg-amber-100 text-amber-800 border-amber-300" : "bg-amber-500/20 text-amber-400 border-amber-500/30"
                   }`} title="Profile verification pending Admin Governance audit">
                     <Clock size={11} /> Verification Pending
@@ -1797,7 +1797,7 @@ export function ExpertProfileModal({ expert, onClose, onBook, theme = "dark" }: 
                   <span className={isLight ? "text-slate-500" : "text-slate-400"}>
                     ({liveStats.completedConsultations} Consultations Completed)
                   </span>
-                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium border ${
+                  <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium border ${
                     isLight ? "bg-slate-200/70 text-slate-600 border-slate-300" : "bg-slate-800/80 text-slate-400 border-slate-700/60"
                   }`}>
                     New Expert – No reviews yet
@@ -2365,7 +2365,7 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
                 <span className={`font-mono ${isLight ? "text-amber-700" : "text-amber-400"}`}>₹{dynamicProjectTotal}</span>
               </div>
               <p className={`text-[11px] mt-1 ${isLight ? "text-slate-500" : "text-slate-400"}`}>Document audit + 2 calls</p>
-              <p className={`text-[10px] mt-0.5 font-semibold ${isLight ? "text-cyan-700" : "text-cyan-400"}`}>→ Opens Dedicated Review Request</p>
+              <p className={`text-[11px] mt-0.5 font-semibold ${isLight ? "text-cyan-700" : "text-cyan-400"}`}>→ Opens Dedicated Review Request</p>
             </button>
           </div>
         </div>
@@ -2377,7 +2377,7 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
               2. Select Consultation Date
             </label>
             {availableDates.length > 0 && (
-              <span className="text-[10px] text-slate-400 font-mono">
+              <span className="text-[11px] text-slate-400 font-mono">
                 {availableDates.length} date{availableDates.length > 1 ? 's' : ''} with published schedules
               </span>
             )}
@@ -2427,13 +2427,13 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
                         : (isLight ? "bg-slate-50 hover:bg-amber-50/60 border-slate-200 text-slate-800" : "bg-[#111A27] hover:bg-white/10 border-white/10 text-white")
                     }`}
                   >
-                    <span className={`text-[10px] font-black tracking-widest ${isSelected ? "text-slate-950" : "text-amber-500"}`}>
+                    <span className={`text-[11px] font-black tracking-widest ${isSelected ? "text-slate-950" : "text-amber-500"}`}>
                       {weekday}
                     </span>
                     <span className="text-xs font-black mt-0.5 whitespace-nowrap">
                       {monthDay}
                     </span>
-                    <span className={`text-[9px] font-mono mt-1 px-1.5 py-0.2 rounded-full font-bold ${
+                    <span className={`text-[11px] font-mono mt-1 px-1.5 py-0.2 rounded-full font-bold ${
                       isSelected
                         ? "bg-slate-950/20 text-slate-950"
                         : isFull
@@ -2456,7 +2456,7 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
               3. Select Consultation Time Window
             </label>
             {selectedDate && slotsOnDate.length > 0 && (
-              <span className="text-[10px] text-slate-400 font-mono">
+              <span className="text-[11px] text-slate-400 font-mono">
                 {bookableSlotsOnDate.length} of {slotsOnDate.length} available
               </span>
             )}
@@ -2509,7 +2509,7 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
                         <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
                       )}
                     </div>
-                    <div className="flex items-center justify-between mt-1 text-[10px]">
+                    <div className="flex items-center justify-between mt-1 text-[11px]">
                       <span className="text-slate-400 font-mono">to {s.endTime}</span>
                       <span className={`px-1.5 py-0.2 rounded font-mono font-bold ${
                         isSelected
@@ -2594,10 +2594,10 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
               <p className={`text-xs font-bold flex items-center gap-1.5 ${isLight ? "text-slate-900" : "text-white"}`}>
                 Google Meet Video Consultation
               </p>
-              <p className={`text-[10px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>Direct Google Meet URL will be auto-generated for session</p>
+              <p className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>Direct Google Meet URL will be auto-generated for session</p>
             </div>
           </div>
-          <span className={`text-[10px] px-2 py-0.5 rounded font-mono font-bold border ${
+          <span className={`text-[11px] px-2 py-0.5 rounded font-mono font-bold border ${
             isLight ? "bg-emerald-100 text-emerald-800 border-emerald-300" : "bg-emerald-950/80 text-emerald-300 border-emerald-500/40"
           }`}>
             Meet Ready
@@ -2682,7 +2682,7 @@ export function UPIPaymentGatewayModal({
         
         <div className="flex justify-between items-center pb-2 border-b" style={{ borderColor: T.line }}>
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[10px] font-bold" style={{ background: app.color }}>
+            <div className="w-6 h-6 rounded-full flex items-center justify-center text-white text-[11px] font-bold" style={{ background: app.color }}>
               {app.logo.slice(0, 2)}
             </div>
             <span className="text-xs font-bold text-slate-800">{app.name} Instant UPI</span>
@@ -2702,7 +2702,7 @@ export function UPIPaymentGatewayModal({
             </div>
             <div className="p-3 rounded bg-slate-50 border text-[11px] text-slate-600 space-y-1">
               <p className="font-semibold text-slate-800">NPCI Fast Track Settlement</p>
-              <p className="text-[10px]">Reference: UPI/{Date.now().toString().slice(-8)}</p>
+              <p className="text-[11px]">Reference: UPI/{Date.now().toString().slice(-8)}</p>
             </div>
           </div>
         ) : (
@@ -2724,135 +2724,6 @@ export function UPIPaymentGatewayModal({
   );
 }
 
-function TeleconsultSimulatorModal({ session, onClose }: { session: any; onClose: () => void }) {
-  const [isMuted, setIsMuted] = useState(false);
-  const [isVideoOff, setIsVideoOff] = useState(false);
-  const [notes, setNotes] = useState("• Audit GST filings for Q2\n• Dilution cap set at 10%\n• Next review on Friday");
-  const [chat, setChat] = useState<{ sender: string; text: string }[]>([
-    { sender: session?.expert || "Expert", text: "Welcome to our advisory session." },
-    { sender: "You", text: "Thank you! We want to discuss our audit exposure." }
-  ]);
-  const [msg, setMsg] = useState("");
-  const [sec, setSec] = useState(184);
-
-  useEffect(() => {
-    const t = setInterval(() => setSec(s => s + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
-
-  if (!session) return null;
-
-  const fmt = (s: number) => `${Math.floor(s/60).toString().padStart(2, '0')}:${(s%60).toString().padStart(2, '0')}`;
-
-  const sendMsg = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!msg.trim()) return;
-    setChat(prev => [...prev, { sender: "You", text: msg }]);
-    setMsg("");
-    setTimeout(() => {
-      setChat(prev => [...prev, { sender: session.expert, text: "Understood. I will cross-verify this with tax guidelines." }]);
-    }, 1000);
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3" style={{ background: "rgba(10,15,22,0.92)", backdropFilter: "blur(10px)" }}>
-      <div className="w-full max-w-5xl h-[85vh] rounded-sm overflow-hidden flex flex-col shadow-2xl" style={{ background: T.ink, border: `1px solid ${T.lineInk}`, ...body }}>
-        
-        <div className="flex items-center justify-between px-6 py-3 border-b" style={{ background: T.ink2, borderColor: T.lineInk }}>
-          <div className="flex items-center gap-3">
-            <span className="w-2.5 h-2.5 rounded-full" style={{ background: T.moss }} />
-            <div>
-              <p className="text-sm font-semibold" style={{ color: T.cream }}>Teleconsult Room: {session.topic}</p>
-              <p className="text-xs" style={{ color: "#8A93A0" }}>with {session.expert} · Room Code: {session.roomCode || "ROOM-88"}</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <span className="text-xs px-3 py-1 rounded-sm font-mono" style={{ background: T.ink, color: T.brassLight, border: `1px solid ${T.lineInk}` }}>
-              <Clock size={12} className="inline mr-1" /> {fmt(sec)} / 60:00
-            </span>
-            <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-white cursor-pointer"><X size={18} /></button>
-          </div>
-        </div>
-
-        <div className="flex-1 grid md:grid-cols-3 gap-0 overflow-hidden">
-          
-          <div className="md:col-span-2 p-4 flex flex-col justify-between relative" style={{ background: "#0D141F" }}>
-            <div className="flex-1 rounded-sm relative overflow-hidden flex flex-col items-center justify-center" style={{ background: T.ink, border: `1px solid ${T.lineInk}` }}>
-              {!isVideoOff ? (
-                <div className="text-center space-y-3">
-                  <div className="w-24 h-24 rounded-full mx-auto flex items-center justify-center text-2xl font-bold" style={{ background: T.parchment2, color: T.ink, ...display }}>
-                    {session.expert.split(" ").map((n: string) => n[0]).join("")}
-                  </div>
-                  <p style={{ ...display, color: T.cream }} className="text-xl">{session.expert}</p>
-                  <Pill tone="brass">Senior Expert · HD Video Stream</Pill>
-                </div>
-              ) : (
-                <div className="text-xs text-slate-400 flex items-center gap-2"><VideoOff size={18} /> Camera Muted</div>
-              )}
-
-              <div className="absolute bottom-3 right-3 w-32 h-24 rounded-sm flex items-center justify-center text-xs shadow-md" style={{ background: T.ink2, border: `1px solid ${T.lineInk}`, color: "#8A93A0" }}>
-                <span>Client Feed</span>
-              </div>
-            </div>
-
-            <div className="mt-4 flex items-center justify-center gap-3">
-              <button onClick={() => setIsMuted(!isMuted)} className="p-3 rounded-full text-xs font-semibold cursor-pointer" style={{ background: isMuted ? T.rust : T.ink, color: T.cream, border: `1px solid ${T.lineInk}` }}>
-                {isMuted ? <MicOff size={16} /> : <Mic size={16} />}
-              </button>
-              <button onClick={() => setIsVideoOff(!isVideoOff)} className="p-3 rounded-full text-xs font-semibold cursor-pointer" style={{ background: isVideoOff ? T.rust : T.ink, color: T.cream, border: `1px solid ${T.lineInk}` }}>
-                {isVideoOff ? <VideoOff size={16} /> : <Video size={16} />}
-              </button>
-              <Button3D variant="rust" size="sm" onClick={() => { alert("Session completed! Escrows released and ratings logged."); onClose(); }}>
-                End Advisory Call
-              </Button3D>
-            </div>
-          </div>
-
-          <div className="p-4 flex flex-col justify-between border-l" style={{ background: T.ink2, borderColor: T.lineInk }}>
-            <div className="space-y-4">
-              <p className="text-xs font-semibold" style={{ color: T.brassLight }}>Session Notes & Action Items</p>
-              <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                rows={5}
-                className="w-full p-3 text-xs rounded-sm outline-none font-mono resize-none"
-                style={{ background: T.ink, border: `1px solid ${T.lineInk}`, color: T.cream }}
-              />
-            </div>
-
-            <div className="space-y-3 pt-3 border-t" style={{ borderColor: T.lineInk }}>
-              <p className="text-xs font-semibold" style={{ color: T.brassLight }}>Meeting Chat</p>
-              <div className="space-y-2 max-h-36 overflow-y-auto pr-1 text-xs">
-                {chat.map((c, i) => (
-                  <div key={i} className="p-2 rounded-sm" style={{ background: T.ink }}>
-                    <span className="font-semibold block text-[10px]" style={{ color: T.brassLight }}>{c.sender}</span>
-                    <span style={{ color: T.cream }}>{c.text}</span>
-                  </div>
-                ))}
-              </div>
-              <form onSubmit={sendMsg} className="flex gap-2">
-                <input
-                  type="text"
-                  value={msg}
-                  onChange={(e) => setMsg(e.target.value)}
-                  placeholder="Type note..."
-                  className="flex-1 p-2 text-xs rounded-sm outline-none"
-                  style={{ background: T.ink, border: `1px solid ${T.lineInk}`, color: T.cream }}
-                />
-                <Button3D type="submit" size="sm" variant="brass">
-                  <Send size={14} />
-                </Button3D>
-              </form>
-            </div>
-          </div>
-
-        </div>
-
-      </div>
-    </div>
-  );
-}
 
 /* ---------------------------------------------------------------
    LANDING PAGE (Rich 3D Graphics, Executive Avatars & Interactive Motion)
@@ -3194,7 +3065,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
             <Sparkles size={13} className={isLight ? "text-amber-700" : "text-amber-400"} />
             <span className="tracking-widest text-[11px] font-black">The Silver Workforce Platform</span>
             <span 
-              className="ml-1 px-2 py-0.5 rounded-full text-[9px] font-black tracking-normal uppercase"
+              className="ml-1 px-2 py-0.5 rounded-full text-[11px] font-black tracking-normal uppercase"
               style={{
                 backgroundColor: isLight ? "rgba(217, 119, 6, 0.15)" : "rgba(245, 158, 11, 0.25)",
                 color: isLight ? "#92400E" : "#FDE68A"
@@ -3688,7 +3559,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     loading="lazy"
                   />
-                  <div className={`absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full text-[10px] backdrop-blur-md flex items-center gap-1.5 font-bold border shadow-xs ${
+                  <div className={`absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full text-[11px] backdrop-blur-md flex items-center gap-1.5 font-bold border shadow-xs ${
                     isLight 
                       ? "bg-white/95 text-emerald-800 border-emerald-300/80" 
                       : "bg-emerald-950/90 text-emerald-300 border-emerald-400/50 shadow-[0_0_14px_rgba(16,185,129,0.35)]"
@@ -4029,7 +3900,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
                         </span>
                       </div>
                       <span 
-                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border shadow-xs"
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wider border shadow-xs"
                         style={{
                           backgroundColor: isLight ? "rgba(16, 185, 129, 0.08)" : "rgba(16, 185, 129, 0.15)",
                           borderColor: isLight ? "#A7F3D0" : "rgba(52, 211, 153, 0.3)",
@@ -4132,6 +4003,12 @@ function AuthPage({
   // PDF 4.5 / 27-C1: forgot-password screen; opened directly by the e-mailed /reset-password?token=… link
   const resetToken = typeof window !== "undefined" && window.location.pathname === "/reset-password" ? new URLSearchParams(window.location.search).get("token") || undefined : undefined;
   const [showReset, setShowReset] = useState(Boolean(resetToken));
+  // M9: Escape closes the sign-in / register dialog (keyboard users)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   const { domains } = useDomains();
   const availableFields = useMemo(() => domains.filter(d => d.is_active !== false).map(d => d.name), [domains]);
   const [field, setField] = useState(availableFields[0] || "Finance & Taxation");
@@ -4234,32 +4111,34 @@ function AuthPage({
         let error: any = null;
         let userProfile: any = null;
 
-        // First attempt Supabase Auth
+        // M16: the app's own sign-in first (every account has a public.users row); Supabase Auth only
+        // as a fallback for accounts that exist only there. Before, every app-only sign-in first
+        // made a failing Supabase Auth call (HTTP 400 in the console and logs).
+        let serverMessage: string | null = null;
         try {
-          const supaRes = await supabase.auth.signInWithPassword({
-            email: cleanEmail,
-            password
-          });
-          data = supaRes.data;
-          error = supaRes.error;
-        } catch (err: any) {
-          error = err;
+          const authRes = await mongoDB.authenticateUser(cleanEmail, password);
+          if (authRes && authRes.success) {
+            userProfile = authRes.user;
+          } else if (authRes && (authRes.message || authRes.error)) {
+            // PDF 4.3 / E2: keep the server's answer ("MUST REGISTER FIRST", "Invalid credentials").
+            serverMessage = authRes.message || authRes.error;
+          }
+        } catch (mErr) {
+          console.warn("Backend auth error:", mErr);
         }
 
-        // If Supabase Auth fails, attempt backend / MongoDB authentication (crucial for Admin credentials)
-        if (error) {
+        if (!userProfile) {
           try {
-            const authRes = await mongoDB.authenticateUser(cleanEmail, password);
-            if (authRes && authRes.success) {
-              error = null;
-              userProfile = authRes.user;
-            } else if (authRes && (authRes.message || authRes.error)) {
-              // PDF 4.3 / E2: show the server's answer ("MUST REGISTER FIRST", "Invalid credentials").
-              error = { message: authRes.message || authRes.error };
-            }
-          } catch (mErr) {
-            console.warn("MongoDB fallback auth error:", mErr);
+            const supaRes = await supabase.auth.signInWithPassword({
+              email: cleanEmail,
+              password
+            });
+            data = supaRes.data;
+            error = supaRes.error;
+          } catch (err: any) {
+            error = err;
           }
+          if (error && serverMessage) error = { message: serverMessage };
         }
 
         if (error) {
@@ -4393,7 +4272,8 @@ function AuthPage({
         </div>
 
         <div className="p-6 space-y-5">
-          {/* Navigation Tabs enforcing Registration First */}
+          {/* Navigation Tabs enforcing Registration First (hidden on the reset-password screen, L1) */}
+          {!showReset && (<>
           <div className="flex gap-1.5 p-1 rounded-xl bg-white/[0.04] border border-white/10">
             <button
               onClick={() => setMode("signup")}
@@ -4443,6 +4323,7 @@ function AuthPage({
               })}
             </div>
           </div>
+          </>)}
 
           {showReset ? (
             <PasswordResetPanel token={resetToken} initialEmail={email} onDone={() => { setShowReset(false); setMode("login"); }} />
@@ -4492,6 +4373,7 @@ function AuthPage({
               <input id="app-f19"
                 type="email"
                 required
+                autoFocus
                 autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
