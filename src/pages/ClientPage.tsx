@@ -499,9 +499,10 @@ function ClientPage({
             } catch {}
             return merged;
           });
-        } else if (localList.length > 0) {
-          const cleaned = localList.filter(b => b && b.id && !isClientRoleDeleted(b.id, clientEmailClean) && !b.deletedByClient && ((b.clientEmail || b.client_email || '').toLowerCase().trim() === clientEmailClean || !(b.clientEmail || b.client_email)));
-          setUpcoming(cleaned);
+        } else {
+          // The server has no bookings for this client: keep only bookings made in the last
+          // 2 minutes that may not have reached it yet (was: the whole browser copy, forever).
+          setUpcoming(prev => prev.filter(p => p && p.id && p.created_at && Date.now() - new Date(p.created_at).getTime() < 120000));
         }
       } catch (sbErr) {
         if (localList.length > 0) {
@@ -1073,7 +1074,7 @@ function ClientPage({
         userId: clientProfile?.id,
         userEmail: clientProfile?.email,
         userRole: 'client'
-      }).catch(() => {});
+      }).then((r) => { if (!r?.success) alert(`Could not remove it on the server (${r?.error || 'error'}); it may appear again on another device.`); }).catch(() => {});
     }
 
     setUpcoming(prev => {

@@ -3370,7 +3370,11 @@ app.get('/api/notifications', async (req, res) => {
     const [own, bc] = await Promise.all([ownQ, bcQ]);
     if (own.error) throw own.error;
     if (bc.error) throw bc.error;
-    const rows = [...(own.data || []), ...(bc.data || [])].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    const st = await broadcastState(caller.email, (bc.data || []).map((r) => r.id));
+    const bcRows = (bc.data || [])
+      .filter((r) => !st.clearedBefore || new Date(r.created_at) > new Date(st.clearedBefore))
+      .map((r) => (st.reads.has(r.id) ? { ...r, is_read: true } : r));
+    const rows = [...(own.data || []), ...bcRows].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({ success: true, notifications: rows.map(toAppNotification), serverTime: new Date().toISOString() });
   } catch (err) {
@@ -3435,6 +3439,32 @@ app.post('/api/notifications', rateLimit('notifications', 30, 60_000), async (re
   }
 });
 
+// Broadcasts are one shared row: "read" and "clear all" are kept per user (migration 20261202_06).
+// Before that migration the tables are missing: everything below quietly does nothing.
+const tableMissing = (e) => e && (e.code === 'PGRST205' || e.code === '42P01');
+async function broadcastState(userKey, ids) {
+  const out = { reads: new Set(), clearedBefore: null };
+  const [r, c] = await Promise.all([
+    ids.length ? supabase.from('notification_reads').select('notification_id').eq('user_key', userKey).in('notification_id', ids) : { data: [] },
+    supabase.from('notification_clears').select('cleared_before').eq('user_key', userKey).maybeSingle()
+  ]);
+  if (r.error && !tableMissing(r.error)) throw r.error;
+  if (c.error && !tableMissing(c.error)) throw c.error;
+  for (const x of r.data || []) out.reads.add(x.notification_id);
+  out.clearedBefore = c.data?.cleared_before || null;
+  return out;
+}
+function broadcastsFor(caller) {
+  const targets = caller.role === 'admin' ? ['all', 'landing', 'client', 'expert'] : ['all', caller.role];
+  return supabase.from('notifications').select('id').eq('user_id', '*').in('target', targets);
+}
+async function markBroadcastsRead(userKey, ids) {
+  if (!ids.length) return 0;
+  const { error } = await supabase.from('notification_reads').upsert(ids.map((id) => ({ user_key: userKey, notification_id: id })), { onConflict: 'user_key,notification_id', ignoreDuplicates: true });
+  if (error && !tableMissing(error)) throw error;
+  return error ? 0 : ids.length;
+}
+
 function ownNotifQuery(q, caller, id) {
   const mine = [caller.email, ...caller.ids].map((x) => String(x).toLowerCase()).filter(Boolean);
   if (caller.role === 'admin') mine.push('admin');
@@ -3450,7 +3480,12 @@ app.post(['/api/notifications/mark-read', '/api/notifications/:id/read'], async 
     if (!id) return res.status(400).json({ success: false, error: 'id is required' });
     const { data, error } = await ownNotifQuery(supabase.from('notifications').update({ is_read: true }), caller, id).select('id');
     if (error) throw error;
-    res.json({ success: true, updated: (data || []).length }); // broadcasts keep their read state in the browser
+    let updated = (data || []).length;
+    if (!updated) { // a broadcast: remember "read" for this user
+      const { data: bcRow } = await (UUID_RE.test(id) ? broadcastsFor(caller).eq('id', id) : broadcastsFor(caller).eq('metadata->>client_id', id)).limit(1);
+      if (bcRow?.length) updated = await markBroadcastsRead(caller.email, [bcRow[0].id]);
+    }
+    res.json({ success: true, updated });
   } catch (err) {
     res.status(500).json({ success: false, error: 'Could not update the notification.' });
   }
@@ -3468,7 +3503,9 @@ app.post('/api/notifications/mark-all-read', async (req, res) => {
     if (!caller) return;
     const { data, error } = await ownNotifQuery(supabase.from('notifications').update({ is_read: true }), caller).eq('is_read', false).select('id');
     if (error) throw error;
-    res.json({ success: true, updated: (data || []).length });
+    const { data: bcRows } = await broadcastsFor(caller).order('created_at', { ascending: false }).limit(50);
+    const bcRead = await markBroadcastsRead(caller.email, (bcRows || []).map((r) => r.id));
+    res.json({ success: true, updated: (data || []).length + bcRead });
   } catch (err) {
     res.status(500).json({ success: false, error: 'Could not update notifications.' });
   }
@@ -3479,6 +3516,9 @@ app.post('/api/notifications/clear', async (req, res) => {
     if (!caller) return;
     const { data, error } = await ownNotifQuery(supabase.from('notifications').delete(), caller).select('id');
     if (error) throw error;
+    // broadcasts are shared rows: hide those up to now for this user only
+    const c = await supabase.from('notification_clears').upsert({ user_key: caller.email, cleared_before: new Date().toISOString() }, { onConflict: 'user_key' });
+    if (c.error && !tableMissing(c.error)) throw c.error;
     res.json({ success: true, deleted: (data || []).length });
   } catch (err) {
     res.status(500).json({ success: false, error: 'Could not clear notifications.' });
@@ -3700,7 +3740,7 @@ app.get('/api/bookings', async (req, res) => {
     const bOffset = clampInt(req.query.offset, 0, 0, 100000);
     const cols = bookingPayoutColumnsReady ? COLUMNS.BOOKING + ', expert_payout, payout_transferred, payout_at, deleted_by_client, deleted_by_expert, deleted_by_admin' : COLUMNS.BOOKING;
     let query = supabase.from('bookings').select(cols);
-    const ids = [...caller.ids].map(String).filter((x) => /^[w.@-]{1,100}$/.test(x)).slice(0, 10);
+    const ids = [...caller.ids].map(String).filter((x) => /^[\w.@-]{1,100}$/.test(x)).slice(0, 10);
     if (caller.role === 'admin') {
       if (clientId) query = query.eq('client_id', String(clientId));
       if (clientEmail) query = query.eq('client_email', String(clientEmail).toLowerCase());
@@ -3719,8 +3759,18 @@ app.get('/api/bookings', async (req, res) => {
       return res.status(503).json({ success: false, error: 'Please retry.' });
     }
     if (error) throw error;
+    // "reviewed" comes from the reviews table (was kept only in the client's browser, so the
+    // Rate & Review prompt came back on another device). One review per booking (PDF E6).
+    const rows = data || [];
+    const reviewed = new Set();
+    for (let i = 0; i < rows.length; i += 150) {
+      const { data: rv, error: rvErr } = await supabase.from('reviews').select('session_id').in('session_id', rows.slice(i, i + 150).map((r) => r.id));
+      if (rvErr) break; // reviews table missing: leave the flag off
+      for (const r of rv || []) reviewed.add(r.session_id);
+    }
+    const out = rows.map((r) => (reviewed.has(r.id) ? { ...r, reviewed: true } : r));
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ success: true, data: data || [], bookings: data || [] });
+    res.json({ success: true, data: out, bookings: out });
   } catch (err) {
     console.error('[bookings] list failed:', err.message);
     res.status(500).json({ success: false, error: 'Could not load bookings.' });
@@ -3995,8 +4045,8 @@ function kvAllowed(caller, key) {
 //  - your own keys (subject = your e-mail, one of your ids, or your display name)
 //  - an expert may read client_upcoming_<client e-mail> only for a client they have a booking with
 //  - nothing else (global keys such as app_platform_sessions, other people's queues and wallets)
-const KV_SUBJECT_RE = /^(client_upcoming|client_wallet|client_deleted_sessions|expert_requests|expert_accepted_sessions|expert_declined|expert_deleted_sessions|expert_earnings|expert_wallet|expert_trend|expert_reviews)_(.+)$/;
-const KV_PRIVATE_KINDS = new Set(['client_wallet', 'expert_wallet', 'expert_earnings', 'expert_trend']);
+const KV_SUBJECT_RE = /^(notification_prefs|client_upcoming|client_wallet|client_deleted_sessions|expert_requests|expert_accepted_sessions|expert_declined|expert_deleted_sessions|expert_earnings|expert_wallet|expert_trend|expert_reviews)_(.+)$/;
+const KV_PRIVATE_KINDS = new Set(['client_wallet', 'expert_wallet', 'expert_earnings', 'expert_trend', 'notification_prefs']);
 function kvIsSelf(caller, subject) {
   const s = String(subject).toLowerCase().trim();
   return s === caller.email || [...(caller.ids || [])].some((id) => String(id).toLowerCase() === s) || Boolean(caller.names?.has(s));

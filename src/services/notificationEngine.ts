@@ -560,8 +560,26 @@ class NotificationEngine {
 
   public saveUserPreferences(prefs: UserNotificationPreferences): void {
     try {
-      localStorage.setItem(`app_user_prefs_${prefs.userId}`, JSON.stringify(prefs));
+      localStorage.setItem(`app_user_prefs_${prefs.userId}`, JSON.stringify(prefs)); // display cache
     } catch {}
+    // stored per user in Supabase (kv_settings notification_prefs_<e-mail>, owner-only)
+    if (String(prefs.userId).includes('@')) {
+      fetch('/api/kv', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: `notification_prefs_${String(prefs.userId).toLowerCase()}`, value: prefs }) })
+        .then((r) => { if (!r.ok) alert('Could not save your notification preferences. Please try again.'); })
+        .catch(() => alert('Could not save your notification preferences. Check your connection.'));
+    }
+  }
+
+  /** The user's saved preferences from Supabase (null when none saved yet or not signed in). */
+  public async loadUserPreferences(userId: string): Promise<UserNotificationPreferences | null> {
+    if (!String(userId).includes('@')) return null;
+    try {
+      const r = await fetch(`/api/kv?key=${encodeURIComponent(`notification_prefs_${userId.toLowerCase()}`)}`);
+      const v = r.ok ? (await r.json())?.value : null;
+      if (!v || typeof v !== 'object') return null;
+      try { localStorage.setItem(`app_user_prefs_${userId}`, JSON.stringify(v)); } catch {}
+      return { ...this.getUserPreferences(userId), ...v, userId };
+    } catch { return null; }
   }
 
   // --- Template Interpolation Helper ---

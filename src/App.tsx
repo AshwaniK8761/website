@@ -2858,6 +2858,12 @@ function TeleconsultSimulatorModal({ session, onClose }: { session: any; onClose
    LANDING PAGE (Rich 3D Graphics, Executive Avatars & Interactive Motion)
 ---------------------------------------------------------------- */
 function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, userRole, onLogout, onViewDossier }: { setPage: (p: string) => void; onOpenAuth: (mode: "signup" | "login", role?: string) => void; experts?: ExpertDoc[]; theme?: "dark" | "light"; onToggleTheme?: () => void; userRole?: string | null; onLogout?: () => void; onViewDossier?: (expert: any) => void }) {
+  // Featured reviews come from Supabase (admin "Feature on landing" in the reviews desk); they used
+  // to be read from this browser's localStorage, so visitors never saw them.
+  const [featuredFromServer, setFeaturedFromServer] = useState<any[]>([]);
+  useEffect(() => {
+    fetch("/api/reviews?featured=1").then((r) => r.json()).then((d) => setFeaturedFromServer(Array.isArray(d?.reviews) ? d.reviews : [])).catch(() => {});
+  }, []);
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
   const { domains, selectedDomain: activeCategory, setSelectedDomain: setActiveCategory, getDomainName, refreshDomains } = useDomains();
   const expertiseFields = useMemo(() => domains.filter(d => d.is_active !== false).map(d => d.name), [domains]);
@@ -3979,44 +3985,14 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
         </div>
 
         {(() => {
-          let featuredReviews: any[] = [];
-          try {
-            const raw = localStorage.getItem('app_platform_reviews');
-            if (raw) {
-              const parsed = JSON.parse(raw);
-              if (Array.isArray(parsed)) {
-                featuredReviews = parsed.filter((r: any) => r.featuredOnLanding === true);
-              }
-            }
-          } catch {}
-
+          const featuredReviews: any[] = featuredFromServer;
+          // No invented testimonials: until an admin features a real review, say so.
           if (featuredReviews.length === 0) {
-            featuredReviews = [
-              {
-                id: 'rev-1',
-                clientName: 'Priya Sharma',
-                clientAvatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
-                expertName: 'Sunita Rao',
-                comment: 'Sunita explained our corporate GST exposure clearly without any fluff or expensive law firm rates. We booked her again the exact same week for our valuation audit.',
-                rating: 5
-              },
-              {
-                id: 'rev-3',
-                clientName: 'InfraCorp Logistics',
-                clientAvatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&auto=format&fit=crop&q=80',
-                expertName: 'Ravi Subramaniam',
-                comment: 'Advised on our board compliance and contract arbitration. Resolved an outstanding vendor dispute cleanly in two sessions.',
-                rating: 5
-              },
-              {
-                id: 'rev-4',
-                clientName: 'Apex Healthtech',
-                clientAvatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=100&auto=format&fit=crop&q=80',
-                expertName: 'Anjali Menon',
-                comment: 'Helped our engineering leadership structure our algorithmic IP and curriculum licensing model with incredible clarity.',
-                rating: 5
-              }
-            ];
+            return (
+              <p className={`text-center text-sm ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                Reviews from verified clients will appear here once sessions are rated.
+              </p>
+            );
           }
 
           // Dynamic grid layout based on number of cards to guarantee symmetry

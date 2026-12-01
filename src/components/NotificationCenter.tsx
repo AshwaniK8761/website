@@ -114,6 +114,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   useEffect(() => {
     if (recipientId || role) {
       setPrefs(notificationEngine.getUserPreferences(recipientId || role || 'guest'));
+      if (recipientId) notificationEngine.loadUserPreferences(recipientId).then((p) => { if (p) setPrefs(p); });
     }
   }, [recipientId, role]);
 

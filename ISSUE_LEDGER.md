@@ -12,7 +12,17 @@ The regression runner is `regress.sh`, kept in the test harness (session scratch
 | ID | Title | Status | Commit | Evidence | Note |
 |---|---|---|---|---|---|
 | H7 | Notification rules/templates/settings/logs/schedules in one browser | FIXED AND VERIFIED (locally) | Part 1 | `test_notif_jobs` 10/10, `test_notif_admin` 17/17; browser: legacy import, toggle saved, full wipe + re-login shows same state | Live: migration 05 + pg_cron needed |
-| M17 | Flaky test dates | FIXED AND VERIFIED (locally) | harness only | `freeDay.mjs`: p2/p7/p9/c3/micro/loadtest pick the first free day | Test harness, not app code |
+| M17 | Flaky test dates | FIXED AND VERIFIED (locally) | harness only | `freeDay.mjs`: p2/p7/p9/c3/micro/loadtest/crud pick the first free day | Test harness, not app code |
+| P2-a | Session Ops merged bookings from other users' localStorage, local paid-out list, local delete list | FIXED AND VERIFIED (locally) | Part 2 | Browser: wipe + re-login; desk = server (34 completed, 33 Disburse = 34 − 1 paid) | `admin_paid_out_sessions` / `admin_deleted_sessions` no longer used; delete is server-first |
+| P2-b | Broadcast read / "clear all" kept per browser | FIXED AND VERIFIED (locally) | Part 2 | `test_part2` (A read ≠ B; A clear hides only for A; newer still arrives) | Migration 06 |
+| P2-c | "Reviewed" flag only in the client's browser | FIXED AND VERIFIED (locally) | Part 2 | `test_part2`: flag from the reviews table | — |
+| P2-d | Notification preferences only in the browser | FIXED AND VERIFIED (locally) | Part 2 | `test_part2`: owner read/write; others 403 | kv `notification_prefs_<e-mail>` |
+| P2-e | Landing featured reviews read from the admin's browser | FIXED AND VERIFIED (locally) | Part 2 | `/api/reviews?featured=1` | — |
+| P2-f | Client list showed stale local bookings when the server had none | FIXED AND VERIFIED (locally) | Part 2 | Browser: wipe + re-login identical (₹12,000, 20 sessions) | — |
+| N1 (new) | `GET /api/bookings` id filter regex lost its backslash (pre-existing) | FIXED AND VERIFIED (locally) | Part 2 | `test_part2`: booking found by client_id | — |
+| N2 (new) | Admin Session Ops loaded only the newest 200 bookings | FIXED AND VERIFIED (locally) | Part 2 | 18 → 34 completed shown (server: 34) | Pages up to 5,000 (shortcut noted in code) |
+| N3 (new) | Landing showed 3 invented testimonials | FIXED AND VERIFIED (locally) | Part 2 | Honest empty state until a real review is featured | — |
+| N4 (new) | `deleteBooking()` reported success even when nothing was saved | FIXED AND VERIFIED (locally) | Part 2 | Code path; admin delete is server-first; portals alert on failure | Client and expert still hide the row on that device |
 
 ## Regression runs
 
@@ -20,3 +30,4 @@ The regression runner is `regress.sh`, kept in the test harness (session scratch
 |---|---|---|---|---|---|
 | p0 (before Part 1) | 254/254 | 5/5 | 720/720 | correct | baseline recorded (17 checks) |
 | p1 (after Part 1) | 281/281 | 5/5 | 720/720 | correct | IDENTICAL |
+| p2 (after Part 2) | 296/296 | 5/5 | 720/720 (after the crud date fix) | correct | IDENTICAL |

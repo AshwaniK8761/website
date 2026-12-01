@@ -1197,32 +1197,13 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     return [];
   });
 
-  // Persistent ledger of sessions whose payout was disbursed (key "admin_paid_out_sessions",
-  // synced through the KV store like "admin_deleted_sessions"). The session rows themselves are
-  // rebuilt from bookings and realtime updates, which dropped the payoutTransferred flag and left
-  // the "Disburse Payout" button active after paying.
-  const readPaidOutSessionIds = (): Set<string> => {
-    try {
-      const raw = localStorage.getItem("admin_paid_out_sessions");
-      const parsed = raw ? JSON.parse(raw) : [];
-      return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
-    } catch {
-      return new Set();
-    }
-  };
-  const isSessionPaidOut = (s: any): boolean => Boolean(s?.payoutTransferred) || readPaidOutSessionIds().has(String(s?.id));
-  const markSessionPaidOut = (sessId: string) => {
-    const ids = readPaidOutSessionIds();
-    ids.add(String(sessId));
-    const list = Array.from(ids);
-    try { localStorage.setItem("admin_paid_out_sessions", JSON.stringify(list)); } catch {}
-    mongoDB.syncKv("admin_paid_out_sessions", list);
-  };
+  // Paid-out state comes from the booking itself (payout_transferred, set by the server on
+  // Disburse). The old browser-only list "admin_paid_out_sessions" is no longer used.
+  const isSessionPaidOut = (s: any): boolean => Boolean(s?.payoutTransferred);
 
   const syncPlatformSessions = (updated: any[]) => {
     setPlatformSessions(updated);
-    localStorage.setItem("app_platform_sessions", JSON.stringify(updated));
-    mongoDB.syncKv("app_platform_sessions", updated);
+    localStorage.setItem("app_platform_sessions", JSON.stringify(updated)); // display cache only
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("app_platform_sessions_updated", { detail: updated }));
       window.dispatchEvent(new Event("storage"));
@@ -1343,185 +1324,8 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
             if (s && s.id && !deletedIds.has(s.id)) map.set(s.id, s); 
           });
 
-          // Scan client_upcoming_* keys
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (key && key.startsWith("client_upcoming_")) {
-              const raw = localStorage.getItem(key);
-              if (raw) {
-                try {
-                  const arr = JSON.parse(raw);
-                  if (Array.isArray(arr)) {
-                    arr.forEach((b: any) => {
-                      if (b && b.id && !deletedIds.has(b.id)) {
-                        if (b.status?.toLowerCase().includes("decline") || b.status?.toLowerCase().includes("reject")) {
-                          if (map.has(b.id)) {
-                            map.set(b.id, {
-                              ...map.get(b.id),
-                              status: "Rejected",
-                              completed: false,
-                              isLive: false
-                            });
-                          }
-                          return;
-                        }
-
-                        const isDone = b.completed === true || b.status?.toLowerCase().includes("complete");
-                        const isLiveSession = !isDone && (b.status?.toLowerCase().includes("live") || b.status?.toLowerCase().includes("meet link sent") || (b.meetUrl && (b.when?.toLowerCase().includes("today") || b.when?.toLowerCase().includes("now"))));
-                        const clientName = b.client || b.clientName || "Client ABC";
-                        const clientEmail = b.clientEmail || "";
-                        const expertName = b.expert || b.expertName || "Senior Expert";
-                        const expertEmail = b.expertEmail || "";
-
-                        if (map.has(b.id)) {
-                          const exist = map.get(b.id);
-                          const existSt = (exist.status || '').toLowerCase().trim();
-                          const incomingSt = (b.status || '').toLowerCase().trim();
-                          const existIsDecided = existSt.includes('accept') || existSt.includes('confirm') || existSt.includes('reject') || existSt.includes('decline') || existSt.includes('complete');
-                          const incomingIsPending = incomingSt.includes('pending') || incomingSt === 'pending';
-                          const finalStatus = (existIsDecided && incomingIsPending) ? exist.status : (b.status || exist.status);
-
-                          map.set(b.id, {
-                            ...exist,
-                            ...b,
-                            status: finalStatus,
-                            client: clientName !== "Corporate Client" ? clientName : (exist.client || clientName),
-                            clientEmail: clientEmail || exist.clientEmail,
-                            expert: expertName !== "Senior Advisor" ? expertName : (exist.expert || expertName),
-                            expertEmail: expertEmail || exist.expertEmail,
-                            completed: isDone || exist.completed,
-                            reviewed: b.reviewed === true || exist.reviewed,
-                            meetUrl: b.meetUrl && b.meetUrl.trim() !== "" ? b.meetUrl : (exist.meetUrl || ""),
-                            meetCode: b.meetCode || exist.meetCode || "",
-                            isLive: isLiveSession || exist.isLive
-                          });
-                        } else {
-                          map.set(b.id, {
-                            id: b.id,
-                            client: clientName,
-                            clientEmail: clientEmail,
-                            expert: expertName,
-                            expertEmail: expertEmail,
-                            topic: b.topic || "Executive Advisory Consultation",
-                            when: b.when || b.date || "Scheduled Time",
-                            type: b.type || b.serviceType || "Hourly Consultation",
-                            rate: b.rate || b.price || 600,
-                            payout: b.payout || (b.rate ? Math.round(b.rate * 0.85) : 500),
-                            status: b.status || (isDone ? "Completed" : "Confirmed"),
-                            isLive: isLiveSession,
-                            completed: isDone,
-                            completedAt: b.completedAt || (isDone ? new Date().toISOString() : ""),
-                            meetUrl: b.meetUrl || "",
-                            meetCode: b.meetCode || "",
-                            reviewed: b.reviewed === true,
-                            payoutTransferred: b.payoutTransferred === true // only the server ledger says a session was paid
-                          });
-                        }
-                      }
-                    });
-                  }
-                } catch {}
-              }
-            }
-          }
-
-          // Scan expert_accepted_sessions_* keys
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (key && key.startsWith("expert_accepted_sessions_")) {
-              const raw = localStorage.getItem(key);
-              if (raw) {
-                try {
-                  const arr = JSON.parse(raw);
-                  if (Array.isArray(arr)) {
-                    arr.forEach((s: any) => {
-                      if (s && s.id && !deletedIds.has(s.id)) {
-                        const isDone = s.completed === true || s.status?.toLowerCase().includes("complete");
-                        const isLiveSession = !isDone && (s.status?.toLowerCase().includes("live") || (s.meetUrl && (s.when?.toLowerCase().includes("today") || s.when?.toLowerCase().includes("now"))));
-                        
-                        if (map.has(s.id)) {
-                          const exist = map.get(s.id);
-                          map.set(s.id, {
-                            ...exist,
-                            ...s,
-                            client: s.client && s.client !== "Corporate Client" ? s.client : (exist.client || s.client || "Client ABC"),
-                            clientEmail: s.clientEmail || exist.clientEmail || "",
-                            expert: s.expert && s.expert !== "Senior Advisor" ? s.expert : (exist.expert || s.expert || "Senior Expert"),
-                            expertEmail: s.expertEmail || exist.expertEmail || "",
-                            completed: isDone || exist.completed,
-                            meetUrl: s.meetUrl && s.meetUrl.trim() !== "" ? s.meetUrl : (exist.meetUrl || ""),
-                            meetCode: s.meetCode || exist.meetCode || ""
-                          });
-                        } else {
-                          map.set(s.id, {
-                            id: s.id,
-                            client: s.client || "Client ABC",
-                            clientEmail: s.clientEmail || "",
-                            expert: s.expert || "Senior Expert",
-                            expertEmail: s.expertEmail || "",
-                            topic: s.topic || "Executive Advisory Consultation",
-                            when: s.when || "Scheduled Time",
-                            type: s.type || "Hourly Consultation",
-                            rate: s.rate || (s.payout ? Math.round(s.payout * 1.25) : 750),
-                            payout: s.payout || (s.rate ? Math.round(s.rate * 0.85) : 0),
-                            status: s.status || (isDone ? "Completed" : "Confirmed — Meet Link Ready"),
-                            isLive: isLiveSession,
-                            completed: isDone,
-                            completedAt: s.completedAt || "",
-                            meetUrl: s.meetUrl || "",
-                            meetCode: s.meetCode || "",
-                            reviewed: s.reviewed === true,
-                            payoutTransferred: s.payoutTransferred === true
-                          });
-                        }
-                      }
-                    });
-                  }
-                } catch {}
-              }
-            }
-          }
-
-          // Scan expert_requests_* keys for incoming/pending requests
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (key && key.startsWith("expert_requests_")) {
-              const raw = localStorage.getItem(key);
-              if (raw) {
-                try {
-                  const arr = JSON.parse(raw);
-                  if (Array.isArray(arr)) {
-                    arr.forEach((r: any) => {
-                      if (r && r.id && !deletedIds.has(r.id)) {
-                        if (!map.has(r.id)) {
-                          map.set(r.id, {
-                            id: r.id,
-                            client: r.client || "Client ABC",
-                            clientEmail: r.clientEmail || "",
-                            expert: r.expert || "Senior Expert",
-                            expertEmail: r.expertEmail || "",
-                            topic: r.topic || "Executive Advisory Consultation",
-                            when: r.when || "Scheduled Time",
-                            type: r.type || "Hourly Consultation",
-                            rate: r.rate || 600,
-                            payout: Math.round((r.rate || 600) * 0.85),
-                            status: r.status || "Pending Expert Acceptance",
-                            isLive: false,
-                            completed: false,
-                            completedAt: "",
-                            meetUrl: "",
-                            meetCode: "",
-                            reviewed: false,
-                            payoutTransferred: false
-                          });
-                        }
-                      }
-                    });
-                  }
-                } catch {}
-              }
-            }
-          }
+          // (Bookings are no longer merged in from other users' localStorage keys: Session Ops shows
+          //  only what the server returns, plus realtime updates.)
 
           const merged = Array.from(map.values()).filter(s => s && s.id && !deletedIds.has(s.id));
           localStorage.setItem("app_platform_sessions", JSON.stringify(merged));
@@ -1767,25 +1571,21 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   };
 
   // Action: Admin deletes session (Soft delete for Admin Portal only)
-  const handleDeleteSession = (sessId: string) => {
+  const handleDeleteSession = async (sessId: string) => {
     const target = platformSessions.find(s => s.id === sessId);
     if (!confirm(`Are you sure you want to delete session "${target?.topic || sessId}"? This will remove it from all active records.`)) {
       return;
     }
 
-    try {
-      const savedAdmin = localStorage.getItem("admin_deleted_sessions");
-      const existingAdmin = savedAdmin ? JSON.parse(savedAdmin) : [];
-      const nextAdmin = Array.from(new Set([...existingAdmin, sessId]));
-      localStorage.setItem("admin_deleted_sessions", JSON.stringify(nextAdmin));
-      mongoDB.syncKv("admin_deleted_sessions", nextAdmin);
-    } catch {}
-
-    recordRoleDeleted(sessId, 'admin');
+    // Server first (bookings.deleted_by_admin); the row is hidden here only once that succeeded.
+    const res = await deleteBooking(sessId, { userRole: 'admin' }).catch(() => ({ success: false, error: 'network error' }));
+    if (!res?.success) {
+      alert(`Could not delete the session: ${res?.error || 'server error'}. Nothing was changed.`);
+      return;
+    }
 
     const updated = platformSessions.filter(s => s.id !== sessId);
     syncPlatformSessions(updated);
-    deleteBooking(sessId, { userRole: 'admin' }).catch(() => {});
 
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("mongo_kv_updated", { detail: { key: "app_platform_sessions" } }));
@@ -1822,7 +1622,6 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       alert("❌ Payout failed: network error. Nothing was credited.");
       return;
     }
-    markSessionPaidOut(sessId);
     syncPlatformSessions(platformSessions.map(s => (s.id === sessId ? { ...s, payoutTransferred: true } : s)));
     confetti({ particleCount: 60, spread: 60, origin: { y: 0.5 } });
     alert(result.credited

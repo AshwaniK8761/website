@@ -1928,7 +1928,7 @@ function ExpertPage({
         userId: expertProfile?.id,
         userEmail: expertProfile?.email,
         userRole: 'expert'
-      }).catch(() => {});
+      }).then((r) => { if (!r?.success) alert(`Could not remove it on the server (${r?.error || 'error'}); it may appear again on another device.`); }).catch(() => {});
     }
 
     // 2. Remove from active acceptedSessions state
@@ -2008,7 +2008,7 @@ function ExpertPage({
         userId: expertProfile?.id,
         userEmail: expertProfile?.email,
         userRole: 'expert'
-      }).catch(() => {});
+      }).then((r) => { if (!r?.success) alert(`Could not remove it on the server (${r?.error || 'error'}); it may appear again on another device.`); }).catch(() => {});
     }
 
     const updatedRequests = requests.filter(item => item.id !== reqId);
