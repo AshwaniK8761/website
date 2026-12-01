@@ -19,7 +19,10 @@ export const CANONICAL_DOMAINS = [
   { name: 'Teaching & Academia', slug: 'teaching-academia', color: '#3B82F6', sort_order: 8 }
 ];
 
+// db.json mirror: LOCAL DEVELOPMENT ONLY (L8: on Vercel every write logged EROFS).
+const DEV_DB_JSON = !process.env.VERCEL && process.env.NODE_ENV !== 'production';
 function readDb() {
+  if (!DEV_DB_JSON) return { experts: [], kv: {} };
   try {
     if (fs.existsSync(DB_PATH)) {
       return JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
@@ -29,6 +32,7 @@ function readDb() {
 }
 
 function writeDb(data) {
+  if (!DEV_DB_JSON) return;
   try {
     fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2), 'utf8');
   } catch (err) {

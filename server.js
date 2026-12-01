@@ -618,8 +618,12 @@ app.get('/api/admin/pending-verifications', async (req, res) => {
   }
 });
 
-// Helper: Read and Write db.json
+// Helper: Read and Write db.json: LOCAL DEVELOPMENT ONLY. Production (Vercel / NODE_ENV=production)
+// never reads it (it is not deployed: .vercelignore) and refuses to write it, so nothing can
+// silently "save" to a read-only file instead of Supabase.
+const DEV_DB_JSON = !process.env.VERCEL && process.env.NODE_ENV !== 'production';
 function readDb() {
+  if (!DEV_DB_JSON) return {};
   const dbPath = path.resolve(__dirname, 'db.json');
   if (fs.existsSync(dbPath)) {
     try {
@@ -630,6 +634,7 @@ function readDb() {
 }
 
 function writeDb(data) {
+  if (!DEV_DB_JSON) throw new Error('db.json is not used in production (Supabase is the only store)');
   const dbPath = path.resolve(__dirname, 'db.json');
   fs.writeFileSync(dbPath, JSON.stringify(data, null, 2), 'utf-8');
 }
@@ -2245,17 +2250,6 @@ async function findExpertForReview(expertId, expertEmail) {
 /** Same balance the client portal shows (GET /api/wallet): the ledger only (no db.json KV value). */
 const resolveWalletBalance = (email, userId) => getWalletBalance(email, userId);
 
-function mirrorExpertWalletToDbJson(expertEmail, amount) {
-  try {
-    const key = `expert_wallet_${String(expertEmail || '').toLowerCase().trim()}`;
-    const db = readDb();
-    if (!db.kv) db.kv = {};
-    db.kv[key] = String((Number(db.kv[key]) || 0) + (Number(amount) || 0));
-    writeDb(db);
-  } catch {
-    /* read-only filesystem (Vercel) — wallet_transactions is the source of truth */
-  }
-}
 
 /** API shape: snake_case columns + camelCase copies (+ the dev field names expertCharge / platformCharge). */
 function toClientReview(row) {
@@ -2548,7 +2542,6 @@ app.post('/api/project-reviews/request', withProjectReviewLock(async (req, res) 
       await supabase.from('project_reviews').delete().eq('project_review_id', projectReviewId);
       throw walletErr;
     }
-    mirrorWalletBalanceToDbJson(clientEmail, wallet.balance);
 
     res.json({ success: true, projectReview: toClientReview(inserted), clientWalletBalance: wallet.balance });
   } catch (err) {
@@ -2600,7 +2593,6 @@ app.post('/api/project-reviews/:id/respond', withProjectReviewLock(async (req, r
             related_project_review_id: row.project_review_id
           });
           clientWalletBalance = refund.balance;
-          mirrorWalletBalanceToDbJson(row.client_email, refund.balance);
         }
         patch.payment_status = 'Refunded';
         timeline.push({
@@ -2708,7 +2700,6 @@ app.post('/api/project-reviews/:id/pay', withProjectReviewLock(async (req, res) 
         related_project_review_id: row.project_review_id
       });
       clientWalletBalance = debit.balance;
-      mirrorWalletBalanceToDbJson(row.client_email, debit.balance);
     }
 
     const timeline = prList(row.activity_timeline);
@@ -3105,7 +3096,6 @@ app.post('/api/project-reviews/:id/complete-review', withProjectReviewLock(async
           related_booking_id: null,
           related_project_review_id: row.project_review_id
         });
-        mirrorExpertWalletToDbJson(row.expert_email, earning);
       }
       patch.expert_earning_status = 'EarningReleased';
       patch.expert_wallet_tx_id = payoutTxId;
@@ -3202,9 +3192,9 @@ app.get('/api/platform-settings', async (req, res) => {
     res.json({ success: true, config, platformCharge: config });
   } catch (err) {
     try {
-      const dbPath = path.resolve(__dirname, 'db.json');
-      const db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));
-      const config = db.platformCharge || { feeType: 'fixed', feeValue: 200, currency: 'INR' };
+      const db = readDb(); // local development only (empty in production)
+      if (!db.platformCharge) throw err;
+      const config = db.platformCharge;
       res.json({ success: true, config, platformCharge: config });
     } catch {
       res.status(500).json({ success: false, error: err.message });
@@ -3657,73 +3647,6 @@ app.post('/api/admin/scheduled-notifications/:id/cancel', async (req, res) => {
 // BOOKINGS ENDPOINTS
 // ============================================================
 
-// Helper to retrieve and filter bookings from db.json
-function getBookingsFromDb(dbObj, filters) {
-  let list = [];
-  if (Array.isArray(dbObj.bookings) && dbObj.bookings.length > 0) {
-    list = dbObj.bookings;
-  } else if (Array.isArray(dbObj.kv?.app_platform_sessions) && dbObj.kv.app_platform_sessions.length > 0) {
-    list = dbObj.kv.app_platform_sessions;
-  }
-
-  const cEmail = (filters.clientEmail || '').toLowerCase().trim();
-  const cId = String(filters.clientId || '').trim();
-  const eEmail = (filters.expertEmail || '').toLowerCase().trim();
-  const eId = String(filters.expertId || '').trim();
-  const st = (filters.status || '').toLowerCase().trim();
-  const softDeletes = dbObj.bookingSoftDeletes || {};
-
-  return list.filter(b => {
-    if (!b || !b.id) return false;
-    const bClientEmail = (b.client_email || b.clientEmail || '').toLowerCase().trim();
-    const bClientId = String(b.client_id || b.clientId || '').trim();
-    const bExpertEmail = (b.expert_email || b.expertEmail || '').toLowerCase().trim();
-    const bExpertId = String(b.expert_id || b.expertId || '').trim();
-    const bStatus = (b.status || '').toLowerCase().trim();
-
-    if (cEmail && cId) {
-      if (bClientEmail !== cEmail && bClientId !== cId) return false;
-    } else if (cEmail) {
-      if (bClientEmail !== cEmail) return false;
-    } else if (cId) {
-      if (bClientId !== cId) return false;
-    }
-
-    if (eEmail && eId) {
-      if (bExpertEmail !== eEmail && bExpertId !== eId) return false;
-    } else if (eEmail) {
-      if (bExpertEmail !== eEmail) return false;
-    } else if (eId) {
-      if (bExpertId !== eId) return false;
-    }
-
-    if (st && !bStatus.includes(st)) {
-      return false;
-    }
-
-    const sd = softDeletes[b.id] || {};
-    const delByClient = b.deleted_by_client === true || b.deletedByClient === true || sd.client === true;
-    const delByExpert = b.deleted_by_expert === true || b.deletedByExpert === true || sd.expert === true;
-    const delByAdmin = b.deleted_by_admin === true || b.deletedByAdmin === true || sd.admin === true;
-
-    if (filters.role === 'client' && delByClient) return false;
-    if (filters.role === 'expert' && delByExpert) return false;
-    if (filters.role === 'admin' && delByAdmin) return false;
-
-    return true;
-  }).map(b => {
-    const sd = softDeletes[b.id] || {};
-    return {
-      ...b,
-      deleted_by_client: b.deleted_by_client === true || b.deletedByClient === true || sd.client === true,
-      deleted_by_expert: b.deleted_by_expert === true || b.deletedByExpert === true || sd.expert === true,
-      deleted_by_admin: b.deleted_by_admin === true || b.deletedByAdmin === true || sd.admin === true,
-      deletedByClient: b.deleted_by_client === true || b.deletedByClient === true || sd.client === true,
-      deletedByExpert: b.deleted_by_expert === true || b.deletedByExpert === true || sd.expert === true,
-      deletedByAdmin: b.deleted_by_admin === true || b.deletedByAdmin === true || sd.admin === true
-    };
-  });
-}
 
 // Get Bookings
 app.get('/api/bookings', async (req, res) => {
@@ -4142,16 +4065,6 @@ app.post('/api/kv', rateLimit('kv', 120, 60_000), async (req, res) => {
 // - The db.json mirror is best-effort only: on Vercel the disk is read-only, and a failure there
 //   must NOT turn a successful payment into an error (which made users retry → double charge).
 // ============================================================
-function mirrorWalletBalanceToDbJson(cleanEmail, balance) {
-  try {
-    const db = readDb();
-    if (!db.kv) db.kv = {};
-    db.kv[`client_wallet_${cleanEmail}`] = String(balance);
-    writeDb(db);
-  } catch {
-    /* read-only filesystem (Vercel) — Supabase is the source of truth */
-  }
-}
 
 app.get('/api/wallet', async (req, res) => {
   try {

@@ -40,3 +40,6 @@ archive/
 db.json.backup
 error.md
 *.exe
+
+# Local-only files with personal data (never commit / deploy)
+private/
