@@ -76,6 +76,8 @@ const INITIAL_NOTIFICATIONS: AppNotification[] = [
 
 let isFetching = false;
 
+const clearedKey = (role?: string, recipientId?: string) => `app_notifications_cleared_${(role || '').toLowerCase()}_${(recipientId || '').toLowerCase()}`;
+
 export const notificationService = {
   getLocal(): AppNotification[] {
     try {
@@ -143,7 +145,10 @@ export const notificationService = {
   },
 
   getForUser(role?: string, recipientId?: string): AppNotification[] {
-    const all = this.getAll(role, recipientId);
+    // "Clear all" also hides shared broadcasts for this user (they are one row for everyone on
+    // the server, so they cannot be deleted per user) — PDF 19.1: list empty after Clear all.
+    const clearedAt = Number(localStorage.getItem(clearedKey(role, recipientId)) || 0);
+    const all = this.getAll(role, recipientId).filter((n) => !clearedAt || new Date(n.createdAt || n.timestamp).getTime() > clearedAt);
     const normalizedRole = (role || '').toLowerCase().trim();
     const normalizedRecipient = (recipientId || '').toLowerCase().trim();
 
@@ -353,6 +358,7 @@ export const notificationService = {
 
     const remaining = all.filter((n) => !userIds.has(n.id));
     try {
+      localStorage.setItem(clearedKey(role, recipientId), String(Date.now()));
       localStorage.setItem(STORAGE_KEY, JSON.stringify(remaining));
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent(NOTIFICATION_EVENT_NAME, { detail: { action: 'clear' } }));
