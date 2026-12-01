@@ -1969,6 +1969,7 @@ function ClientPage({
                   <span className={`absolute left-3.5 top-2.5 text-base font-bold ${isLight ? "text-amber-600" : "text-amber-400"}`}>₹</span>
                   <input
                     type="number"
+                    aria-label="Deposit amount in rupees"
                     min={100}
                     max={100000}
                     value={topupAmt}
@@ -2044,6 +2045,7 @@ function ClientPage({
                 </label>
                 <input
                   type="text"
+                  aria-label="UPI ID"
                   value={customUpiId}
                   onChange={(e) => setCustomUpiId(e.target.value)}
                   placeholder="e.g. mobile@ybl / username@upi"

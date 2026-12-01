@@ -10,6 +10,7 @@ import {
   UserNotificationPreferences 
 } from '../types';
 import { notificationService, NOTIFICATION_EVENT_NAME } from './notificationService';
+import { getSessionToken } from '../lib/apiAuth';
 
 export const NOTIFICATION_ENGINE_UPDATED = 'app_platform_notification_engine_updated';
 
@@ -392,6 +393,8 @@ class NotificationEngine {
   /** Loads the admin's rules/templates/settings once per page (retried after a failed / signed-out try). */
   public ensureConfig(): Promise<boolean> {
     if (typeof window === 'undefined') return Promise.resolve(false);
+    // signed-out visitors use the built-in defaults (the endpoint needs a session: no 401 noise)
+    if (!getSessionToken() && !localStorage.getItem('admin_session_token')) return Promise.resolve(false);
     if (!this.configLoad) {
       this.configLoad = fetch('/api/notification-config').then(async (r) => {
         if (!r.ok) throw new Error(String(r.status));
@@ -572,7 +575,7 @@ class NotificationEngine {
 
   /** The user's saved preferences from Supabase (null when none saved yet or not signed in). */
   public async loadUserPreferences(userId: string): Promise<UserNotificationPreferences | null> {
-    if (!String(userId).includes('@')) return null;
+    if (!String(userId).includes('@') || !getSessionToken()) return null; // signed in only
     try {
       const r = await fetch(`/api/kv?key=${encodeURIComponent(`notification_prefs_${userId.toLowerCase()}`)}`);
       const v = r.ok ? (await r.json())?.value : null;
