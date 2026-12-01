@@ -3720,8 +3720,9 @@ app.get('/api/bookings', async (req, res) => {
     // Rate & Review prompt came back on another device). One review per booking (PDF E6).
     const rows = data || [];
     const reviewed = new Set();
-    for (let i = 0; i < rows.length; i += 150) {
-      const { data: rv, error: rvErr } = await supabase.from('reviews').select('session_id').in('session_id', rows.slice(i, i + 150).map((r) => r.id));
+    const done = rows.filter((r) => r.status === 'completed'); // only a completed session can be rated
+    for (let i = 0; i < done.length; i += 150) {
+      const { data: rv, error: rvErr } = await supabase.from('reviews').select('session_id').in('session_id', done.slice(i, i + 150).map((r) => r.id));
       if (rvErr) break; // reviews table missing: leave the flag off
       for (const r of rv || []) reviewed.add(r.session_id);
     }

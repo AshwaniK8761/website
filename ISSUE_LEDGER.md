@@ -42,6 +42,9 @@ The regression runner is `regress.sh`, kept in the test harness (session scratch
 | L4 | Third-party media | NOT FIXED (needs owner action) | — | Hosts and steps in `docs/OPERATIONS.md` §6 | — |
 | H8 | No monitoring | NOT FIXED (needs owner action) | — | `/api/health` gives 503 on DB/money problems; setup steps in `docs/OPERATIONS.md` §1 | Needs an uptime-service account |
 | H9 | Restore never tested | NOT FIXED (needs owner action) | — | Drill steps in `docs/OPERATIONS.md` §2 | Needs live backup |
+| P5-a | Domain counts still a linear scan of experts | FIXED AND VERIFIED (locally) | Part 5 | Migration 07: trigger-kept tally (18 rows for 2,015 experts); equivalent to the old function after insert / update / rename / delete on both stand-ins; 3.4–4.0 ms → 0.5–0.66 ms | Live NOT VERIFIED |
+| P5-b | Notifications not partitioned | FIXED, NOT VERIFIED ON LIVE (ready, deliberately not applied) | Part 5 | Migration 08: apply / re-apply / rollback / re-apply on both stand-ins; 200,105 rows kept; full regression passes ON the partitioned table; rollback keeps rows written meanwhile | Apply only past ~5M rows / ~2 GB |
+| P5-c | `GET /api/bookings` extra review lookup (from Part 2) | FIXED AND VERIFIED (locally) | Part 5 | Lookup limited to completed bookings; `test_part2` 15/15 | — |
 | N4 (new) | `deleteBooking()` reported success even when nothing was saved | FIXED AND VERIFIED (locally) | Part 2 | Code path; admin delete is server-first; portals alert on failure | Client and expert still hide the row on that device |
 
 ## Regression runs
@@ -52,4 +55,6 @@ The regression runner is `regress.sh`, kept in the test harness (session scratch
 | p1 (after Part 1) | 281/281 | 5/5 | 720/720 | correct | IDENTICAL |
 | p2 (after Part 2) | 296/296 | 5/5 | 720/720 (after the crud date fix) | correct | IDENTICAL |
 | p3 (after Part 3) | 296/296 | 7/7 (2 new db.json checks) | 720/720 | correct | IDENTICAL |
+| p5-partitioned (notifications partitioned) | 296/296 | 7/7 | 720/720 | correct | IDENTICAL |
+| p5 (after Part 5, partitioning rolled back) | 296/296 | 7/7 | 720/720 | correct | IDENTICAL |
 | p4 (after Part 4) | 296/296 (+ `ratelimit_check` 2/2 run separately) | 7/7 | 720/720 | correct | IDENTICAL |
