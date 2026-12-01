@@ -45,6 +45,9 @@ The regression runner is `regress.sh`, kept in the test harness (session scratch
 | P5-a | Domain counts still a linear scan of experts | FIXED AND VERIFIED (locally) | Part 5 | Migration 07: trigger-kept tally (18 rows for 2,015 experts); equivalent to the old function after insert / update / rename / delete on both stand-ins; 3.4–4.0 ms → 0.5–0.66 ms | Live NOT VERIFIED |
 | P5-b | Notifications not partitioned | FIXED, NOT VERIFIED ON LIVE (ready, deliberately not applied) | Part 5 | Migration 08: apply / re-apply / rollback / re-apply on both stand-ins; 200,105 rows kept; full regression passes ON the partitioned table; rollback keeps rows written meanwhile | Apply only past ~5M rows / ~2 GB |
 | P5-c | `GET /api/bookings` extra review lookup (from Part 2) | FIXED AND VERIFIED (locally) | Part 5 | Lookup limited to completed bookings; `test_part2` 15/15 | — |
+| N6 (new) | Withdraw message claims a real NEFT/UPI transfer (payout is simulated) | DEFERRED BY OWNER: PAYMENTS | — | Browser, Part 7 | Payment flow: not changed |
+| N7 (new) | 401 on every public page (caused by Parts 1–2) | FIXED AND VERIFIED (locally) | Part 7 | Signed-out landing / About / Blogs / login: 0 console errors | — |
+| N8 (new) | Wallet modal inputs without accessible names | FIXED AND VERIFIED (locally) | Part 7 | `aria-label` only | No payment behaviour change |
 | N4 (new) | `deleteBooking()` reported success even when nothing was saved | FIXED AND VERIFIED (locally) | Part 2 | Code path; admin delete is server-first; portals alert on failure | Client and expert still hide the row on that device |
 
 ## Regression runs
@@ -57,4 +60,7 @@ The regression runner is `regress.sh`, kept in the test harness (session scratch
 | p3 (after Part 3) | 296/296 | 7/7 (2 new db.json checks) | 720/720 | correct | IDENTICAL |
 | p5-partitioned (notifications partitioned) | 296/296 | 7/7 | 720/720 | correct | IDENTICAL |
 | p5 (after Part 5, partitioning rolled back) | 296/296 | 7/7 | 720/720 | correct | IDENTICAL |
+| final (after Part 7) | 296/296 (+ `ratelimit_check` 2/2, `notif_jobs` 10/10) | 7/7 | 720/720 | correct | IDENTICAL |
 | p4 (after Part 4) | 296/296 (+ `ratelimit_check` 2/2 run separately) | 7/7 | 720/720 | correct | IDENTICAL |
+
+The complete issue-by-issue table (every ID from the 1 Dec report) is in `FINAL_ISSUE_STATUS_REPORT_2026-12-01.md`.
