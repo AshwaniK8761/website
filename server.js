@@ -3486,6 +3486,134 @@ app.post('/api/notifications/clear', async (req, res) => {
 });
 
 // ============================================================
+// NOTIFICATION MANAGEMENT (PDF 9.7, issue H7): rules / templates / settings live in kv_settings
+// (admin_notification_*), scheduled sends in scheduled_notifications, delivery logs are the
+// notifications rows themselves. Sending on schedule and session reminders run in the database
+// (migration 20261202_05 + pg_cron), so no browser tab has to stay open.
+// ============================================================
+const NOTIF_CONFIG_KEYS = { rules: 'admin_notification_rules', templates: 'admin_notification_templates', settings: 'admin_notification_settings' };
+
+// Any signed-in user: the portals render notifications with the admin's templates and rules.
+app.get('/api/notification-config', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const v = await kvRead(Object.values(NOTIF_CONFIG_KEYS));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, rules: v[NOTIF_CONFIG_KEYS.rules] ?? null, templates: v[NOTIF_CONFIG_KEYS.templates] ?? null, settings: v[NOTIF_CONFIG_KEYS.settings] ?? null });
+  } catch (err) {
+    console.error('[notif-config] read failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load notification settings.' });
+  }
+});
+
+app.put('/api/admin/notification-config', rateLimit('kv', 120, 60_000), async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' });
+    const body = req.body || {};
+    const entries = [];
+    for (const [field, key] of Object.entries(NOTIF_CONFIG_KEYS)) {
+      if (body[field] === undefined) continue;
+      const ok = field === 'settings' ? body[field] && typeof body[field] === 'object' && !Array.isArray(body[field]) : Array.isArray(body[field]) && body[field].length <= 200;
+      if (!ok) return res.status(400).json({ success: false, code: 'invalid', error: `${field} has the wrong shape` });
+      if (Buffer.byteLength(JSON.stringify(body[field])) > KV_MAX_BYTES) return res.status(413).json({ success: false, code: 'too_large', error: `${field} is larger than 256 KB` });
+      entries.push([key, body[field]]);
+    }
+    if (!entries.length) return res.status(400).json({ success: false, error: 'rules, templates or settings is required' });
+    await kvWrite(entries);
+    res.json({ success: true, saved: entries.map(([k]) => k) });
+  } catch (err) {
+    console.error('[notif-config] write failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save notification settings.' });
+  }
+});
+
+// Delivery log = the latest notification rows (in-app is the only channel that is really sent).
+app.get('/api/admin/notification-logs', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' });
+    const { data, error } = await supabase.from('notifications').select(NOTIF_COLS).order('created_at', { ascending: false }).limit(200);
+    if (error) throw error;
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, logs: (data || []).map((r) => ({
+      id: r.id, eventId: r.id, eventName: r.metadata?.eventName || r.type, recipientId: r.user_id === '*' ? `${r.target}-broadcast` : r.user_id,
+      recipientName: r.metadata?.recipientName || (r.user_id === '*' ? `All ${r.target}` : r.user_id), recipientType: r.target || r.user_role,
+      channel: 'in_app', title: r.title, message: r.message, status: r.is_read ? 'read' : 'delivered', deliveredAt: r.created_at,
+      createdAt: r.created_at, metadata: { ...(r.metadata || {}), sender: r.metadata?.sender }
+    })) });
+  } catch (err) {
+    console.error('[notif-logs] failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load the delivery log.' });
+  }
+});
+
+const toScheduled = (r) => ({ id: r.id, eventName: r.event_name, title: r.title, message: r.message, recipientType: r.target, recipientId: r.recipient_id || undefined,
+  channels: r.channels || ['in_app'], scheduledTime: r.send_at, status: r.status === 'sent' ? 'completed' : r.status, createdAt: r.created_at, sentAt: r.sent_at });
+async function scheduledAdmin(req, res) {
+  const caller = await requireCaller(req, res);
+  if (!caller) return null;
+  if (caller.role !== 'admin') { res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' }); return null; }
+  return caller;
+}
+const schedMissing = (res) => res.status(503).json({ success: false, code: 'migration_missing', error: 'Scheduled sending needs migration 20261202_05.' });
+
+app.get('/api/admin/scheduled-notifications', async (req, res) => {
+  try {
+    if (!(await scheduledAdmin(req, res))) return;
+    // also send anything already due (covers a missing / paused pg_cron job; the SQL is once-only)
+    await supabase.rpc('run_scheduled_notifications').then(() => {}, () => {});
+    const { data, error } = await supabase.from('scheduled_notifications').select('*').order('send_at', { ascending: false }).limit(200);
+    if (error) { if (error.code === 'PGRST205' || error.code === '42P01') return schedMissing(res); throw error; }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, scheduled: (data || []).map(toScheduled) });
+  } catch (err) {
+    console.error('[scheduled] list failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load scheduled notifications.' });
+  }
+});
+
+app.post('/api/admin/scheduled-notifications', rateLimit('notifications', 30, 60_000), async (req, res) => {
+  try {
+    const caller = await scheduledAdmin(req, res);
+    if (!caller) return;
+    const b = req.body || {};
+    const sendAt = new Date(String(b.scheduledTime || ''));
+    const title = String(b.title || '').trim().slice(0, 255), message = String(b.message || '').trim().slice(0, 4000);
+    if (!title || !message) return res.status(400).json({ success: false, code: 'invalid', error: 'Title and message are required.' });
+    if (Number.isNaN(sendAt.getTime())) return res.status(400).json({ success: false, code: 'invalid', error: 'A valid date and time is required.' });
+    const target = NOTIF_TARGETS.has(String(b.recipientType)) ? String(b.recipientType) : 'all';
+    const recipient = b.recipientId ? String(b.recipientId).toLowerCase().trim().slice(0, 200) : null;
+    const { data, error } = await supabase.from('scheduled_notifications').insert({
+      title, message, target, recipient_id: recipient, event_name: String(b.eventName || 'platform_broadcast').slice(0, 80),
+      channels: Array.isArray(b.channels) ? b.channels.slice(0, 3) : ['in_app'], send_at: sendAt.toISOString(), created_by: caller.email
+    }).select('*').single();
+    if (error) { if (error.code === 'PGRST205' || error.code === '42P01') return schedMissing(res); throw error; }
+    res.json({ success: true, scheduled: toScheduled(data) });
+  } catch (err) {
+    console.error('[scheduled] create failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not schedule the notification.' });
+  }
+});
+
+app.post('/api/admin/scheduled-notifications/:id/cancel', async (req, res) => {
+  try {
+    if (!(await scheduledAdmin(req, res))) return;
+    // only a still-queued row can be cancelled (a sent one stays sent)
+    const { data, error } = await supabase.from('scheduled_notifications').update({ status: 'cancelled' }).eq('id', String(req.params.id)).eq('status', 'scheduled').select('*');
+    if (error) throw error;
+    if (!data?.length) return res.status(409).json({ success: false, code: 'conflict', error: 'Already sent or cancelled.' });
+    res.json({ success: true, scheduled: toScheduled(data[0]) });
+  } catch (err) {
+    console.error('[scheduled] cancel failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not cancel.' });
+  }
+});
+
+// ============================================================
 // BOOKINGS ENDPOINTS
 // ============================================================
 

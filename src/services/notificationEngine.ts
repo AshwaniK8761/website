@@ -371,260 +371,172 @@ const DEFAULT_TEMPLATES: NotificationTemplate[] = [
   },
 ];
 
-const INITIAL_LOGS: NotificationLog[] = [
-  {
-    id: 'log-seed-1',
-    eventId: 'evt-init-1',
-    eventName: 'client_registered',
-    recipientId: 'client-1',
-    recipientName: 'Vikram Malhotra (Tata Steel)',
-    recipientType: 'client',
-    channel: 'email',
-    title: 'Welcome to Mentora, Vikram Malhotra!',
-    message: 'Your corporate advisory account has been provisioned. Browse senior CXOs.',
-    status: 'delivered',
-    createdAt: '12 mins ago',
-    deliveredAt: '12 mins ago',
-    metadata: { browser: 'Chrome Desktop', ip: '103.21.244.2' },
-  },
-  {
-    id: 'log-seed-2',
-    eventId: 'evt-init-2',
-    eventName: 'consultant_request_sent',
-    recipientId: 'expert-jk',
-    recipientName: 'Dr. JK Sharma (Former IAS)',
-    recipientType: 'expert',
-    channel: 'in_app',
-    title: 'New Advisory Request from Client ABC',
-    message: 'Client ABC has requested a session on "Public Policy Advisory".',
-    status: 'read',
-    createdAt: '25 mins ago',
-    deliveredAt: '25 mins ago',
-    readAt: '20 mins ago',
-    metadata: { bookingId: 'BK-9821' },
-  },
-  {
-    id: 'log-seed-3',
-    eventId: 'evt-init-3',
-    eventName: 'meet_link_sent',
-    recipientId: 'client-abc',
-    recipientName: 'Client ABC Corp',
-    recipientType: 'client',
-    channel: 'push',
-    title: 'Google Meet Link Ready: meet.google.com/abc-defg-hij',
-    message: 'The meeting link for your advisory session with Expert JK is confirmed.',
-    status: 'delivered',
-    createdAt: '40 mins ago',
-    deliveredAt: '40 mins ago',
-    metadata: { link: 'https://meet.google.com/abc-defg-hij' },
-  },
-  {
-    id: 'log-seed-4',
-    eventId: 'evt-init-4',
-    eventName: 'session_reminder_1h',
-    recipientId: 'client-sunita',
-    recipientName: 'Sunita Rao Enterprise',
-    recipientType: 'client',
-    channel: 'email',
-    title: 'Starting in 1 Hour: Consultation on Defense Procurement',
-    message: 'Your session begins at 11:00 AM. Please ensure your camera and mic are connected.',
-    status: 'delivered',
-    createdAt: '1 hour ago',
-    deliveredAt: '1 hour ago',
-    metadata: { sessionTime: '11:00 AM' },
-  },
-  {
-    id: 'log-seed-5',
-    eventId: 'evt-init-5',
-    eventName: 'expert_kyc_approved',
-    recipientId: 'expert-air-marshal',
-    recipientName: 'Air Marshal PS Ahluwalia',
-    recipientType: 'expert',
-    channel: 'email',
-    title: 'Credentials Verified & Approved',
-    message: 'Your identity and advisory dossier are verified. You are live for client bookings.',
-    status: 'delivered',
-    createdAt: '2 hours ago',
-    deliveredAt: '2 hours ago',
-    metadata: { approver: 'Admin Superuser' },
-  }
-];
+
+// H7: rules, templates and settings are stored in Supabase (kv_settings admin_notification_*),
+// scheduled sends in scheduled_notifications, and the delivery log is read from the notifications
+// table. This class keeps an in-memory copy for the screens; nothing here is a source of truth.
+const LEGACY_KEYS = [RULES_STORAGE_KEY, TEMPLATES_STORAGE_KEY, SETTINGS_STORAGE_KEY, LOGS_STORAGE_KEY, SCHEDULED_STORAGE_KEY, SENT_REMINDERS_KEY];
 
 class NotificationEngine {
-  private reminderInterval: any = null;
+  private rules: NotificationRule[] = DEFAULT_RULES;
+  private templates: NotificationTemplate[] = DEFAULT_TEMPLATES;
+  private settings: NotificationSettings = DEFAULT_SETTINGS;
+  private logs: NotificationLog[] = [];
+  private scheduled: ScheduledNotification[] = [];
+  private configLoad: Promise<boolean> | null = null;
 
   constructor() {
-    this.initDefaults();
-    this.startBackgroundReminderRunner();
+    void this.ensureConfig();
   }
 
-  private initDefaults() {
-    try {
-      if (!localStorage.getItem(RULES_STORAGE_KEY)) {
-        localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(DEFAULT_RULES));
-      }
-      if (!localStorage.getItem(TEMPLATES_STORAGE_KEY)) {
-        localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(DEFAULT_TEMPLATES));
-      }
-      if (!localStorage.getItem(SETTINGS_STORAGE_KEY)) {
-        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(DEFAULT_SETTINGS));
-      }
-      if (!localStorage.getItem(LOGS_STORAGE_KEY)) {
-        localStorage.setItem(LOGS_STORAGE_KEY, JSON.stringify(INITIAL_LOGS));
-      }
-      if (!localStorage.getItem(SCHEDULED_STORAGE_KEY)) {
-        localStorage.setItem(SCHEDULED_STORAGE_KEY, JSON.stringify([]));
-      }
-    } catch (e) {
-      console.error('Error initializing notification engine storage', e);
+  /** Loads the admin's rules/templates/settings once per page (retried after a failed / signed-out try). */
+  public ensureConfig(): Promise<boolean> {
+    if (typeof window === 'undefined') return Promise.resolve(false);
+    if (!this.configLoad) {
+      this.configLoad = fetch('/api/notification-config').then(async (r) => {
+        if (!r.ok) throw new Error(String(r.status));
+        const d = await r.json();
+        if (Array.isArray(d.rules)) this.rules = d.rules;
+        if (Array.isArray(d.templates)) this.templates = d.templates;
+        if (d.settings && typeof d.settings === 'object') this.settings = { ...DEFAULT_SETTINGS, ...d.settings };
+        this.dispatchUpdate();
+        return true;
+      }).catch(() => { this.configLoad = null; return false; });
     }
+    return this.configLoad;
+  }
+
+  /** Admin desk: fresh config, delivery log and scheduled list from the server (+ one-time import). */
+  public async loadAdmin(): Promise<void> {
+    this.configLoad = null;
+    await this.importLegacyLocalData();
+    await this.ensureConfig();
+    try {
+      const [l, sc] = await Promise.all([fetch('/api/admin/notification-logs'), fetch('/api/admin/scheduled-notifications')]);
+      if (l.ok) this.logs = (await l.json()).logs || [];
+      if (sc.ok) this.scheduled = (await sc.json()).scheduled || [];
+    } catch {}
+    this.dispatchUpdate();
+  }
+
+  /** One time: an admin browser that still holds the old localStorage copy pushes it to Supabase
+   *  (only the parts the server does not have yet), keeps a backup key, and stops using it. */
+  private async importLegacyLocalData(): Promise<void> {
+    try {
+      if (typeof localStorage === 'undefined' || (!localStorage.getItem(RULES_STORAGE_KEY) && !localStorage.getItem(SCHEDULED_STORAGE_KEY))) return;
+      const read = (k: string) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
+      const cfg = await fetch('/api/notification-config');
+      if (!cfg.ok) return;
+      const server = await cfg.json();
+      const body: Record<string, unknown> = {};
+      if (server.rules == null && Array.isArray(read(RULES_STORAGE_KEY))) body.rules = read(RULES_STORAGE_KEY);
+      if (server.templates == null && Array.isArray(read(TEMPLATES_STORAGE_KEY))) body.templates = read(TEMPLATES_STORAGE_KEY);
+      if (server.settings == null && read(SETTINGS_STORAGE_KEY)) body.settings = read(SETTINGS_STORAGE_KEY);
+      if (Object.keys(body).length) {
+        const r = await fetch('/api/admin/notification-config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (!r.ok) return; // not an admin / server error: keep the local data and try again next time
+      }
+      for (const item of ((read(SCHEDULED_STORAGE_KEY) || []) as ScheduledNotification[])) {
+        if (item?.status !== 'scheduled' || !(new Date(item.scheduledTime).getTime() > Date.now())) continue;
+        await fetch('/api/admin/scheduled-notifications', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...item, scheduledTime: new Date(item.scheduledTime).toISOString() }) });
+      }
+      localStorage.setItem('app_notification_legacy_backup', JSON.stringify(Object.fromEntries(LEGACY_KEYS.map((k) => [k, read(k)]))));
+      LEGACY_KEYS.forEach((k) => localStorage.removeItem(k));
+    } catch {}
+  }
+
+  private async saveConfig(part: { rules?: NotificationRule[]; templates?: NotificationTemplate[]; settings?: NotificationSettings }): Promise<boolean> {
+    this.dispatchUpdate();
+    try {
+      const r = await fetch('/api/admin/notification-config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(part) });
+      if (r.ok) return true;
+      alert(`Could not save notification settings: ${(await r.json().catch(() => ({})))?.error || r.status}`);
+    } catch {
+      alert('Could not save notification settings. Check your connection and try again.');
+    }
+    this.configLoad = null; // show what the server really has
+    await this.ensureConfig();
+    return false;
   }
 
   // --- Settings ---
   public getSettings(): NotificationSettings {
-    try {
-      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-      if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-    } catch {}
-    return DEFAULT_SETTINGS;
+    return this.settings;
   }
 
-  public updateSettings(partial: Partial<NotificationSettings>): NotificationSettings {
-    const current = this.getSettings();
-    const updated = { ...current, ...partial };
-    try {
-      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(updated));
-      this.dispatchUpdate();
-    } catch {}
-    return updated;
+  public updateSettings(partial: Partial<NotificationSettings>): Promise<boolean> {
+    this.settings = { ...this.settings, ...partial };
+    return this.saveConfig({ settings: this.settings });
   }
 
   // --- Rules ---
   public getRules(): NotificationRule[] {
-    try {
-      const raw = localStorage.getItem(RULES_STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {}
-    return DEFAULT_RULES;
+    return this.rules;
   }
 
   public updateRule(ruleId: string, updates: Partial<NotificationRule>): void {
-    const rules = this.getRules();
-    const idx = rules.findIndex(r => r.id === ruleId);
-    if (idx !== -1) {
-      rules[idx] = { ...rules[idx], ...updates };
-      try {
-        localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(rules));
-        this.dispatchUpdate();
-      } catch {}
-    }
+    this.rules = this.rules.map(r => r.id === ruleId ? { ...r, ...updates } : r);
+    void this.saveConfig({ rules: this.rules });
   }
 
   public toggleRule(ruleId: string): void {
-    const rules = this.getRules();
-    const rule = rules.find(r => r.id === ruleId);
-    if (rule) {
-      rule.enabled = !rule.enabled;
-      try {
-        localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(rules));
-        this.dispatchUpdate();
-      } catch {}
-    }
+    this.rules = this.rules.map(r => r.id === ruleId ? { ...r, enabled: !r.enabled } : r);
+    void this.saveConfig({ rules: this.rules });
   }
 
   // --- Templates ---
   public getTemplates(): NotificationTemplate[] {
-    try {
-      const raw = localStorage.getItem(TEMPLATES_STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {}
-    return DEFAULT_TEMPLATES;
+    return this.templates;
   }
 
   public updateTemplate(templateId: string, updates: Partial<NotificationTemplate>): void {
-    const tmpls = this.getTemplates();
-    const idx = tmpls.findIndex(t => t.id === templateId);
-    if (idx !== -1) {
-      tmpls[idx] = { ...tmpls[idx], ...updates };
-      try {
-        localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(tmpls));
-        this.dispatchUpdate();
-      } catch {}
-    }
+    this.templates = this.templates.map(t => t.id === templateId ? { ...t, ...updates } : t);
+    void this.saveConfig({ templates: this.templates });
   }
 
-  // --- Logs ---
+  // --- Logs (server: the notifications table; loadAdmin() refreshes) ---
   public getLogs(): NotificationLog[] {
-    try {
-      const raw = localStorage.getItem(LOGS_STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {}
-    return INITIAL_LOGS;
+    return this.logs;
   }
 
+  /** Shows a just-sent item at once; the server log replaces it on the next loadAdmin(). */
   public addLog(log: Omit<NotificationLog, 'id' | 'createdAt'>): NotificationLog {
-    const logs = this.getLogs();
-    const newLog: NotificationLog = {
-      ...log,
-      id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: 'Just now',
-    };
-    const updated = [newLog, ...logs.slice(0, 199)]; // Keep max 200 logs
-    try {
-      localStorage.setItem(LOGS_STORAGE_KEY, JSON.stringify(updated));
-      this.dispatchUpdate();
-    } catch {}
+    const newLog: NotificationLog = { ...log, id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`, createdAt: new Date().toISOString() };
+    this.logs = [newLog, ...this.logs.slice(0, 199)];
+    this.dispatchUpdate();
     return newLog;
   }
 
-  public retryLog(logId: string): boolean {
-    const logs = this.getLogs();
-    const item = logs.find(l => l.id === logId);
-    if (!item) return false;
-
-    // Simulate resending
-    item.status = 'delivered';
-    item.deliveredAt = 'Just now (Retried)';
-    item.failureReason = undefined;
-    try {
-      localStorage.setItem(LOGS_STORAGE_KEY, JSON.stringify(logs));
-      this.dispatchUpdate();
-    } catch {}
-    return true;
+  /** In-app delivery is a database insert, so there is no failed delivery to resend. */
+  public retryLog(_logId: string): boolean {
+    void this.loadAdmin();
+    return false;
   }
 
-  // --- Scheduled Notifications ---
+  // --- Scheduled Notifications (server: scheduled_notifications, sent by pg_cron) ---
   public getScheduled(): ScheduledNotification[] {
-    try {
-      const raw = localStorage.getItem(SCHEDULED_STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch {}
-    return [];
+    return this.scheduled;
   }
 
   public scheduleNotification(notif: Omit<ScheduledNotification, 'id' | 'createdAt' | 'status'>): ScheduledNotification {
-    const list = this.getScheduled();
-    const item: ScheduledNotification = {
-      ...notif,
-      id: `sched-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      status: 'scheduled',
-      createdAt: 'Just now',
-    };
-    const updated = [item, ...list];
-    try {
-      localStorage.setItem(SCHEDULED_STORAGE_KEY, JSON.stringify(updated));
-      this.dispatchUpdate();
-    } catch {}
+    const item: ScheduledNotification = { ...notif, id: `pending-${Date.now()}`, status: 'scheduled', createdAt: new Date().toISOString() };
+    this.scheduled = [item, ...this.scheduled];
+    this.dispatchUpdate();
+    fetch('/api/admin/scheduled-notifications', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      // datetime-local has no time zone: send the instant the admin meant, in their own zone
+      body: JSON.stringify({ ...notif, scheduledTime: new Date(notif.scheduledTime).toISOString() })
+    }).then(async (r) => {
+      if (!r.ok) alert(`Could not schedule: ${(await r.json().catch(() => ({})))?.error || r.status}`);
+    }).catch(() => alert('Could not schedule. Check your connection and try again.')).finally(() => void this.loadAdmin());
     return item;
   }
 
   public cancelScheduled(id: string): void {
-    const list = this.getScheduled();
-    const updated = list.map(item => item.id === id ? { ...item, status: 'cancelled' as const } : item);
-    try {
-      localStorage.setItem(SCHEDULED_STORAGE_KEY, JSON.stringify(updated));
-      this.dispatchUpdate();
-    } catch {}
+    fetch(`/api/admin/scheduled-notifications/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+      .then(async (r) => { if (!r.ok) alert(`Could not cancel: ${(await r.json().catch(() => ({})))?.error || r.status}`); })
+      .catch(() => alert('Could not cancel. Check your connection and try again.'))
+      .finally(() => void this.loadAdmin());
   }
 
   // --- User Preferences ---
@@ -684,6 +596,7 @@ class NotificationEngine {
       metadata?: Record<string, any>;
     }
   ): Promise<NotificationLog[]> {
+    await this.ensureConfig();
     const settings = this.getSettings();
     const rules = this.getRules();
     const templates = this.getTemplates();
@@ -792,157 +705,8 @@ class NotificationEngine {
     return generatedLogs;
   }
 
-  // --- Background Meeting Reminder Scanner ---
-  private startBackgroundReminderRunner() {
-    if (typeof window === 'undefined') return;
-    
-    // Scan every 30 seconds for upcoming sessions
-    this.reminderInterval = setInterval(() => {
-      this.checkAndRunSessionReminders();
-    }, 30000);
-
-    // Initial check after 3 seconds
-    setTimeout(() => {
-      this.checkAndRunSessionReminders();
-    }, 3000);
-  }
-
-  public checkAndRunSessionReminders() {
-    const settings = this.getSettings();
-    if (!settings.sessionReminders.remind24h && !settings.sessionReminders.remind1h && !settings.sessionReminders.remind15m) {
-      return;
-    }
-
-    try {
-      // Read sessions from storage
-      const sessionsRaw = localStorage.getItem('app_platform_sessions');
-      if (!sessionsRaw) return;
-      const sessions = JSON.parse(sessionsRaw);
-      if (!Array.isArray(sessions) || sessions.length === 0) return;
-
-      const sentRemindersRaw = localStorage.getItem(SENT_REMINDERS_KEY);
-      const sentReminders: string[] = sentRemindersRaw ? JSON.parse(sentRemindersRaw) : [];
-      const sentSet = new Set(sentReminders);
-
-      const now = new Date().getTime();
-
-      for (const sess of sessions) {
-        // Only active / scheduled sessions
-        if (sess.status === 'declined' || sess.status === 'completed' || sess.status === 'cancelled') continue;
-
-        // Parse session date & time
-        const sessDateTimeStr = `${sess.date} ${sess.time || '10:00 AM'}`;
-        const sessTime = new Date(sessDateTimeStr).getTime();
-
-        // If valid timestamp
-        if (!isNaN(sessTime)) {
-          const diffMs = sessTime - now;
-          const diffMinutes = Math.floor(diffMs / 60000);
-
-          // 24 Hour reminder: 1400 - 1460 minutes before
-          if (settings.sessionReminders.remind24h && diffMinutes > 1400 && diffMinutes <= 1460) {
-            const key = `${sess.id}_24h`;
-            if (!sentSet.has(key)) {
-              sentSet.add(key);
-              this.trigger('session_reminder_24h', {
-                recipientId: sess.clientName,
-                recipientName: sess.clientName,
-                recipientType: 'client',
-                clientName: sess.clientName,
-                expertName: sess.expertName,
-                meetingDate: sess.date,
-                meetingTime: sess.time,
-                meetingLink: sess.meetLink,
-                topic: sess.topic,
-                bookingId: sess.id,
-              });
-              this.trigger('session_reminder_24h', {
-                recipientId: sess.expertName,
-                recipientName: sess.expertName,
-                recipientType: 'expert',
-                clientName: sess.clientName,
-                expertName: sess.expertName,
-                meetingDate: sess.date,
-                meetingTime: sess.time,
-                meetingLink: sess.meetLink,
-                topic: sess.topic,
-                bookingId: sess.id,
-              });
-            }
-          }
-
-          // 1 Hour reminder: 50 - 70 minutes before
-          if (settings.sessionReminders.remind1h && diffMinutes > 50 && diffMinutes <= 70) {
-            const key = `${sess.id}_1h`;
-            if (!sentSet.has(key)) {
-              sentSet.add(key);
-              this.trigger('session_reminder_1h', {
-                recipientId: sess.clientName,
-                recipientName: sess.clientName,
-                recipientType: 'client',
-                clientName: sess.clientName,
-                expertName: sess.expertName,
-                meetingDate: sess.date,
-                meetingTime: sess.time,
-                meetingLink: sess.meetLink,
-                topic: sess.topic,
-                bookingId: sess.id,
-              });
-              this.trigger('session_reminder_1h', {
-                recipientId: sess.expertName,
-                recipientName: sess.expertName,
-                recipientType: 'expert',
-                clientName: sess.clientName,
-                expertName: sess.expertName,
-                meetingDate: sess.date,
-                meetingTime: sess.time,
-                meetingLink: sess.meetLink,
-                topic: sess.topic,
-                bookingId: sess.id,
-              });
-            }
-          }
-
-          // 15 Minute reminder: 5 - 20 minutes before
-          if (settings.sessionReminders.remind15m && diffMinutes > 5 && diffMinutes <= 20) {
-            const key = `${sess.id}_15m`;
-            if (!sentSet.has(key)) {
-              sentSet.add(key);
-              this.trigger('session_reminder_15m', {
-                recipientId: sess.clientName,
-                recipientName: sess.clientName,
-                recipientType: 'client',
-                clientName: sess.clientName,
-                expertName: sess.expertName,
-                meetingDate: sess.date,
-                meetingTime: sess.time,
-                meetingLink: sess.meetLink,
-                topic: sess.topic,
-                bookingId: sess.id,
-              });
-              this.trigger('session_reminder_15m', {
-                recipientId: sess.expertName,
-                recipientName: sess.expertName,
-                recipientType: 'expert',
-                clientName: sess.clientName,
-                expertName: sess.expertName,
-                meetingDate: sess.date,
-                meetingTime: sess.time,
-                meetingLink: sess.meetLink,
-                topic: sess.topic,
-                bookingId: sess.id,
-              });
-            }
-          }
-        }
-      }
-
-      // Save back updated sent markers
-      localStorage.setItem(SENT_REMINDERS_KEY, JSON.stringify(Array.from(sentSet).slice(-200)));
-    } catch (e) {
-      console.error('[NotificationEngine] Error running reminder scanner', e);
-    }
-  }
+  // (Session reminders are sent by the database: run_session_reminders(), migration 20261202_05.
+  //  The old in-browser scanner only ran while a tab was open and addressed reminders to names.)
 
   private dispatchUpdate() {
     if (typeof window !== 'undefined') {

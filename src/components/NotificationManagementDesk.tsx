@@ -89,6 +89,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
 
   useEffect(() => {
     refreshData();
+    void notificationEngine.loadAdmin(); // server copy (Supabase), see notificationEngine.ts
     window.addEventListener(NOTIFICATION_ENGINE_UPDATED, refreshData);
     return () => {
       window.removeEventListener(NOTIFICATION_ENGINE_UPDATED, refreshData);
@@ -226,10 +227,9 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
   };
 
   // Save Settings
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    notificationEngine.updateSettings(settings);
-    alert('Notification Management settings updated successfully.');
+    if (await notificationEngine.updateSettings(settings)) alert('Notification Management settings updated successfully.');
     refreshData();
   };
 
