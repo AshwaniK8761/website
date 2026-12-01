@@ -32,6 +32,7 @@ import {
 import { processRazorpayPayment } from "./services/razorpayService";
 import { MetalButton } from "./components/ui/metal-button";
 import { NotificationCenter } from "./components/NotificationCenter";
+import { PasswordResetPanel, ChangePasswordForm } from "./components/PasswordResetPanel";
 import { notificationService, NOTIFICATION_EVENT_NAME } from "./services/notificationService";
 import { notificationEngine } from "./services/notificationEngine";
 import { useDomains } from "./context/DomainsContext";
@@ -1350,6 +1351,7 @@ function EditClientProfileModal({ profile, onClose, onSave, theme = "dark" }: { 
             <Save size={14} /> Save Profile Changes
           </Button3D>
         </form>
+        <ChangePasswordForm />
       </div>
     </div>
   );
@@ -1671,6 +1673,7 @@ function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark" }: { 
             <Save size={14} /> Save Profile Changes
           </Button3D>
         </form>
+        <ChangePasswordForm />
       </div>
     </div>
   );
@@ -4148,6 +4151,9 @@ function AuthPage({
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  // PDF 4.5 / 27-C1: forgot-password screen; opened directly by the e-mailed /reset-password?token=… link
+  const resetToken = typeof window !== "undefined" && window.location.pathname === "/reset-password" ? new URLSearchParams(window.location.search).get("token") || undefined : undefined;
+  const [showReset, setShowReset] = useState(Boolean(resetToken));
   const { domains } = useDomains();
   const availableFields = useMemo(() => domains.filter(d => d.is_active !== false).map(d => d.name), [domains]);
   const [field, setField] = useState(availableFields[0] || "Finance & Taxation");
@@ -4460,6 +4466,9 @@ function AuthPage({
             </div>
           </div>
 
+          {showReset ? (
+            <PasswordResetPanel token={resetToken} initialEmail={email} onDone={() => { setShowReset(false); setMode("login"); }} />
+          ) : (
           <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
             {mode === "signup" && (
               <div>
@@ -4621,7 +4630,13 @@ function AuthPage({
             <Button3D full type="submit" variant="brass" className="mt-4">
               <Save size={14} /> {mode === "signup" ? `Register Account` : `Sign In`}
             </Button3D>
+            {mode === "login" && (
+              <button type="button" onClick={() => setShowReset(true)} className="w-full text-center text-xs text-amber-400 hover:text-amber-300 underline underline-offset-2">
+                Forgot password?
+              </button>
+            )}
           </form>
+          )}
 
         </div>
       </div>
@@ -10719,7 +10734,7 @@ function parseRouteFromLocation(): { page: string; isAdmin: boolean; blogSlug?: 
       }
       return { page: 'login', isAdmin: false };
     }
-    if (pathname === '/login' || pathname === '/auth' || queryPage === 'login' || hash === '#login') {
+    if (pathname === '/login' || pathname === '/auth' || pathname === '/reset-password' || queryPage === 'login' || hash === '#login') {
       return { page: 'login', isAdmin: false };
     }
 
