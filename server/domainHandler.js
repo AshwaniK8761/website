@@ -77,7 +77,11 @@ export async function fetchLiveDomains() {
 
   // 3. Compute expert counts per domain from Supabase or db.json
   const expertCounts = {};
-  try {
+  // One grouped query (migration 20261201_04) instead of downloading every expert row to count them.
+  const grouped = await supabase.rpc('domain_expert_counts').then((r) => r, (e) => ({ error: e }));
+  if (!grouped.error && Array.isArray(grouped.data)) {
+    for (const r of grouped.data) expertCounts[r.domain_id] = Number(r.expert_count) || 0;
+  } else try {
     let { data: experts, error: expErr } = await supabase
       .from('experts')
       .select('id, field, domain_id');

@@ -42,6 +42,21 @@ function productionApiPlugin(): Plugin {
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss(), productionApiPlugin()],
+  build: {
+    rollupOptions: {
+      output: {
+        // Libraries change far less often than app code: own chunks, so a deploy does not make
+        // returning visitors download React/Supabase/framer-motion again.
+        manualChunks(id: string) {
+          if (!id.includes('node_modules')) return undefined
+          if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'vendor-react'
+          if (/node_modules[\\/](@supabase|iceberg-js)[\\/]/.test(id)) return 'vendor-supabase'
+          if (/node_modules[\\/](framer-motion|motion-dom|motion-utils)[\\/]/.test(id)) return 'vendor-motion'
+          return undefined
+        }
+      }
+    }
+  },
   server: {
     watch: {
       ignored: ['**/db.json', '**/scratch/**', '**/server_docs/**', '**/dist/**', '**/*.log']

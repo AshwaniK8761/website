@@ -41,7 +41,7 @@ export const COLUMNS = {
 };
 
 /** Page size for project review lists (each summary row is ~1.5 KB → a page is ~30 KB). */
-export const PROJECT_REVIEW_PAGE_SIZE = 20;
+export const PROJECT_REVIEW_PAGE_SIZE = 50; // summary rows (no chat/files); 50 = fewer round trips for busy experts
 
 /**
  * Adds camelCase copies of snake_case keys (project_review_id → projectReviewId) without removing
@@ -96,6 +96,15 @@ export function clampInt(value, fallback, min, max) {
 /** PostgREST error meaning "this SQL function does not exist (yet)". */
 export function isMissingFunction(error) {
   return !!error && (error.code === 'PGRST202' || error.code === '42883' || /could not find the function/i.test(error.message || ''));
+}
+
+/**
+ * The old non-atomic money paths (used when migration 20261126_02 is missing) may run only in local
+ * development. On Vercel or with NODE_ENV=production a missing money function is an error (503),
+ * never a silent switch to a path that can double-charge or skip a refund.
+ */
+export function legacyMoneyPathsAllowed() {
+  return !process.env.VERCEL && process.env.NODE_ENV !== 'production';
 }
 
 // ---- tiny server-side cache --------------------------------------------------
@@ -269,7 +278,7 @@ export async function getWalletHistory(userEmail, rawUserId, limit = 50, cursor 
  *  - atomic + idempotent via the wallet_apply_transaction() SQL function (double clicks or
  *    retries for the same booking/project review are not charged twice),
  *  - returns { transaction, balance, duplicate }.
- * Falls back to a plain insert if the SQL function is not installed yet.
+ * Falls back to a plain insert if the SQL function is not installed yet (local development only).
  */
 export class WalletError extends Error {
   constructor(code, message, extra = {}) { super(message); this.code = code; Object.assign(this, extra); }
@@ -286,8 +295,9 @@ export async function applyWalletTransaction(txRecord) {
     return { transaction: data.transaction, balance: Number(data.balance) || 0, duplicate: Boolean(data.duplicate) };
   }
   if (error && !isMissingFunction(error)) throw error;
+  if (!legacyMoneyPathsAllowed()) throw new WalletError('migration_missing', 'Payments are unavailable until database migration 20261126_02 is installed.');
 
-  // Fallback path (SQL not installed): insert, then compute the balance with a slim query.
+  // Fallback path (SQL not installed, local development only): insert, then compute the balance with a slim query.
   // (idempotency_key / allow_overdraft are only understood by the SQL function; the old table may lack the column)
   const { idempotency_key: _k, allow_overdraft: _o, ...legacyRecord } = txRecord;
   const ins = await supabase.from('wallet_transactions').insert(legacyRecord).select('id, amount, type, status, created_at').single();

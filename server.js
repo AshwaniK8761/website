@@ -19,6 +19,7 @@ import {
   PROJECT_REVIEW_PAGE_SIZE,
   withCamelAliases,
   isMissingFunction,
+  legacyMoneyPathsAllowed,
   clampInt,
   clearMemo,
   fetchExpertsSlim,
@@ -31,7 +32,7 @@ import {
 } from './server/egressHelpers.js';
 import { handleApiMiddleware } from './server/authHandler.js';
 import { resolveCaller, parseOwnedStoragePath } from './server/session.js';
-import { safeKey, safeEmail, absentOrSafeKey, absentOrSafeEmail } from './server/filterSafe.js';
+import { safeKey, safeId, safeEmail, absentOrSafeKey, absentOrSafeEmail } from './server/filterSafe.js';
 import { normalizeBookingStatus } from './server/bookingStatus.js';
 import { handleDomainApiMiddleware } from './server/domainHandler.js';
 import { handleBlogApiMiddleware } from './server/blogHandler.js';
@@ -89,11 +90,19 @@ console.log('🚀 Starting Mentora Server with Supabase...');
 // ============================================================
 app.get('/api/health', async (req, res) => {
   try {
-    const { error } = await supabase.from('users').select('id').limit(1);
-    if (error) throw error;
-    res.json({ success: true, message: 'Server is healthy', database: 'connected' });
+    const [db, money] = await Promise.all([
+      supabase.from('users').select('id').limit(1),
+      supabase.rpc('wallet_balance', { p_email: 'health@check.invalid', p_user_id: null }, { get: true })
+    ]);
+    if (db.error) throw db.error;
+    // Money RPCs (migration 20261126_02) missing: production refuses payments, so report unhealthy.
+    if (money.error && isMissingFunction(money.error)) {
+      return res.status(legacyMoneyPathsAllowed() ? 200 : 503).json({ success: false, message: 'Database migration 20261126_02 is not installed: payments, refunds and payouts are disabled.', database: 'connected', money: 'migration_missing' });
+    }
+    res.json({ success: true, message: 'Server is healthy', database: 'connected', money: money.error ? 'error' : 'ok' });
   } catch (err) {
-    res.status(200).json({ success: true, message: 'Server is healthy', database: 'local-fallback', warning: err.message });
+    console.error('[health] database check failed:', err.message);
+    res.status(503).json({ success: false, message: 'Database unreachable', database: 'unreachable' });
   }
 });
 
@@ -991,27 +1000,8 @@ async function executePermanentDeleteExpert({ expertId, email }) {
     });
   } catch {}
 
-  // 9. Clean up db.json
-  const db = readDb();
-  if (Array.isArray(db.experts)) {
-    db.experts = db.experts.filter(e => e.id !== expertId && e.id !== targetExpertId && (!targetEmail || e.email?.toLowerCase() !== targetEmail));
-  }
-  if (Array.isArray(db.users)) {
-    db.users = db.users.filter(u => u.id !== expertId && u.id !== targetUserId && (!targetEmail || u.email?.toLowerCase() !== targetEmail));
-  }
-  if (Array.isArray(db.pendingVerifications)) {
-    db.pendingVerifications = db.pendingVerifications.filter(p => p.id !== expertId && p.id !== targetExpertId && (!targetEmail || p.email?.toLowerCase() !== targetEmail));
-  }
-  if (db.expertDocuments) {
-    delete db.expertDocuments[expertId];
-    delete db.expertDocuments[targetExpertId];
-    if (targetUserId) delete db.expertDocuments[targetUserId];
-  }
-  if (Array.isArray(db.availabilities)) {
-    db.availabilities = db.availabilities.filter(a => a.expertId !== expertId && a.expertId !== targetExpertId);
-  }
-
-  writeDb(db);
+  // (db.json is no longer cleaned here: it is not a store, and writing it threw EROFS on Vercel
+  //  AFTER the Supabase deletion had succeeded, so the admin saw an error for a finished delete)
   return { success: true, message: 'Expert permanently deleted from database and storage' };
 }
 
@@ -1674,6 +1664,7 @@ app.post('/api/availability/cancel', async (req, res) => {
     const { data, error } = await supabase.rpc('cancel_availability', { p_id: String(slotId), p_reason: String(reason || 'Cancelled by user').slice(0, 300) });
     if (error) {
       if (!isMissingFunction(error)) throw error;
+      if (!legacyMoneyPathsAllowed()) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Cancelling is unavailable until database migration 20261126_02 is installed.' });
       const upd = await supabase.from('expert_availability').update({ status: 'AVAILABLE', booking_id: null, client_id: null, client_name: null }).eq('id', String(slotId)).eq('status', 'BOOKED').select();
       if (upd.error) throw upd.error;
       return res.json({ success: true, availability: upd.data?.[0] || null });
@@ -1999,7 +1990,7 @@ app.delete('/api/admin/reviews/:id', async (req, res) => {
 // PROJECT REVIEWS — read routes (egress-safe)
 // ------------------------------------------------------------
 // - LIST (no ?id): summary columns only (no chat / activity_timeline / proposed_times),
-//   plus a chat_count, paged with ?limit= (max 20) & ?offset=. Response has hasMore/nextOffset.
+//   plus a chat_count, paged with ?limit= (max 50) & ?offset=. Response has hasMore/nextOffset.
 // - ONE (?id=…): the full row, only when a review is opened.
 // - /activity: the latest N audit events, computed in the database.
 // Rows include camelCase copies of each field (projectReviewId, clientName…) because the
@@ -2251,20 +2242,8 @@ async function findExpertForReview(expertId, expertEmail) {
   return null;
 }
 
-/** Same balance the client portal shows (GET /api/wallet): database, or the legacy KV value. */
-async function resolveWalletBalance(email, userId) {
-  const [balance, history] = await Promise.all([
-    getWalletBalance(email, userId),
-    getWalletHistory(email, userId, 1)
-  ]);
-  if (history.length === 0) {
-    try {
-      const kvBal = Number((readDb().kv || {})[`client_wallet_${email}`]);
-      if (!isNaN(kvBal) && kvBal > 0) return kvBal;
-    } catch {}
-  }
-  return balance;
-}
+/** Same balance the client portal shows (GET /api/wallet): the ledger only (no db.json KV value). */
+const resolveWalletBalance = (email, userId) => getWalletBalance(email, userId);
 
 function mirrorExpertWalletToDbJson(expertEmail, amount) {
   try {
@@ -3241,6 +3220,25 @@ async function logPricingChange(entry) {
     if (error && error.code !== 'PGRST205') console.warn('[pricing-audit] not stored:', error.message);
   } catch (err) { console.warn('[pricing-audit] not stored:', err.message); }
 }
+// Admin overview KPIs (real numbers from the ledger; migration 20261201_04). Admin only.
+app.get('/api/admin/kpis', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' });
+    const { data, error } = await supabase.rpc('admin_kpis');
+    if (error) {
+      if (isMissingFunction(error)) return res.json({ success: true, available: false });
+      throw error;
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, available: true, clients: Number(data.clients) || 0, clientPayments: Number(data.client_payments) || 0, expertPayouts: Number(data.expert_payouts) || 0 });
+  } catch (err) {
+    console.error('[admin] kpis failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not load the figures.' });
+  }
+});
+
 app.get('/api/admin/pricing-audit', async (req, res) => {
   try {
     const caller = await getSessionCaller(req);
@@ -3338,7 +3336,8 @@ function notifRow(n, sender) {
     type: String(n.type || 'system').slice(0, 50),
     link: n.actionLink ? String(n.actionLink).slice(0, 300) : null,
     is_read: false,
-    metadata: { client_id: n.id ? String(n.id).slice(0, 100) : undefined, recipientName: n.recipientName, eventName: n.eventName, sender: sender || undefined, ...(n.metadata && typeof n.metadata === 'object' ? n.metadata : {}) }
+    // sender last: the server-stamped sender cannot be overwritten by client-supplied metadata
+    metadata: { client_id: n.id ? String(n.id).slice(0, 100) : undefined, recipientName: n.recipientName, eventName: n.eventName, ...(n.metadata && typeof n.metadata === 'object' ? n.metadata : {}), sender: sender || undefined }
   };
 }
 function sinceFilter(q, since) {
@@ -3380,9 +3379,40 @@ app.get('/api/notifications', async (req, res) => {
   }
 });
 
+// Non-admin senders (the app notifies the other party of a booking / review):
+//  - at most 10 notifications per request (30 requests a minute per sender for everyone, per instance)
+//  - each recipient must be a real account (users/experts by e-mail or id), yourself, or 'admin'
+//  - at most 20 notifications an hour from one sender to one recipient, counted in the database
+//    so the cap holds across every server instance
+//  - no links to other sites (phishing); in-app paths only
+const NOTIF_PAIR_LIMIT_PER_HOUR = 20;
+async function notifRecipientExists(recipient) {
+  const email = safeEmail(recipient);
+  const id = email ? null : safeId(recipient);
+  if (!email && !id) return false;
+  const [u, e] = await Promise.all([
+    supabase.from('users').select('id').eq(email ? 'email' : 'id', email || id).limit(1),
+    email ? supabase.from('experts').select('id').eq('email', email).limit(1) : supabase.from('experts').select('id').or(`id.eq.${id},user_id.eq.${id}`).limit(1)
+  ]);
+  return Boolean(u.data?.length || e.data?.length);
+}
+async function notifSenderError(caller, rows) {
+  if (rows.length > 10) return { status: 400, code: 'too_many', error: 'At most 10 notifications per request.' };
+  if (rows.some((r) => r.link && (/^[a-z][\w+.-]*:/i.test(r.link) || r.link.startsWith('//')))) return { status: 400, code: 'invalid_link', error: 'Links must point inside the app.' };
+  const since = new Date(Date.now() - 3600_000).toISOString();
+  for (const recipient of new Set(rows.map((r) => r.user_id))) {
+    if (recipient === 'admin' || kvIsSelf(caller, recipient)) continue;
+    if (!(await notifRecipientExists(recipient))) return { status: 400, code: 'unknown_recipient', error: 'The recipient is not a registered user.' };
+    const { data } = await supabase.from('notifications').select('id').eq('user_id', recipient).eq('metadata->>sender', caller.email).gte('created_at', since).limit(NOTIF_PAIR_LIMIT_PER_HOUR + 1);
+    const pending = rows.filter((r) => r.user_id === recipient).length;
+    if ((data?.length || 0) + pending > NOTIF_PAIR_LIMIT_PER_HOUR) return { status: 429, code: 'rate_limited', error: 'Too many notifications to this person. Please try again later.' };
+  }
+  return null;
+}
+
 // Create one or many (array) notifications in ONE bulk insert. Signed-in users may notify a
 // specific recipient (the app notifies the other party of a booking); broadcasts are admin-only.
-app.post('/api/notifications', rateLimit('notifications', 120, 60_000), async (req, res) => {
+app.post('/api/notifications', rateLimit('notifications', 30, 60_000), async (req, res) => {
   try {
     const caller = await requireCaller(req, res);
     if (!caller) return;
@@ -3390,6 +3420,10 @@ app.post('/api/notifications', rateLimit('notifications', 120, 60_000), async (r
     const rows = items.map((n) => notifRow(n, caller.email));
     if (caller.role !== 'admin' && rows.some((r) => r.user_id === '*')) {
       return res.status(403).json({ success: false, code: 'forbidden', error: 'Only an admin can send platform broadcasts.' });
+    }
+    if (caller.role !== 'admin') {
+      const bad = await notifSenderError(caller, rows);
+      if (bad) return res.status(bad.status).json({ success: false, code: bad.code, error: bad.error });
     }
     const { data, error } = await supabase.from('notifications').insert(rows).select(NOTIF_COLS);
     if (error) throw error;
@@ -3674,6 +3708,7 @@ app.patch('/api/bookings/:id', rateLimit('booking-update', 60, 60_000), async (r
         return res.json({ success: true, booking: { ...closed.booking, ...patch }, refunded: Number(closed.refunded) || 0 });
       }
       if (!isMissingFunction(cErr)) throw cErr;
+      if (!legacyMoneyPathsAllowed()) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Declining or cancelling is unavailable until database migration 20261126_02 is installed (the refund needs it).' });
       console.warn('[bookings] close_booking missing (run migration 02): status changes without refund');
     }
     // optimistic guard: only apply if the status did not change since we read it
@@ -3721,86 +3756,68 @@ app.delete('/api/bookings/:id', async (req, res) => {
 // ============================================================
 
 // Create Razorpay Order
-app.post('/api/payment/create-order', async (req, res) => {
+// Razorpay (only when RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are set). The wallet is credited ONLY
+// from what Razorpay reports for the payment: never from an amount or user sent by the browser.
+async function razorpayClient() {
+  if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return null;
+  const Razorpay = (await import('razorpay')).default;
+  return new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
+}
+
+app.post('/api/payment/create-order', rateLimit('wallet', 30, 60_000), async (req, res) => {
   try {
-    const { amount, receipt, notes } = req.body;
-
-    if (!amount || !receipt) {
-      return res.status(400).json({ success: false, error: 'Amount and receipt are required' });
-    }
-
-    // Create order using Razorpay API
-    // Note: You need to install razorpay package: npm install razorpay
-    // And add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to .env
-    const Razorpay = (await import('razorpay')).default;
-    const razorpay = new Razorpay({
-      key_id: process.env.RAZORPAY_KEY_ID,
-      key_secret: process.env.RAZORPAY_KEY_SECRET
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const rupees = Number((req.body || {}).amount);
+    if (!Number.isFinite(rupees) || rupees < 1 || rupees > 1000000) return res.status(400).json({ success: false, error: 'Amount must be between ₹1 and ₹10,00,000' });
+    const razorpay = await razorpayClient();
+    if (!razorpay) return res.status(503).json({ success: false, code: 'not_configured', error: 'Online payments are not configured.' });
+    const order = await razorpay.orders.create({
+      amount: Math.round(rupees * 100), currency: 'INR',
+      receipt: `w-${Date.now()}`.slice(0, 40),
+      notes: { user_email: caller.email } // verify() credits only this account
     });
-
-    const options = {
-      amount: amount * 100, // Razorpay expects amount in paise
-      currency: 'INR',
-      receipt,
-      notes: notes || {}
-    };
-
-    const order = await razorpay.orders.create(options);
-
-    res.json({ success: true, order });
+    res.json({ success: true, order, key: process.env.RAZORPAY_KEY_ID });
   } catch (err) {
-    console.error('Error creating Razorpay order:', err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[payment] create-order failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not start the payment. Nothing was charged.' });
   }
 });
 
-// Verify Razorpay Payment
-app.post('/api/payment/verify', async (req, res) => {
+app.post('/api/payment/verify', rateLimit('wallet', 30, 60_000), async (req, res) => {
   try {
-    const { paymentId, orderId, signature } = req.body;
-
-    if (!paymentId || !orderId || !signature) {
-      return res.status(400).json({ success: false, error: 'Payment ID, Order ID, and Signature are required' });
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const { paymentId, orderId, signature } = req.body || {};
+    if (!paymentId || !orderId || !signature) return res.status(400).json({ success: false, error: 'Payment ID, Order ID, and Signature are required' });
+    const razorpay = await razorpayClient();
+    if (!razorpay) return res.status(503).json({ success: false, code: 'not_configured', error: 'Online payments are not configured.' });
+    const expected = Buffer.from(crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex'));
+    const given = Buffer.from(String(signature));
+    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+      return res.status(400).json({ success: false, verified: false, code: 'invalid_signature', error: 'Invalid signature' });
     }
-
-    const crypto = (await import('crypto')).default;
-    const razorpaySecret = process.env.RAZORPAY_KEY_SECRET;
-
-    const generatedSignature = crypto
-      .createHmac('sha256', razorpaySecret)
-      .update(`${orderId}|${paymentId}`)
-      .digest('hex');
-
-    const isVerified = generatedSignature === signature;
-
-    if (isVerified) {
-      // Update payment status in database
-      await supabase
-        .from('wallet_transactions')
-        .insert({
-          id: `tx-${Date.now()}`,
-          user_id: req.body.userId || 'unknown',
-          user_email: req.body.userEmail || 'unknown',
-          user_role: req.body.userRole || 'client',
-          amount: req.body.amount,
-          type: 'CREDIT',
-          status: 'SUCCESS',
-          description: 'Payment successful',
-          related_booking_id: req.body.bookingId,
-          related_project_review_id: req.body.projectReviewId
-        });
-
-      res.json({ success: true, verified: true });
-    } else {
-      res.json({ success: false, verified: false, error: 'Invalid signature' });
+    // Amount, status and owner come from Razorpay (a ₹1 payment cannot be claimed as ₹1,00,000).
+    const [payment, order] = await Promise.all([razorpay.payments.fetch(String(paymentId)), razorpay.orders.fetch(String(orderId))]);
+    if (payment.order_id !== orderId || payment.status !== 'captured' || payment.currency !== 'INR') {
+      return res.status(409).json({ success: false, verified: false, code: 'not_captured', error: 'The payment has not been completed.' });
     }
+    if (String(order.notes?.user_email || '').toLowerCase() !== caller.email) {
+      return res.status(403).json({ success: false, code: 'forbidden', error: 'This payment belongs to another account.' });
+    }
+    const result = await applyWalletTransaction({
+      id: `tx-rzp-${String(paymentId).slice(0, 60)}`, user_id: [...caller.ids][0] || caller.email, user_email: caller.email,
+      user_role: caller.role === 'expert' ? 'expert' : 'client', amount: Number(payment.amount) / 100, type: 'CREDIT',
+      status: 'SUCCESS', description: 'Wallet top-up (Razorpay)', idempotency_key: `razorpay:${paymentId}` // a replayed payment credits once
+    });
+    res.json({ success: true, verified: true, balance: result.balance, duplicate: result.duplicate });
   } catch (err) {
-    console.error('Error verifying payment:', err);
-    res.status(500).json({ success: false, error: err.message });
+    if (err.code === 'migration_missing') return res.status(503).json({ success: false, code: err.code, error: err.message });
+    console.error('[payment] verify failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not confirm the payment. If money was taken, it will be credited after a retry.' });
   }
 });
 
-// Get Payment Status
 app.get('/api/payment/status/:orderId', async (req, res) => {
   try {
     const { orderId } = req.params;
@@ -3837,8 +3854,36 @@ function kvOwnerOf(key) {
 }
 function kvAllowed(caller, key) {
   if (!KV_KEY_RE.test(key)) return false;
-  if (key.startsWith('admin_')) return caller.role === 'admin';
-  return true;
+  if (caller.role === 'admin') return true;
+  if (key.startsWith('admin_')) return false;
+  // another person's wallet/earnings mirror may not be overwritten (the ledger is the real balance)
+  const m = KV_SUBJECT_RE.exec(key);
+  return !(m && KV_PRIVATE_KINDS.has(m[1]) && !kvIsSelf(caller, m[2]));
+}
+// Per-owner READ rule. Keys are "<kind>_<subject>", the subject being an e-mail, id or display name.
+// The portals only ever read queue keys from the server (expert_requests_*, expert_accepted_sessions_*,
+// client_upcoming_*); every other key is written as a backup and read from the browser's own copy.
+//  - admin: everything
+//  - your own keys (subject = your e-mail, one of your ids, or your display name)
+//  - an expert may read client_upcoming_<client e-mail> only for a client they have a booking with
+//  - nothing else (global keys such as app_platform_sessions, other people's queues and wallets)
+const KV_SUBJECT_RE = /^(client_upcoming|client_wallet|client_deleted_sessions|expert_requests|expert_accepted_sessions|expert_declined|expert_deleted_sessions|expert_earnings|expert_wallet|expert_trend|expert_reviews)_(.+)$/;
+const KV_PRIVATE_KINDS = new Set(['client_wallet', 'expert_wallet', 'expert_earnings', 'expert_trend']);
+function kvIsSelf(caller, subject) {
+  const s = String(subject).toLowerCase().trim();
+  return s === caller.email || [...(caller.ids || [])].some((id) => String(id).toLowerCase() === s) || Boolean(caller.names?.has(s));
+}
+async function kvCanRead(caller, key) {
+  if (!KV_KEY_RE.test(key)) return false;
+  if (caller.role === 'admin') return true;
+  const m = KV_SUBJECT_RE.exec(key);
+  if (!m) return false;
+  if (kvIsSelf(caller, m[2])) return true;
+  if (m[1] !== 'client_upcoming' || caller.role !== 'expert') return false;
+  const clientEmail = safeEmail(m[2]);
+  if (!clientEmail) return false;
+  const { data } = await supabase.from('bookings').select('id').eq('client_email', clientEmail).eq('expert_email', caller.email).limit(1);
+  return Boolean(data && data.length);
 }
 let kvTableMissing = false;
 async function kvRead(keys) {
@@ -3873,7 +3918,8 @@ app.get('/api/kv', async (req, res) => {
     if (!keys.length) return res.status(400).json({ success: false, error: 'key or keys is required' });
     // A batch returns what the caller may read; refused keys come back as null instead of failing
     // the whole batch (one bad key used to blank an entire portal screen).
-    const allowed = keys.filter((k) => kvAllowed(caller, k));
+    const readable = await Promise.all(keys.map((k) => kvCanRead(caller, k)));
+    const allowed = keys.filter((k, i) => readable[i]);
     if (!allowed.length) return res.status(403).json({ success: false, code: 'forbidden', error: 'Not allowed to read this key' });
     const values = await kvRead(allowed);
     for (const k of keys) if (!(k in values)) values[k] = null;
@@ -3992,6 +4038,7 @@ async function handleWalletWrite(req, res, type) {
     if (err.code === 'insufficient_funds') {
       return res.status(409).json({ success: false, code: 'insufficient_funds', error: err.message, balance: err.balance, required: err.required });
     }
+    if (err.code === 'migration_missing') return res.status(503).json({ success: false, code: err.code, error: err.message });
     console.error(`[wallet] ${type} failed:`, err.message);
     res.status(500).json({ success: false, error: 'The wallet could not be updated. Nothing was charged; please try again.' });
   }

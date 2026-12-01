@@ -106,8 +106,8 @@ async function identityForEmail(email) {
   const cached = cacheGet(identityCache, email);
   if (cached) return cached;
   const [u0, e] = await Promise.all([
-    supabase.from('users').select('id, role, token_version').eq('email', email).maybeSingle(),
-    supabase.from('experts').select('id, user_id').eq('email', email).maybeSingle()
+    supabase.from('users').select('id, role, token_version, full_name').eq('email', email).maybeSingle(),
+    supabase.from('experts').select('id, user_id, name').eq('email', email).maybeSingle()
   ]);
   // token_version exists after migration 20261126_01; before that, fall back to the old columns
   const u = u0.error ? await supabase.from('users').select('id, role').eq('email', email).maybeSingle() : u0;
@@ -115,7 +115,9 @@ async function identityForEmail(email) {
   if (u.data?.id) ids.add(String(u.data.id));
   if (e.data?.id) ids.add(String(e.data.id));
   if (e.data?.user_id) ids.add(String(e.data.user_id));
-  const value = { ids, dbRole: u.data?.role || (e.data ? 'expert' : null), tv: Number(u.data?.token_version) || 0 };
+  // display names: the portals still key some KV queues by name (e.g. expert_requests_<name>)
+  const names = new Set([u.data?.full_name, e.data?.name].map((n) => String(n || '').toLowerCase().trim()).filter(Boolean));
+  const value = { ids, names, dbRole: u.data?.role || (e.data ? 'expert' : null), tv: Number(u.data?.token_version) || 0 };
   cacheSet(identityCache, email, value);
   return value;
 }
@@ -129,7 +131,7 @@ export function forgetIdentity(email) { identityCache.delete(String(email || '')
 
 /**
  * Who is calling? Reads `Authorization: Bearer <token>` only.
- * Returns { email, role, ids: Set<string>, via } or null when there is no valid credential.
+ * Returns { email, role, ids: Set<string>, names: Set<string>, via } or null when there is no valid credential.
  */
 export async function resolveCaller(req) {
   const header = String(req.headers?.authorization || '');
@@ -167,7 +169,7 @@ export async function resolveCaller(req) {
   if (via === 'session' && identity.tv > (Number(own?.tv) || 0)) return null;
   const ids = new Set([...identity.ids, ...extraIds]);
   const finalRole = isAdminEmail(email) ? 'admin' : (role || identity.dbRole || 'client');
-  return { email, role: finalRole, ids, via };
+  return { email, role: finalRole, ids, names: identity.names || new Set(), via };
 }
 
 // Storage paths look like "<owner-id>/<doc-type>/<file>.pdf". Only plain path segments allowed.

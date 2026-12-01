@@ -10,8 +10,8 @@ import {
   Mail,
   FileText
 } from 'lucide-react';
-import mentoraLogoHorizontalDark from '../assets/mentora-logo-horizontal-dark.png';
-import mentoraLogoHorizontalLight from '../assets/mentora-logo-horizontal-light.png';
+import mentoraLogoHorizontalDark from '../assets/mentora-logo-horizontal-dark.webp';
+import mentoraLogoHorizontalLight from '../assets/mentora-logo-horizontal-light.webp';
 
 export interface FooterProps {
   theme?: 'dark' | 'light';

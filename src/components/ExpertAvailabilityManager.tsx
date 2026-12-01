@@ -871,8 +871,8 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
 
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div>
-                            <label className="text-[10px] font-bold uppercase block mb-1 opacity-80">Start Time</label>
-                            <select
+                            <label htmlFor="av-f1" className="text-[10px] font-bold uppercase block mb-1 opacity-80">Start Time</label>
+                            <select id="av-f1"
                               value={editStartTime}
                               onChange={(e) => handleEditStartTimeChange(e.target.value)}
                               className={`w-full text-xs p-2.5 rounded-xl border outline-none font-semibold ${
@@ -886,8 +886,8 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                           </div>
 
                           <div>
-                            <label className="text-[10px] font-bold uppercase block mb-1 opacity-80">End Time</label>
-                            <select
+                            <label htmlFor="av-f2" className="text-[10px] font-bold uppercase block mb-1 opacity-80">End Time</label>
+                            <select id="av-f2"
                               value={editEndTime}
                               onChange={(e) => handleEditEndTimeChange(e.target.value)}
                               className={`w-full text-xs p-2.5 rounded-xl border outline-none font-semibold ${
@@ -901,8 +901,8 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                           </div>
 
                           <div>
-                            <label className="text-[10px] font-bold uppercase block mb-1 opacity-80">Status</label>
-                            <select
+                            <label htmlFor="av-f3" className="text-[10px] font-bold uppercase block mb-1 opacity-80">Status</label>
+                            <select id="av-f3"
                               value={editStatus}
                               onChange={(e) => setEditStatus(e.target.value as any)}
                               className={`w-full text-xs p-2.5 rounded-xl border outline-none font-semibold ${

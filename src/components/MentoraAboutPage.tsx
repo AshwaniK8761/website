@@ -24,8 +24,8 @@ import {
   Award
 } from "lucide-react";
 
-import mentoraLogoHorizontalLight from "../assets/mentora-logo-horizontal-light.png";
-import mentoraLogoHorizontalDark from "../assets/mentora-logo-horizontal-dark.png";
+import mentoraLogoHorizontalLight from "../assets/mentora-logo-horizontal-light.webp";
+import mentoraLogoHorizontalDark from "../assets/mentora-logo-horizontal-dark.webp";
 
 interface MentoraAboutPageProps {
   setPage: (page: string) => void;

@@ -2,13 +2,20 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import bcrypt from 'bcryptjs';
 import { supabase } from './supabaseClient.js';
 import { issueSessionToken, verifySessionToken, isAdminEmail, resolveCaller, currentTokenVersion, forgetIdentity } from './session.js';
 import { applyWalletTransaction, isDemoMode } from './egressHelpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Native bcrypt hashes on the libuv thread pool, so sign-ins no longer queue behind each other on
+// the event loop (bcryptjs: ~300 ms of main-thread CPU each). Same $2b$ format and cost factors, so
+// every existing hash keeps working; bcryptjs stays as the fallback if the native module can't load.
+const bcrypt = await import('bcrypt').then((m) => m.default, async (err) => {
+  console.warn('[auth] native bcrypt unavailable, using bcryptjs:', err?.message);
+  return (await import('bcryptjs')).default;
+});
 
 // Admin allow-list: one source of truth in server/session.js (ADMIN_EMAILS env variable,
 // PDF 4.4 / E13). Role "admin" is only ever granted by the server comparing the e-mail.

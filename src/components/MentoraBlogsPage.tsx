@@ -39,8 +39,8 @@ import {
 import { BlogArticleRecord } from '../types';
 import { mongoDB } from '../mongoDBService';
 
-import mentoraLogoHorizontalLight from '../assets/mentora-logo-horizontal-light.png';
-import mentoraLogoHorizontalDark from '../assets/mentora-logo-horizontal-dark.png';
+import mentoraLogoHorizontalLight from '../assets/mentora-logo-horizontal-light.webp';
+import mentoraLogoHorizontalDark from '../assets/mentora-logo-horizontal-dark.webp';
 
 interface MentoraBlogsPageProps {
   setPage: (page: string, extraSlug?: string) => void;

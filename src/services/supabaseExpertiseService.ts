@@ -60,14 +60,9 @@ async function loadExpertsSlim(fresh = false): Promise<Expert[] | null> {
 }
 
 async function loadExpertSlimByKey(key: string): Promise<Expert | null> {
-  const { data, error } = await supabase.rpc('get_expert_by_key', { p_key: key }, { get: true });
-  if (!error) return (data as Expert) || null;
-  if (!isMissingFunction(error)) {
-    logSupabaseError('get_expert_by_key', error);
-    return null;
-  }
-  // Fallback (SQL function not installed yet): the server route (owner/admin get the full record,
-  // others the public fields). The browser no longer reads the experts table directly.
+  // The server route only (owner/admin get the full record, others the public fields). The direct
+  // get_expert_by_key RPC was dropped: it exists only with the optional egress SQL, so on a database
+  // without it every status check cost a failed 404 request before reaching this route anyway.
   try {
     const res = await fetch(`/api/experts/${encodeURIComponent(key)}`);
     if (!res.ok) return null;

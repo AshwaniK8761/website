@@ -11,12 +11,13 @@
  *     and far below the limit).
  *   - We do NOT use Supabase image transformations (not included in the Free Plan).
  */
-import imageCompression from 'browser-image-compression';
 
 export async function compressImageToWebp(
   file: File,
   opts: { maxSizeMB?: number; maxWidthOrHeight?: number } = {}
 ): Promise<File> {
+  // loaded on first upload only (~80 kB that every visitor used to download)
+  const { default: imageCompression } = await import('browser-image-compression');
   return imageCompression(file, {
     maxSizeMB: opts.maxSizeMB ?? 0.15, // aim for ≤ 150 KB
     maxWidthOrHeight: opts.maxWidthOrHeight ?? 512, // avatars are shown at ≤ 300 px

@@ -530,6 +530,13 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   const pendingVerifications = Array.isArray(propPendingVerifications) ? propPendingVerifications : [];
   // Navigation Desks State
   const [activeDesk, setActiveDesk] = useState<"kpi" | "kyc" | "pricing" | "spotlight" | "reviews" | "sessions" | "broadcast" | "diagnostics" | "expertise" | "availability" | "project_reviews" | "blogs">("kpi");
+  // Overview KPIs from the real ledger (GET /api/admin/kpis); null while loading / unavailable.
+  const [kpis, setKpis] = useState<{ clients: number; clientPayments: number; expertPayouts: number } | null>(null);
+  useEffect(() => {
+    if (activeDesk !== "kpi") return;
+    fetch("/api/admin/kpis").then((r) => r.json()).then((d) => setKpis(d?.success && d.available ? d : null)).catch(() => setKpis(null));
+  }, [activeDesk]);
+  const inr = (n?: number) => (typeof n === "number" ? `₹${Math.round(n).toLocaleString("en-IN")}` : "—");
   // PDF 9.10: platform-wide upcoming slots for the availability desk, reloaded after any slot change
   const [adminSlots, setAdminSlots] = useState<any[] | null>(null);
   useEffect(() => {
@@ -2536,22 +2543,22 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="p-5 rounded-2xl border shadow-xl space-y-2" style={{ background: T.cardBg, borderColor: T.lineInk }}>
                   <div className={`flex justify-between items-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                    <span className="text-xs font-bold uppercase tracking-wider">Gross Merch. Value</span>
+                    <span className="text-xs font-bold uppercase tracking-wider">Client Payments</span>
                     <TrendingUp size={16} className="text-amber-500" />
                   </div>
-                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>₹9,70,000</p>
-                  <p className={`text-[11px] font-semibold flex items-center gap-1 ${isLight ? "text-emerald-700" : "text-emerald-400"}`}>
-                    <span>↑ +24% growth vs previous month</span>
+                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>{inr(kpis?.clientPayments)}</p>
+                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>
+                    All time, sessions + project reviews, net of refunds
                   </p>
                 </div>
 
                 <div className="p-5 rounded-2xl border shadow-xl space-y-2" style={{ background: T.cardBg, borderColor: T.lineInk }}>
                   <div className={`flex justify-between items-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                    <span className="text-xs font-bold uppercase tracking-wider">Platform Profit Cut</span>
+                    <span className="text-xs font-bold uppercase tracking-wider">Held by Platform</span>
                     <IndianRupee size={16} className={isLight ? "text-emerald-700" : "text-emerald-400"} />
                   </div>
-                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>₹1,31,000</p>
-                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>Secured in platform escrow account</p>
+                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>{kpis ? inr(kpis.clientPayments - kpis.expertPayouts) : "—"}</p>
+                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>Platform fees + escrow not yet paid out</p>
                 </div>
 
                 <div className="p-5 rounded-2xl border shadow-xl space-y-2" style={{ background: T.cardBg, borderColor: T.lineInk }}>
@@ -2572,8 +2579,8 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                     <span className="text-xs font-bold uppercase tracking-wider">Active Clients</span>
                     <Briefcase size={16} className={isLight ? "text-sky-600" : "text-sky-400"} />
                   </div>
-                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-slate-900" : "text-white"}`}>8,910</p>
-                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>Enterprise & SME advisory partners</p>
+                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{kpis ? kpis.clients.toLocaleString("en-IN") : "—"}</p>
+                  <p className={`text-[11px] font-medium ${isLight ? "text-slate-600" : "text-slate-400"}`}>Registered client accounts</p>
                 </div>
               </div>
 
@@ -2583,7 +2590,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <PieChartIcon className="w-4 h-4 text-amber-500" />
-                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Revenue Streams Breakdown</h3>
+                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Revenue Streams Breakdown <span className={`ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
                     </div>
                     <span className={`text-[10px] font-mono font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>Total ARR: ₹34.8L</span>
                   </div>
@@ -2612,7 +2619,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <TrendingUp className={`w-4 h-4 ${isLight ? "text-emerald-700" : "text-emerald-400"}`} />
-                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentora Expansion & Growth Curve</h3>
+                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentora Expansion & Growth Curve <span className={`ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
                     </div>
                     <span className={`text-[10px] font-mono font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>Trajectory</span>
                   </div>
@@ -2644,9 +2651,9 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               <div className="p-6 rounded-2xl border shadow-xl space-y-4" style={{ background: T.cardBg, borderColor: T.lineInk }}>
                 <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: T.lineInk }}>
                   <div>
-                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Escrow Settlements Ledger</h3>
+                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Escrow Settlements Ledger <span className={`ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
                     <p className={`text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                      Live transaction escrow payouts and platform margin deductions.
+                      Illustrative rows. Real payouts are in Meeting &amp; Session Ops.
                     </p>
                   </div>
                   <span className={`text-xs font-mono px-2.5 py-1 rounded border ${

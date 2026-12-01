@@ -75,6 +75,7 @@ const INITIAL_NOTIFICATIONS: AppNotification[] = [
 ];
 
 let isFetching = false;
+const lastSyncAt: Record<string, number> = {};
 
 const clearedKey = (role?: string, recipientId?: string) => `app_notifications_cleared_${(role || '').toLowerCase()}_${(recipientId || '').toLowerCase()}`;
 
@@ -110,6 +111,8 @@ export const notificationService = {
       if (recipientId) params.append('recipientId', recipientId);
       // Incremental sync: only rows newer than the last successful sync for this role/recipient.
       const sinceKey = `app_notifications_since_${effectiveRole}_${(recipientId || '').toLowerCase()}`;
+      // Two bells (top bar + portal header) poll the same inbox: one fetch per 15 s is enough.
+      if (Date.now() - (lastSyncAt[sinceKey] || 0) < 15_000) return this.getLocal();
       const since = localStorage.getItem(sinceKey);
       if (since) params.append('since', since);
 
@@ -117,6 +120,7 @@ export const notificationService = {
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.notifications)) {
+          lastSyncAt[sinceKey] = Date.now();
           const existing = this.getLocal().filter(n => !/^notif-[1-4]$/.test(String(n.id))); // drop the 4 built-in sample items
           const map = new Map<string, AppNotification>(existing.map(n => [n.id, n] as [string, AppNotification]));
           data.notifications.forEach((n: AppNotification) => {
