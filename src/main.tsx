@@ -7,6 +7,7 @@ import ServiceStatusBanner from './components/ServiceStatusBanner'
 import { installWriteInvalidation } from './lib/requestCache'
 import { installApiAuth } from './lib/apiAuth'
 import { installToastAlerts } from './lib/toastAlerts'
+import { installAnalytics } from './lib/analytics'
 
 // Clear cached reads automatically after any successful save to our /api server,
 // so users always see the data they just saved (see src/lib/requestCache.ts).
@@ -18,6 +19,9 @@ installApiAuth()
 
 // alert() → accessible, non-blocking toasts (see src/lib/toastAlerts.ts).
 installToastAlerts()
+
+// Google Analytics 4 (only when VITE_GA4_MEASUREMENT_ID is set; see src/lib/analytics.ts)
+installAnalytics()
 
 interface ErrorBoundaryProps {
   children: ReactNode;
