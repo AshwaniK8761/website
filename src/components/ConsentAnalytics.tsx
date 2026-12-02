@@ -9,8 +9,11 @@ type ConsentChoice = 'accepted' | 'rejected' | null;
 
 declare global {
   interface Window {
-    dataLayer?: Array<Record<string, unknown>>;
+    dataLayer?: unknown[];
     gtag?: (...args: unknown[]) => void;
+  }
+  interface WindowEventMap {
+    'mentaura:routechange': Event;
   }
 }
 
@@ -28,11 +31,11 @@ function isPublicRoute(): boolean {
   if (!PUBLIC_PATHS.has(pathname) || search || hash) return false;
 
   try {
-    const params = new URLSearchParams(search);
-    if (params.has('portal') || params.has('page')) return false;
     const role = localStorage.getItem('current_user_role');
     const adminRole = localStorage.getItem('admin_user_role');
-    const adminToken = localStorage.getItem('admin_token') || sessionStorage.getItem('admin_token') || localStorage.getItem('admin_session_token');
+    const adminToken = localStorage.getItem('admin_token') ||
+      sessionStorage.getItem('admin_token') ||
+      localStorage.getItem('admin_session_token');
     return !role && !adminRole && !adminToken;
   } catch {
     return false;
@@ -49,13 +52,24 @@ function clearAnalyticsCookies(): void {
       }
     }
   } catch {
-    // Consent controls must never interfere with the website if browser storage is restricted.
+    // Fail closed without interfering with the rest of the site.
   }
 }
 
-function gtag(...args: unknown[]): void {
+// Google Tag Manager expects the native arguments object in the data layer for gtag commands.
+// A plain object/event wrapper is not interpreted as a Consent Mode command.
+function gtag(..._args: unknown[]): void {
   window.dataLayer = window.dataLayer || [];
-  window.dataLayer.push({ event: 'gtag.command', command: args });
+  window.dataLayer.push(arguments);
+}
+
+function setAnalyticsConsent(granted: boolean): void {
+  window.gtag?.('consent', 'update', {
+    analytics_storage: granted ? 'granted' : 'denied',
+    ad_storage: 'denied',
+    ad_user_data: 'denied',
+    ad_personalization: 'denied'
+  });
 }
 
 function loadContainer(measurementId: string): void {
@@ -63,7 +77,9 @@ function loadContainer(measurementId: string): void {
 
   window.dataLayer = window.dataLayer || [];
   window.gtag = gtag;
-  gtag('consent', 'default', {
+  // The GTM script is not requested until affirmative consent and a configured GA4 ID.
+  // Queue a denied default before the grant, so consent-aware GTM tags see a safe default.
+  window.gtag('consent', 'default', {
     analytics_storage: 'denied',
     ad_storage: 'denied',
     ad_user_data: 'denied',
@@ -71,13 +87,7 @@ function loadContainer(measurementId: string): void {
     functionality_storage: 'granted',
     security_storage: 'granted'
   });
-  gtag('consent', 'update', {
-    analytics_storage: 'granted',
-    ad_storage: 'denied',
-    ad_user_data: 'denied',
-    ad_personalization: 'denied'
-  });
-
+  setAnalyticsConsent(true);
   window.dataLayer.push({
     event: 'mentaura_consent_granted',
     mentaura_ga4_measurement_id: measurementId,
@@ -121,39 +131,34 @@ export default function ConsentAnalytics(): React.ReactElement | null {
   }, []);
 
   useEffect(() => {
-    const footer = document.querySelector<HTMLElement>('footer[aria-label="Mentora Footer"]');
-    if (footer) setFooterTarget(footer);
-    const observer = new MutationObserver(() => {
+    const findFooter = () => {
       const target = document.querySelector<HTMLElement>('footer[aria-label="Mentora Footer"]');
       if (target) setFooterTarget(target);
-    });
+    };
+    findFooter();
+    const observer = new MutationObserver(findFooter);
     observer.observe(document.getElementById('root') || document.body, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, []);
 
   const persistChoice = useCallback((choice: Exclude<ConsentChoice, null>) => {
+    let savedChoice = choice;
     try {
       window.localStorage.setItem(CONSENT_KEY, choice);
     } catch {
-      // Fail closed: without persistent consent, do not activate optional analytics.
-      choice = 'rejected';
+      // Do not activate optional analytics if consent cannot be persisted.
+      savedChoice = 'rejected';
     }
 
-    setConsent(choice);
-    setAnalyticsEnabled(choice === 'accepted');
+    setConsent(savedChoice);
+    setAnalyticsEnabled(savedChoice === 'accepted');
     setManageOpen(false);
 
-    if (choice === 'rejected') {
-      if (window.dataLayer) {
-        window.gtag?.('consent', 'update', {
-          analytics_storage: 'denied',
-          ad_storage: 'denied',
-          ad_user_data: 'denied',
-          ad_personalization: 'denied'
-        });
-        window.dataLayer.push({ event: 'mentaura_consent_withdrawn' });
-      }
-      document.getElementById('mentaura-consented-gtm')?.remove();
+    if (savedChoice === 'rejected') {
+      // Do not remove GTM's script element: removing a loaded script does not unload its code.
+      // Send the actual Consent Mode command and stop all subsequent app page-view events.
+      setAnalyticsConsent(false);
+      if (window.dataLayer) window.dataLayer.push({ event: 'mentaura_consent_withdrawn' });
       clearAnalyticsCookies();
       lastPageRef.current = '';
     }
@@ -161,15 +166,17 @@ export default function ConsentAnalytics(): React.ReactElement | null {
 
   useEffect(() => {
     if (!ready || !analyticsEnabled) return;
-    // The container is deliberately dormant until the matching GA4 web stream ID is supplied
-    // and validated in Vercel. This is a public identifier, not a secret.
     const measurementId = import.meta.env.VITE_GA4_MEASUREMENT_ID;
     if (!measurementId || !/^G-[A-Z0-9]+$/.test(measurementId)) return;
 
     loadContainer(measurementId);
     const pushPageView = () => {
       const path = window.location.pathname;
-      if (!isPublicRoute() || lastPageRef.current === path) return;
+      if (!isPublicRoute()) {
+        lastPageRef.current = '';
+        return;
+      }
+      if (lastPageRef.current === path) return;
       lastPageRef.current = path;
       sendPublicPageView(path);
     };
