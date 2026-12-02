@@ -53,9 +53,13 @@ function clearAnalyticsCookies(): void {
   }
 }
 
-function gtag(...args: unknown[]): void {
+// Google's tags only read gtag commands pushed as the original `arguments` object. The previous
+// `{ event: 'gtag.command', command: args }` objects were ignored, so Tag Manager never saw
+// consent 'default'/'update' and consent-gated GA4 tags never fired (GA showed "No data").
+function gtag(..._args: unknown[]): void {
   window.dataLayer = window.dataLayer || [];
-  window.dataLayer.push({ event: 'gtag.command', command: args });
+  // eslint-disable-next-line prefer-rest-params
+  (window.dataLayer as unknown[]).push(arguments);
 }
 
 function loadContainer(measurementId: string): void {
