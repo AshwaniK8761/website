@@ -2,14 +2,20 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 const CONSENT_KEY = 'mentaura_analytics_consent_v1';
-const GTM_CONTAINER_ID = 'GTM-T6S6LTQK';
+const GA_SCRIPT_ID = 'mentaura-consented-ga4';
 const PUBLIC_PATHS = new Set(['/', '/about', '/blogs']);
+const DENIED_CONSENT = {
+  analytics_storage: 'denied',
+  ad_storage: 'denied',
+  ad_user_data: 'denied',
+  ad_personalization: 'denied'
+} as const;
 
 type ConsentChoice = 'accepted' | 'rejected' | null;
 
 declare global {
   interface Window {
-    dataLayer?: unknown[];
+    dataLayer?: IArguments[];
     gtag?: (...args: unknown[]) => void;
   }
   interface WindowEventMap {
@@ -56,62 +62,75 @@ function clearAnalyticsCookies(): void {
   }
 }
 
-// Google Tag Manager expects the native arguments object in the data layer for gtag commands.
-// A plain object/event wrapper is not interpreted as a Consent Mode command.
-function gtag(..._args: unknown[]): void {
+function ensureGtagQueue(): void {
   window.dataLayer = window.dataLayer || [];
-  window.dataLayer.push(arguments);
+  if (!window.gtag) {
+    window.gtag = function gtag(): void {
+      window.dataLayer?.push(arguments);
+    };
+  }
 }
 
-function setAnalyticsConsent(granted: boolean): void {
-  window.gtag?.('consent', 'update', {
-    analytics_storage: granted ? 'granted' : 'denied',
-    ad_storage: 'denied',
-    ad_user_data: 'denied',
-    ad_personalization: 'denied'
-  });
-}
-
-function loadContainer(measurementId: string): void {
-  if (document.getElementById('mentaura-consented-gtm')) return;
-
-  window.dataLayer = window.dataLayer || [];
-  window.gtag = gtag;
-  // The GTM script is not requested until affirmative consent and a configured GA4 ID.
-  // Queue a denied default before the grant, so consent-aware GTM tags see a safe default.
-  window.gtag('consent', 'default', {
-    analytics_storage: 'denied',
-    ad_storage: 'denied',
-    ad_user_data: 'denied',
-    ad_personalization: 'denied',
-    functionality_storage: 'granted',
-    security_storage: 'granted'
-  });
-  setAnalyticsConsent(true);
-  window.dataLayer.push({
-    event: 'mentaura_consent_granted',
-    mentaura_ga4_measurement_id: measurementId,
+function updateAnalyticsConsent(granted: boolean): void {
+  if (!window.gtag) return;
+  window.gtag('consent', 'update', granted ? {
     analytics_storage: 'granted',
     ad_storage: 'denied',
     ad_user_data: 'denied',
     ad_personalization: 'denied'
+  } : DENIED_CONSENT);
+}
+
+function loadGoogleTag(measurementId: string): void {
+  ensureGtagQueue();
+  const alreadyLoaded = document.getElementById(GA_SCRIPT_ID);
+  if (alreadyLoaded) {
+    updateAnalyticsConsent(true);
+    return;
+  }
+
+  // Both the tag request and its configuration are delayed until explicit opt-in.
+  window.gtag!('consent', 'default', {
+    ...DENIED_CONSENT,
+    functionality_storage: 'granted',
+    security_storage: 'granted'
+  });
+  updateAnalyticsConsent(true);
+  window.gtag!('js', new Date());
+  window.gtag!('config', measurementId, {
+    send_page_view: false,
+    allow_google_signals: false,
+    allow_ad_personalization_signals: false
   });
 
   const script = document.createElement('script');
-  script.id = 'mentaura-consented-gtm';
+  script.id = GA_SCRIPT_ID;
   script.async = true;
-  script.src = `https://www.googletagmanager.com/gtm.js?id=${GTM_CONTAINER_ID}`;
+  script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(measurementId)}`;
   script.onerror = () => script.remove();
   document.head.appendChild(script);
 }
 
-function sendPublicPageView(path: string): void {
-  if (!isPublicRoute() || readConsent() !== 'accepted') return;
-  window.dataLayer = window.dataLayer || [];
-  window.dataLayer.push({
-    event: 'mentaura_public_page_view',
+function sendPublicPageView(measurementId: string): void {
+  if (!isPublicRoute() || readConsent() !== 'accepted' || !window.gtag) return;
+
+  const path = window.location.pathname;
+  const pageTitle = path === '/' ? 'Mentaura' : path === '/about' ? 'About Mentaura' : 'Mentaura Blogs';
+  let referrerOrigin = '';
+  try {
+    referrerOrigin = document.referrer ? new URL(document.referrer).origin : '';
+  } catch {
+    // Do not forward malformed referrer data.
+  }
+
+  // Only an allowlisted pathname and fixed title are sent. Query strings, hashes,
+  // user identifiers, form values, and full referrer paths are never included.
+  window.gtag('event', 'page_view', {
+    send_to: measurementId,
     page_path: path,
-    page_title: path === '/' ? 'Mentaura' : path === '/about' ? 'About Mentaura' : 'Mentaura Blogs'
+    page_location: `${window.location.origin}${path}`,
+    page_title: pageTitle,
+    page_referrer: referrerOrigin
   });
 }
 
@@ -155,30 +174,27 @@ export default function ConsentAnalytics(): React.ReactElement | null {
     setManageOpen(false);
 
     if (savedChoice === 'rejected') {
-      // Do not remove GTM's script element: removing a loaded script does not unload its code.
-      // Send the actual Consent Mode command and stop all subsequent app page-view events.
-      setAnalyticsConsent(false);
-      if (window.dataLayer) window.dataLayer.push({ event: 'mentaura_consent_withdrawn' });
+      updateAnalyticsConsent(false);
       clearAnalyticsCookies();
       lastPageRef.current = '';
     }
   }, []);
 
   useEffect(() => {
-    if (!ready || !analyticsEnabled) return;
+    if (!ready || !analyticsEnabled || !isPublicRoute()) return;
     const measurementId = import.meta.env.VITE_GA4_MEASUREMENT_ID;
     if (!measurementId || !/^G-[A-Z0-9]+$/.test(measurementId)) return;
 
-    loadContainer(measurementId);
+    loadGoogleTag(measurementId);
     const pushPageView = () => {
-      const path = window.location.pathname;
       if (!isPublicRoute()) {
         lastPageRef.current = '';
         return;
       }
+      const path = window.location.pathname;
       if (lastPageRef.current === path) return;
       lastPageRef.current = path;
-      sendPublicPageView(path);
+      sendPublicPageView(measurementId);
     };
 
     const originalPushState = history.pushState;
