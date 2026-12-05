@@ -162,7 +162,7 @@ begin
                                scheduled_date, scheduled_time, scheduled_start, scheduled_end, duration_minutes, package_type,
                                expert_payout, idempotency_key)
   values (v_booking_id, coalesce(p->>'client_id', v_email), p->>'client_name', v_email, v_expert.id, v_expert.name, lower(coalesce(v_expert.email,'')),
-          v_slot.id, v_slot.availability_date::text, v_slot.start_time, v_slot.end_time, 'pending', v_price, v_price,
+          v_slot.id, v_slot.availability_date::date, v_slot.start_time, v_slot.end_time, 'pending', v_price, v_price,
           v_price - round(v_price * 0.85), 'PAID', coalesce(nullif(p->>'topic',''),'Consultation'), p->>'topic',
           v_slot.availability_date::text, v_slot.start_time || ' - ' || v_slot.end_time,
           nullif(p->>'scheduled_start','')::timestamptz, nullif(p->>'scheduled_end','')::timestamptz,

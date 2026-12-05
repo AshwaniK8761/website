@@ -76,7 +76,7 @@ create or replace function public._fill_template(p_tpl text, b public.bookings)
 returns text language sql immutable as $$
   select replace(replace(replace(replace(replace(replace(p_tpl,
     '{{topic}}', coalesce(b.topic, 'your consultation')),
-    '{{meeting_date}}', coalesce(b.booking_date, '')),
+    '{{meeting_date}}', coalesce(b.booking_date::text, '')),
     '{{meeting_time}}', coalesce(b.start_time, '')),
     '{{meeting_link}}', coalesce(nullif(b.meeting_link, ''), nullif(b.meet_link, ''), 'shared in your portal')),
     '{{expert_name}}', coalesce(b.expert_name, 'your expert')),
@@ -110,9 +110,9 @@ begin
     for b in
       select bk.* from public.bookings bk
        where bk.status in ('pending', 'accepted', 'live')
-         and bk.booking_date between to_char(now() at time zone 'Asia/Kolkata' - interval '1 day', 'YYYY-MM-DD')
+         and bk.booking_date::text between to_char(now() at time zone 'Asia/Kolkata' - interval '1 day', 'YYYY-MM-DD')
                                  and to_char(now() at time zone 'Asia/Kolkata' + interval '2 days', 'YYYY-MM-DD')
-         and public._booking_start(bk.scheduled_start, bk.booking_date, bk.start_time)
+         and public._booking_start(bk.scheduled_start, bk.booking_date::text, bk.start_time)
              between now() + make_interval(mins => k.min_lo + 1) and now() + make_interval(mins => k.min_hi)
     loop
       insert into public.notification_reminders_sent (booking_id, kind) values (b.id, k.kind) on conflict do nothing;
