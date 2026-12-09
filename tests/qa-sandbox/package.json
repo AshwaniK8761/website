@@ -1,0 +1,6 @@
+{
+  "name": "mentora-qa-sandbox",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@electric-sql/pglite": "0.2.17" }
+}

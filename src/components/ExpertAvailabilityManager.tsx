@@ -20,6 +20,7 @@ import {
   Video
 } from 'lucide-react';
 import { mongoDB, ExpertAvailabilityDoc } from '../mongoDBService';
+import { useServiceDown } from '../lib/serviceStatus';
 
 interface ExpertAvailabilityManagerProps {
   expertId: string;
@@ -37,6 +38,8 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
   onAvailabilityChange
 }) => {
   const isLight = theme === 'light';
+  const apiDown = useServiceDown();
+  const [slotsLoadError, setSlotsLoadError] = useState('');
 
   // Helper: Format YYYY-MM-DD
   const formatDateToYMD = (date: Date): string => {
@@ -186,9 +189,11 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
     try {
       const list = await mongoDB.getAvailabilities(expertId);
       setAvailabilities(list);
-    } catch {
-      const local = mongoDB.getLocalAvailabilities().filter(a => a.expertId === expertId);
-      setAvailabilities(local);
+      setSlotsLoadError('');
+    } catch (err: any) {
+      // ALL-002: keep what is on screen and say it could not be refreshed (was: swapped in an old
+      // copy from this browser without telling the expert).
+      setSlotsLoadError(err?.message || 'Your slots could not be loaded.');
     }
   };
 
@@ -554,11 +559,24 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-start sm:self-auto">
-            <span className="text-xs px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 border bg-emerald-500/10 text-emerald-400 border-emerald-500/25 shadow-sm">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-              Live Synchronization Active
-            </span>
+          <div className="flex flex-col items-start sm:items-end gap-1.5 self-start sm:self-auto">
+            {slotsLoadError && (
+              <span role="alert" className="text-xs px-3 py-1.5 rounded-xl font-bold border bg-red-500/10 text-red-400 border-red-500/25">
+                {slotsLoadError} The list may be out of date.{" "}
+                <button type="button" onClick={() => fetchAvailabilities()} className="underline">Retry</button>
+              </span>
+            )}
+            {apiDown ? (
+              <span role="status" className="text-xs px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 border bg-red-500/10 text-red-400 border-red-500/25 shadow-sm">
+                <span className="w-2 h-2 rounded-full bg-red-400"></span>
+                Offline: changes can't be saved right now
+              </span>
+            ) : (
+              <span className="text-xs px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 border bg-emerald-500/10 text-emerald-400 border-emerald-500/25 shadow-sm">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                Live Synchronization Active
+              </span>
+            )}
           </div>
         </div>
 
@@ -635,7 +653,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
             )}
             <span>{feedback.text}</span>
           </div>
-          <button onClick={() => setFeedback(null)} className="p-1 hover:opacity-75 cursor-pointer text-slate-400 hover:text-white transition-colors">
+          <button aria-label="Close" onClick={() => setFeedback(null)} className="p-1 hover:opacity-75 cursor-pointer text-slate-400 hover:text-white transition-colors">
             <X size={14} />
           </button>
         </div>
@@ -716,7 +734,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                       isSelected
                         ? 'bg-gradient-to-br from-amber-400 to-amber-500 text-slate-950 font-black shadow-lg shadow-amber-500/25 scale-[1.04] z-10'
                         : day.isPast
-                        ? (isLight ? 'opacity-30 hover:bg-slate-200 text-slate-400' : 'opacity-30 hover:bg-white/5 text-slate-500')
+                        ? (isLight ? 'hover:bg-slate-200 text-slate-500' : 'hover:bg-white/5 text-slate-400')
                         : !day.isCurrentMonth
                         ? (isLight ? 'opacity-40 hover:bg-slate-200 text-slate-400' : 'opacity-40 hover:bg-white/5 text-slate-500')
                         : (isLight ? 'bg-white hover:bg-amber-50 text-slate-800 border border-slate-200' : 'bg-[#0B111A] hover:bg-white/10 text-white border border-white/5')
@@ -1125,7 +1143,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                   <label className="text-[11px] font-black uppercase tracking-wider block mb-1 text-slate-400">
                     Step 2: Start Time
                   </label>
-                  <select
+                  <select aria-label="Start time"
                     value={startTime}
                     onChange={(e) => handleStartTimeChange(e.target.value)}
                     className={`w-full p-2.5 rounded-xl border text-xs font-bold outline-none transition-colors ${
@@ -1142,7 +1160,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
                   <label className="text-[11px] font-black uppercase tracking-wider block mb-1 text-slate-400">
                     Step 3: End Time
                   </label>
-                  <select
+                  <select aria-label="End time"
                     value={endTime}
                     onChange={(e) => {
                       setEndTime(e.target.value);
@@ -1227,7 +1245,7 @@ export const ExpertAvailabilityManager: React.FC<ExpertAvailabilityManagerProps>
 
             <div className="flex items-center gap-1.5">
               <Filter size={13} className="text-amber-500" />
-              <select
+              <select aria-label="Filter upcoming slots"
                 value={upcomingFilter}
                 onChange={(e) => setUpcomingFilter(e.target.value as any)}
                 className={`text-xs p-1.5 rounded-xl border outline-none font-semibold ${

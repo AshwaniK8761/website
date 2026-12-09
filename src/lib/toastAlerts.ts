@@ -15,10 +15,11 @@ export function installToastAlerts(): void {
   (window as any).__toastAlerts = true;
 
   const region = document.createElement('div');
+  region.setAttribute('role', 'region');
   region.setAttribute('aria-label', 'Messages');
   region.style.cssText = 'position:fixed;z-index:2147483000;top:16px;right:16px;left:16px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none';
   document.body.appendChild(region);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && region.lastElementChild) region.lastElementChild.remove(); });
+  region.addEventListener('keydown', e => { if (e.key === 'Escape') (e.target as HTMLElement).closest('[role=alert],[role=status]')?.remove(); });
 
   window.alert = (message?: unknown) => {
     const text = String(message ?? '').trim();
@@ -26,17 +27,28 @@ export function installToastAlerts(): void {
     const isError = ERROR_RE.test(text);
     const el = document.createElement('div');
     el.setAttribute('role', isError ? 'alert' : 'status');
-    el.style.cssText = `pointer-events:auto;max-width:min(440px,100%);padding:12px 44px 12px 14px;border-radius:12px;font:500 13px/1.5 Inter,system-ui,sans-serif;white-space:pre-line;overflow-wrap:anywhere;position:relative;box-shadow:0 10px 30px rgba(0,0,0,.35);color:#F8FAFC;background:${isError ? '#7F1D1D' : '#0F172A'};border:1px solid ${isError ? '#F87171' : '#475569'}`;
+    el.style.cssText = `pointer-events:auto;max-width:min(440px,100%);min-height:44px;box-sizing:border-box;padding:12px 48px 12px 14px;border-radius:12px;font:500 13px/1.5 Inter,system-ui,sans-serif;white-space:pre-line;overflow-wrap:anywhere;position:relative;box-shadow:0 10px 30px rgba(0,0,0,.35);color:#F8FAFC;background:${isError ? '#7F1D1D' : '#0F172A'};border:1px solid ${isError ? '#F87171' : '#475569'}`;
     el.textContent = text;
     const close = document.createElement('button');
     close.type = 'button';
     close.setAttribute('aria-label', 'Dismiss message');
     close.textContent = '×';
-    close.style.cssText = 'position:absolute;top:6px;right:6px;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:20px;line-height:1;cursor:pointer';
+    close.style.cssText = 'position:absolute;top:0;right:0;width:44px;height:44px;border:0;border-radius:8px;background:transparent;color:inherit;font-size:20px;line-height:1;cursor:pointer';
     close.onclick = () => el.remove();
     el.appendChild(close);
     region.appendChild(el);
     while (region.children.length > 4) region.firstElementChild?.remove();
-    window.setTimeout(() => el.remove(), Math.min(15000, 5000 + text.length * 40));
+    let timer = 0;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (!el.matches(':hover, :focus-within')) {
+        timer = window.setTimeout(() => el.remove(), Math.min(15000, 5000 + text.length * 40));
+      }
+    };
+    el.addEventListener('pointerenter', () => window.clearTimeout(timer));
+    el.addEventListener('focusin', () => window.clearTimeout(timer));
+    el.addEventListener('pointerleave', schedule);
+    el.addEventListener('focusout', () => queueMicrotask(schedule));
+    schedule();
   };
 }

@@ -121,8 +121,8 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
         dotGlow: "0 0 10px #4ADE80",
       };
 
-  const fontHeading = { fontFamily: "'Bricolage Grotesque', 'Plus Jakarta Sans', system-ui, sans-serif" };
-  const fontBody = { fontFamily: "'Inter', system-ui, -apple-system, sans-serif" };
+  const fontHeading = { fontFamily: "'Bricolage Grotesque Variable', 'Bricolage Grotesque', 'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', system-ui, sans-serif" };
+  const fontBody = { fontFamily: "'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif" };
 
   // Subtle Animation variants
   const fadeIn: Variants = {
@@ -137,7 +137,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
 
   return (
     <div
-      className="min-h-screen transition-colors duration-300 relative overflow-hidden"
+      className="min-h-screen transition-colors duration-300 relative overflow-clip"
       style={{
         backgroundColor: colors.bg,
         color: colors.primaryText,
@@ -161,7 +161,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
             className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-95 transition-opacity flex items-center gap-2 group"
             title="Return to Mentora Home"
           >
-            <img
+            <img width={501} height={112}
               src={isLight ? mentoraLogoHorizontalLight : mentoraLogoHorizontalDark}
               alt="Mentora — Empowering Future Leaders"
               className="h-9 sm:h-10 w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
@@ -597,7 +597,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
               >
                 {/* Visual Image */}
                 <div className="relative rounded-2xl overflow-hidden aspect-[4/3] sm:aspect-[16/11]">
-                  <img
+                  <img width={1200} height={675} decoding="async"
                     src="https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=900&auto=format&fit=crop&q=80"
                     alt="Senior professional mentor advising client"
                     className="w-full h-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
@@ -1468,7 +1468,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
         }}
       >
         <div className="flex items-center gap-3">
-          <img
+          <img width={501} height={112}
             src={isLight ? mentoraLogoHorizontalLight : mentoraLogoHorizontalDark}
             alt="Mentora"
             className="h-8 w-auto object-contain cursor-pointer"
@@ -1497,14 +1497,6 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
             className="hover:underline transition-all cursor-pointer"
           >
             Register as Expert
-          </button>
-          <button
-            onClick={() => {
-              window.location.href = "/?portal=admin";
-            }}
-            className="hover:underline transition-all cursor-pointer opacity-70 hover:opacity-100 flex items-center gap-1"
-          >
-            <Lock size={12} /> Executive Desk
           </button>
         </div>
 

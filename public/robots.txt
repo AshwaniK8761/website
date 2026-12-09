@@ -1,0 +1,13 @@
+# Mentora — https://www.mentaura.me
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /client
+Disallow: /expert
+Disallow: /admin
+Disallow: /owner
+Disallow: /login
+Disallow: /reset-password
+Disallow: /*?portal=admin
+
+Sitemap: https://www.mentaura.me/sitemap.xml

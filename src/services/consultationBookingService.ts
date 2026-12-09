@@ -1,6 +1,19 @@
-import { supabase } from '../supabaseClient';
+import { getSupabase } from '../supabaseClient';
 import { COLUMNS, PAGE } from '../lib/columns';
 import { sendRealtimeBroadcast } from '../lib/realtimeBroadcast';
+import { startVisibleInterval } from '../lib/polling';
+
+/** B1-4: last known state of the live booking connection ('live' | 'down' | 'unknown'), for checks and support. */
+export type RealtimeStatus = 'live' | 'down' | 'unknown';
+let realtimeStatus: RealtimeStatus = 'unknown';
+function setRealtimeStatus(next: RealtimeStatus) {
+  realtimeStatus = next;
+  if (typeof window !== 'undefined') {
+    (window as any).__mentoraRealtime = next;
+    window.dispatchEvent(new CustomEvent('mentora_realtime_status', { detail: next }));
+  }
+}
+export function getRealtimeStatus(): RealtimeStatus { return realtimeStatus; }
 import {
   BOOKING_STATUS,
   BookingStatus,
@@ -281,153 +294,6 @@ export function normalizeBooking(row: any): ConsultationBooking {
 }
 
 /**
- * Creates a consultation booking record and writes it into Supabase bookings table.
- * Falls back to local Express server endpoint if direct client insert is blocked.
- */
-export async function createConsultationBooking(
-  input: CreateBookingInput
-): Promise<{ success: boolean; booking?: ConsultationBooking; error?: string; code?: string }> {
-  try {
-    const bookingId = input.id || `bkg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    
-    const clientId = String(input.clientId || input.client_id || 'client-1');
-    const clientName = String(input.clientName || input.client_name || input.client || 'Client');
-    const clientEmail = String(input.clientEmail || input.client_email || 'client@company.com').toLowerCase();
-
-    const expertId = String(input.expertId || input.expert_id || '');
-    const expertName = String(input.expertName || input.expert_name || input.expert || 'Expert');
-    const expertEmail = String(input.expertEmail || input.expert_email || '').toLowerCase();
-
-    let scheduledDate = String(input.scheduledDate || input.scheduled_date || input.date || '');
-    let scheduledTime = String(input.scheduledTime || input.scheduled_time || input.timeSlot || input.time || '');
-
-    if (!scheduledDate && input.when && input.when.includes(',')) {
-      const parts = input.when.split(',');
-      scheduledDate = parts[0]?.trim() || '';
-      if (!scheduledTime && parts[1]) {
-        scheduledTime = parts[1]?.trim() || '';
-      }
-    }
-
-    const dateToUse = scheduledDate || new Date().toISOString().split('T')[0];
-    const timeToUse = scheduledTime || '10:00 AM';
-
-    const topic = String(input.topic || 'Consultation');
-    const durationMinutes = Number(input.durationMinutes || input.duration_minutes || 60);
-
-    // FIX 4: Build scheduled_start from scheduled_date + scheduled_time as IST (+05:30), converting to UTC timestamptz
-    const timeParse = parseIstDateTimeToUtc(dateToUse, timeToUse, durationMinutes);
-    if (!timeParse.valid) {
-      console.error('❌ [BOOKINGS INSERT] Date/Time parsing error:', timeParse.error);
-      return { success: false, error: timeParse.error || 'Invalid scheduled date or time' };
-    }
-
-    const scheduledStart = timeParse.scheduledStart!;
-    const scheduledEnd = timeParse.scheduledEnd!;
-
-    const packageType = String(input.packageType || input.package_type || (input.type === 'hourly' || input.type === 'Hourly' ? 'Hourly Consultation' : 'Project Advisory'));
-    const val = Number(input.value !== undefined ? input.value : (input.price !== undefined ? input.price : (input.rate !== undefined ? input.rate : 600)));
-    const cost = isNaN(val) ? 600 : val;
-    const initialStatus = input.status ? normalizeBookingStatus(input.status) : BOOKING_STATUS.PENDING;
-    const meetLink = input.meetLink || input.meet_link || null;
-
-    // Full Supabase row payload with non-null columns and UTC timestamptz
-    const sbPayload: Record<string, any> = {
-      id: bookingId,
-      client_id: clientId,
-      client_name: clientName,
-      client_email: clientEmail,
-      expert_id: expertId,
-      expert_name: expertName,
-      expert_email: expertEmail,
-      topic: topic,
-      scheduled_date: dateToUse,
-      scheduled_time: timeToUse,
-      scheduled_start: scheduledStart,
-      scheduled_end: scheduledEnd,
-      duration_minutes: durationMinutes,
-      package_type: packageType,
-      value: cost,
-      price: cost,
-      status: initialStatus,
-      meet_link: meetLink,
-      meeting_link: meetLink,
-      // Legacy column compatibility
-      booking_date: dateToUse,
-      start_time: timeToUse,
-      end_time: '11:00 AM',
-      notes: topic,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
-
-    console.log('📝 [BOOKINGS INSERT] Payload:', sbPayload);
-
-    // 1. Primary Write Path: Call backend endpoint /api/bookings with caller headers
-    try {
-      const res = await fetch('/api/bookings', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': clientId,
-          'x-user-email': clientEmail,
-          'x-user-role': 'client'
-        },
-        body: JSON.stringify(sbPayload)
-      });
-      const json = await res.json();
-      if (json.success && json.booking) {
-        console.log('✅ [BOOKINGS INSERT] Booking created via backend endpoint:', json.booking.id);
-        return { success: true, booking: normalizeBooking(json.booking) };
-      }
-      if (json.code === '23505' || String(json.error).includes('23505') || String(json.error).includes('just booked') || String(json.error).includes('unique constraint')) {
-        return {
-          success: false,
-          code: '23505',
-          error: 'This slot was just booked, please choose another time'
-        };
-      }
-      if (json.error) {
-        return { success: false, code: json.code, error: json.error };
-      }
-    } catch (backendErr: any) {
-      console.warn('[BOOKINGS INSERT] Backend endpoint call failed, attempting direct Supabase fallback:', backendErr.message);
-    }
-
-    // 2. Direct Supabase Client fallback (if backend endpoint unreachable)
-    const { data, error } = await supabase
-      .from('bookings')
-      .insert(sbPayload)
-      .select(COLUMNS.BOOKING)
-      .maybeSingle();
-
-    console.log('📡 [BOOKINGS INSERT] Direct Supabase Response/Error:', { data, error: error?.message });
-
-    if (!error && data) {
-      console.log('✅ [BOOKINGS INSERT] Booking successfully created in Supabase directly:', data.id);
-      return { success: true, booking: normalizeBooking(data) };
-    }
-
-    if (error) {
-      console.warn('[BOOKINGS INSERT] Direct Supabase insert warning:', error.message);
-      if (error.code === '23505' || error.message?.includes('23505') || error.message?.includes('unique constraint') || error.message?.includes('idx_bookings_no_double_booking')) {
-        return {
-          success: false,
-          code: '23505',
-          error: 'This slot was just booked, please choose another time'
-        };
-      }
-      return { success: false, code: error.code, error: error.message };
-    }
-
-    return { success: true, booking: normalizeBooking(sbPayload) };
-  } catch (err: any) {
-    console.error('❌ [BOOKINGS INSERT] Unexpected error creating booking:', err);
-    return { success: false, error: err.message };
-  }
-}
-
-/**
  * Role-scoped soft-delete persistence helpers.
  * Ensures soft-deleted bookings stay hidden per role across reloads and real-time events.
  */
@@ -469,27 +335,16 @@ export function isExpertRoleDeleted(id: string, email?: string): boolean {
   return false;
 }
 
-export function isAdminRoleDeleted(id: string): boolean {
-  if (!id) return false;
-  try {
-    const raw = localStorage.getItem('admin_deleted_sessions');
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr) && arr.includes(id)) return true;
-    }
-  } catch {}
-  return false;
-}
-
 export function recordRoleDeleted(id: string, role: string, email?: string): void {
   if (!id) return;
   try {
     const r = (role || 'admin').toLowerCase();
     const cleanEmail = (email || '').toLowerCase().trim();
-    let key = 'admin_deleted_sessions';
+    if (r !== 'client' && r !== 'expert') return;
+    let key: string;
     if (r === 'client') {
       key = cleanEmail ? `client_deleted_sessions_${cleanEmail}` : 'client_deleted_sessions';
-    } else if (r === 'expert') {
+    } else {
       key = cleanEmail ? `expert_deleted_sessions_${cleanEmail}` : 'expert_deleted_sessions';
     }
     const raw = localStorage.getItem(key);
@@ -505,81 +360,37 @@ export function recordRoleDeleted(id: string, role: string, email?: string): voi
 export async function fetchClientBookings(
   clientId: string,
   clientEmail?: string,
-  bookingIds?: string[]
+  _bookingIds?: string[]
 ): Promise<ConsultationBooking[]> {
+  // ALL-002 / ALL-003: the server is the only source. No direct Supabase read and no old copy
+  // from this browser; a failure throws so the page can say "could not load" instead of
+  // showing an empty or stale list.
   const cleanEmail = (clientEmail || '').toLowerCase().trim();
   const cleanId = (clientId || '').trim();
+  const params = new URLSearchParams();
+  if (cleanId) params.append('clientId', cleanId);
+  if (cleanEmail) params.append('clientEmail', cleanEmail);
+  params.append('role', 'client');
+  const list = await readBookingsFromApi(`/api/bookings?${params.toString()}`);
+  return list.map(normalizeBooking).filter(b => !b.deletedByClient && !isClientRoleDeleted(b.id, cleanEmail));
+}
 
-  // 1. Primary Read Path: Call backend endpoint /api/bookings
+/** GET /api/bookings and return the rows, or throw a readable error (network, 401, 5xx, bad body). */
+export class BookingsLoadError extends Error {}
+async function readBookingsFromApi(url: string): Promise<any[]> {
+  let res: Response;
   try {
-    const params = new URLSearchParams();
-    if (cleanId) params.append('clientId', cleanId);
-    if (cleanEmail) params.append('clientEmail', cleanEmail);
-    params.append('role', 'client');
-
-    const res = await fetch(`/api/bookings?${params.toString()}`, {
-      headers: {
-        'x-user-id': cleanId,
-        'x-user-email': cleanEmail,
-        'x-user-role': 'client'
-      }
-    });
-    if (res.ok) {
-      const json = await res.json();
-      const list = json.bookings || json.data;
-      if (json.success && Array.isArray(list)) {
-        const normalized = list.map(normalizeBooking);
-        return normalized.filter(b => !b.deletedByClient && !isClientRoleDeleted(b.id, cleanEmail));
-      }
-    }
-  } catch (apiErr: any) {
-    console.warn('[BOOKINGS SERVICE] /api/bookings endpoint fetch failed, falling back:', apiErr.message);
+    res = await fetch(url);
+  } catch {
+    throw new BookingsLoadError('Could not reach the server. Check your connection and try again.');
   }
-
-  // 2. Direct Supabase Query fallback
-  try {
-    // Only real booking columns (never select('*')); newest first, capped — see src/lib/columns.ts
-    let query = supabase.from('bookings').select(COLUMNS.BOOKING);
-
-    const validIds = Array.isArray(bookingIds) ? bookingIds.filter(Boolean) : [];
-
-    if (validIds.length > 0 && cleanEmail) {
-      query = query.or(`client_email.ilike.${cleanEmail},id.in.(${validIds.join(',')})`);
-    } else if (validIds.length > 0) {
-      query = query.in('id', validIds);
-    } else if (cleanId && cleanEmail) {
-      query = query.or(`client_id.eq.${cleanId},client_email.ilike.${cleanEmail}`);
-    } else if (cleanEmail) {
-      query = query.ilike('client_email', cleanEmail);
-    } else if (cleanId) {
-      query = query.eq('client_id', cleanId);
-    }
-
-    query = query.order('created_at', { ascending: false }).order('id', { ascending: true }).limit(PAGE.BOOKINGS);
-
-    const { data, error } = await query;
-    if (!error && Array.isArray(data)) {
-      const normalized = data.map(normalizeBooking);
-      return normalized.filter(b => !b.deletedByClient && !isClientRoleDeleted(b.id, cleanEmail));
-    }
-  } catch (sbErr: any) {
-    console.warn('[BOOKINGS SERVICE] Supabase direct query fallback note:', sbErr.message);
+  const json: any = await res.json().catch(() => ({}));
+  const list = json?.bookings || json?.data;
+  if (res.status === 401) throw new BookingsLoadError('Your session has ended. Please sign in again.');
+  if (!res.ok || !json?.success || !Array.isArray(list)) {
+    throw new BookingsLoadError(json?.error ? String(json.error) : `Could not load sessions (error ${res.status}).`);
   }
-
-  // 3. Ephemeral local storage cache fallback
-  try {
-    if (typeof localStorage !== 'undefined' && cleanEmail) {
-      const localRaw = localStorage.getItem(`client_upcoming_${cleanEmail}`);
-      if (localRaw) {
-        const parsed = JSON.parse(localRaw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map(normalizeBooking).filter(b => !b.deletedByClient && !isClientRoleDeleted(b.id, cleanEmail));
-        }
-      }
-    }
-  } catch {}
-
-  return [];
+  return list;
 }
 
 /**
@@ -591,166 +402,39 @@ export async function fetchExpertBookings(
   statusFilter?: 'pending' | 'accepted' | 'all',
   expertUserId?: string
 ): Promise<ConsultationBooking[]> {
+  // ALL-002 / ALL-003: server only; failures throw (see fetchClientBookings).
   const cleanEmail = (expertEmail || '').toLowerCase().trim();
   const cleanId = (expertId || '').trim();
   const cleanUserId = (expertUserId || '').trim();
-
-  console.log('🔍 [EXPERT PORTAL FETCH] Query params:', { expertId: cleanId, expertEmail: cleanEmail, expertUserId: cleanUserId, statusFilter });
-
-  // 1. Primary Read Path: Call backend endpoint /api/bookings
-  try {
-    const params = new URLSearchParams();
-    if (cleanId) params.append('expertId', cleanId);
-    if (cleanEmail) params.append('expertEmail', cleanEmail);
-    if (cleanUserId) params.append('expertUserId', cleanUserId);
-    params.append('role', 'expert');
-
-    const res = await fetch(`/api/bookings?${params.toString()}`, {
-      headers: {
-        'x-user-id': cleanId || cleanUserId,
-        'x-user-email': cleanEmail,
-        'x-user-role': 'expert'
-      }
-    });
-    if (res.ok) {
-      const json = await res.json();
-      const list = json.bookings || json.data;
-      if (json.success && Array.isArray(list)) {
-        let normalized = list.map(normalizeBooking);
-        normalized = normalized.filter(b => !b.deletedByExpert && !isExpertRoleDeleted(b.id, cleanEmail));
-        if (statusFilter === 'pending') {
-          return normalized.filter(b => {
-            const st = (b.status || '').toLowerCase();
-            return st === 'pending' || st.includes('pending');
-          });
-        } else if (statusFilter === 'accepted') {
-          return normalized.filter(b => {
-            const st = (b.status || '').toLowerCase();
-            return st === 'accepted' || st.includes('accept') || st.includes('confirmed');
-          });
-        }
-        return normalized;
-      }
-    }
-  } catch (apiErr: any) {
-    console.warn('[EXPERT PORTAL FETCH] /api/bookings endpoint fetch failed, falling back:', apiErr.message);
+  const params = new URLSearchParams();
+  if (cleanId) params.append('expertId', cleanId);
+  if (cleanEmail) params.append('expertEmail', cleanEmail);
+  if (cleanUserId) params.append('expertUserId', cleanUserId);
+  params.append('role', 'expert');
+  const list = await readBookingsFromApi(`/api/bookings?${params.toString()}`);
+  const normalized = list.map(normalizeBooking).filter(b => !b.deletedByExpert && !isExpertRoleDeleted(b.id, cleanEmail));
+  if (statusFilter === 'pending') {
+    return normalized.filter(b => (b.status || '').toLowerCase().includes('pending'));
   }
-
-  // 2. Direct Supabase Query fallback
-  try {
-    // Only real booking columns (never select('*')); newest first, capped — see src/lib/columns.ts
-    let query = supabase.from('bookings').select(COLUMNS.BOOKING);
-
-    const orClauses: string[] = [];
-    if (cleanId) orClauses.push(`expert_id.eq.${cleanId}`);
-    if (cleanUserId && cleanUserId !== cleanId) orClauses.push(`expert_id.eq.${cleanUserId}`);
-    if (cleanEmail) orClauses.push(`expert_email.ilike.${cleanEmail}`);
-
-    if (orClauses.length > 0) {
-      query = query.or(orClauses.join(','));
-    }
-
-    if (statusFilter === 'pending') {
-      query = query.or('status.eq.pending,status.ilike.%pending%');
-    } else if (statusFilter === 'accepted') {
-      query = query.or('status.eq.accepted,status.ilike.%accepted%,status.ilike.%confirmed%');
-    }
-
-    query = query.order('created_at', { ascending: false }).order('id', { ascending: true }).limit(PAGE.BOOKINGS);
-
-    const { data, error } = await query;
-    if (!error && Array.isArray(data)) {
-      const normalized = data.map(normalizeBooking);
-      return normalized.filter(b => !b.deletedByExpert && !isExpertRoleDeleted(b.id, cleanEmail));
-    }
-  } catch (sbErr: any) {
-    console.warn('[EXPERT PORTAL FETCH] Supabase direct query fallback note:', sbErr.message);
+  if (statusFilter === 'accepted') {
+    return normalized.filter(b => { const st = (b.status || '').toLowerCase(); return st.includes('accept') || st.includes('confirmed'); });
   }
-
-  // 3. Ephemeral local storage cache fallback
-  try {
-    if (typeof localStorage !== 'undefined' && cleanEmail) {
-      const accRaw = localStorage.getItem(`expert_accepted_sessions_${cleanEmail}`);
-      const reqRaw = localStorage.getItem(`expert_requests_${cleanEmail}`);
-      const accList = accRaw ? JSON.parse(accRaw) : [];
-      const reqList = reqRaw ? JSON.parse(reqRaw) : [];
-      const combined = [...(Array.isArray(accList) ? accList : []), ...(Array.isArray(reqList) ? reqList : [])];
-      if (combined.length > 0) {
-        const normalized = combined.map(normalizeBooking).filter(b => !b.deletedByExpert && !isExpertRoleDeleted(b.id, cleanEmail));
-        if (statusFilter === 'pending') {
-          return normalized.filter(b => (b.status || '').toLowerCase().includes('pending'));
-        } else if (statusFilter === 'accepted') {
-          return normalized.filter(b => (b.status || '').toLowerCase().includes('accept') || (b.status || '').toLowerCase().includes('confirmed'));
-        }
-        return normalized;
-      }
-    }
-  } catch {}
-
-  return [];
+  return normalized;
 }
 
 /**
  * Fetches all bookings across the platform for the Admin Ops Desk.
  */
 export async function fetchAllBookingsForAdmin(): Promise<ConsultationBooking[]> {
-  console.log('🔍 [ADMIN PORTAL FETCH] Fetching all bookings for Admin Ops Desk...');
-
-  // 1. Primary Read Path: Call backend endpoint /api/bookings?role=admin
-  try {
-    // All pages (was: only the newest 200, so older completed sessions awaiting payout were missing).
-    // shortcut: loads at most 10 x 500 bookings; move Session Ops to server-side filters past that.
-    const list: any[] = [];
-    let ok = false;
-    for (let offset = 0; offset < 5000; offset += 500) {
-      const res = await fetch(`/api/bookings?role=admin&limit=500&offset=${offset}`, { headers: { 'x-user-role': 'admin' } });
-      if (!res.ok) break;
-      const json = await res.json();
-      const page = json.bookings || json.data;
-      if (!json.success || !Array.isArray(page)) break;
-      ok = true;
-      list.push(...page);
-      if (page.length < 500) break;
-    }
-    if (ok && list.length > 0) {
-      const normalized = list.map(normalizeBooking);
-      return normalized.filter(b => !b.deletedByAdmin && !isAdminRoleDeleted(b.id));
-    }
-  } catch (apiErr: any) {
-    console.warn('[ADMIN PORTAL FETCH] /api/bookings endpoint fetch failed, falling back:', apiErr.message);
+  // ALL-002 / ALL-003: server only, all pages; any failed page throws (no partial list shown as complete).
+  // shortcut: loads at most 10 x 500 bookings; move Session Ops to server-side filters past that.
+  const list: any[] = [];
+  for (let offset = 0; offset < 5000; offset += 500) {
+    const page = await readBookingsFromApi(`/api/bookings?role=admin&limit=500&offset=${offset}`);
+    list.push(...page);
+    if (page.length < 500) break;
   }
-
-  // 2. Direct Supabase Query fallback
-  try {
-    const { data, error } = await supabase
-      .from('bookings')
-      .select(COLUMNS.BOOKING)
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: true })
-      .limit(PAGE.BOOKINGS);
-
-    if (!error && Array.isArray(data) && data.length > 0) {
-      const normalized = data.map(normalizeBooking);
-      return normalized.filter(b => !b.deletedByAdmin && !isAdminRoleDeleted(b.id));
-    }
-  } catch (sbErr: any) {
-    console.warn('[ADMIN PORTAL FETCH] Supabase direct query fallback note:', sbErr.message);
-  }
-
-  // 3. Ephemeral local storage cache fallback
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem('app_platform_sessions');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map(normalizeBooking).filter(b => !b.deletedByAdmin && !isAdminRoleDeleted(b.id));
-        }
-      }
-    }
-  } catch {}
-
-  return [];
+  return list.map(normalizeBooking).filter(b => !b.deletedByAdmin);
 }
 
 /**
@@ -794,45 +478,24 @@ export async function updateBookingStatus(
 
     console.log('🔄 [BOOKINGS UPDATE] Updating booking status:', { bookingId, status: canonicalStatus, payload });
 
-    // Primary write path: Call backend endpoint /api/bookings/:id with caller headers
-    let updatedBookingData: any = null;
+    // DATA-02 / ALL-003: the server is the only write path. The old direct Supabase fallback was
+    // blocked by RLS ("0 rows, no error") and then reported success, so accept / decline / Meet
+    // link could show "saved" when nothing was saved.
+    let res: Response;
     try {
-      const res = await fetch(`/api/bookings/${bookingId}`, {
+      res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}`, {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': callerInfo.userId || '',
-          'x-user-email': callerInfo.userEmail || '',
-          'x-user-role': callerInfo.userRole || 'admin'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      const json = await res.json();
-      if (json.success) {
-        updatedBookingData = json.booking || { id: bookingId, ...payload };
-      } else if (json.error) {
-        console.warn('[BOOKINGS UPDATE] API endpoint returned error:', json.error);
-        return { success: false, error: json.error };
-      }
-    } catch (apiErr: any) {
-      console.warn('[BOOKINGS UPDATE] API endpoint call failed, attempting direct Supabase fallback:', apiErr.message);
+    } catch {
+      return { success: false, error: 'Could not reach the server. Nothing was changed; please try again.' };
     }
-
-    // Direct Supabase Client fallback (or primary if API failed)
-    if (!updatedBookingData) {
-      const { data, error } = await supabase
-        .from('bookings')
-        .update(payload)
-        .eq('id', bookingId)
-        .select(COLUMNS.BOOKING)
-        .maybeSingle();
-
-      if (error) {
-        console.warn('[BOOKINGS UPDATE] Direct update error:', error.message);
-        return { success: false, error: error.message };
-      }
-      updatedBookingData = data || { id: bookingId, ...payload };
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success || !json?.booking) {
+      return { success: false, error: json?.error || `The change was not saved (error ${res.status}).` };
     }
+    const updatedBookingData = json.booking;
 
     // Broadcast update across cross-portal channels
     try {
@@ -865,41 +528,20 @@ export async function deleteBooking(
         ? { deleted_by_expert: true, updated_at: new Date().toISOString() }
         : { deleted_by_client: true, updated_at: new Date().toISOString() };
 
-    // Primary write path: Call backend endpoint /api/bookings/:id with caller headers & body
+    // ALL-003: server only; the row is hidden only after the server confirms the save.
+    let res: Response;
     try {
-      const res = await fetch(`/api/bookings/${bookingId}`, {
+      res = await fetch(`/api/bookings/${encodeURIComponent(bookingId)}`, {
         method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': callerInfo.userId || '',
-          'x-user-email': callerInfo.userEmail || '',
-          'x-user-role': role
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role })
       });
-      const json = await res.json();
-      if (json.success) { recordRoleDeleted(bookingId, role, callerInfo.userEmail); return { success: true }; }
-      if (json.error) console.warn('[BOOKINGS SOFT-DELETE] API endpoint note:', json.error);
-    } catch (apiErr: any) {
-      console.warn('[BOOKINGS SOFT-DELETE] API endpoint call failed, attempting direct Supabase fallback:', apiErr.message);
+    } catch {
+      return { success: false, error: 'Could not reach the server. Nothing was removed; please try again.' };
     }
-
-    // Direct Supabase Client fallback (SOFT DELETE - UPDATE ONLY, NEVER DELETE)
-    try {
-      const { data: changed, error } = await supabase
-        .from('bookings')
-        .update(updateField)
-        .eq('id', bookingId)
-        .select('id');
-
-      // RLS makes a refused update look like "0 rows, no error": treat that as a failure too
-      if (error || !changed?.length) {
-        console.warn('[BOOKINGS SOFT-DELETE] Direct Supabase update note:', error?.message || 'no row updated');
-        return { success: false, error: error?.message || 'The booking could not be removed.' };
-      }
-    } catch (sbErr: any) {
-      console.warn('[BOOKINGS SOFT-DELETE] Supabase fallback catch note:', sbErr.message);
-      return { success: false, error: sbErr.message };
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) {
+      return { success: false, error: json?.error || `The booking could not be removed (error ${res.status}).` };
     }
 
     // (was: success reported even when nothing was saved; the row is hidden only after a real save)
@@ -911,17 +553,27 @@ export async function deleteBooking(
 }
 
 /**
- * Subscribes to Supabase Realtime postgres_changes on the bookings table.
- * Automatically handles deduplication and triggers callbacks for INSERT, UPDATE, DELETE.
+ * Listens for "booking changed" broadcast signals and re-reads that booking from the server (RT-01).
+ * Re-reads are debounced per booking id; nothing from the message itself is applied.
  */
 export function subscribeToBookingsRealtime({
   channelName = 'bookings-realtime-channel',
   filter,
   onInsert,
   onUpdate,
-  onDelete
+  onDelete,
+  onLiveDown,
+  liveDownRefreshMs = 30_000
 }: {
   channelName?: string;
+  /**
+   * B1-4: called every `liveDownRefreshMs` (only while the tab is visible) when the live
+   * connection is NOT working (blocked, timed out, closed, or Realtime is off in Supabase), so the
+   * other portal's changes still show up within about 30 s instead of the 5-minute safety refresh.
+   * It never runs while the live connection is healthy, so it adds no traffic in normal use.
+   */
+  onLiveDown?: () => void;
+  liveDownRefreshMs?: number;
   /**
    * Row filter, e.g. "client_email=eq.ana@x.com". Without it, EVERY booking change in the whole
    * table is pushed to this browser (other users' data too). Only the admin should omit it.
@@ -933,72 +585,53 @@ export function subscribeToBookingsRealtime({
   onUpdate?: (booking: ConsultationBooking) => void;
   onDelete?: (deletedId: string) => void;
 }): () => void {
-  console.log(`🔌 [BOOKINGS REALTIME] Subscribing channel: "${channelName}"`);
-  
-  const channel = supabase.channel(channelName)
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'bookings',
-        ...(filter ? { filter } : {})
-      },
-      (payload: any) => {
-        const { eventType, new: newRec, old: oldRec } = payload;
-        console.log(`⚡ [BOOKINGS REALTIME] Event ${eventType}:`, {
-          id: newRec?.id || oldRec?.id,
-          status: newRec?.status,
-          client: newRec?.client_name,
-          expert: newRec?.expert_name
-        });
+  // RT-01: the anon key cannot receive postgres_changes on bookings (RLS), so that listener never
+  // fired and is gone. Broadcast messages can be sent by anyone who has the public anon key, so
+  // their payload is NEVER applied (it could carry a fake status or a fake Meet link). A message
+  // only means "booking X may have changed": we re-read X from the server, which returns it only
+  // if this signed-in user may see it.
+  void filter; void onInsert; void onDelete;
+  const pending = new Set<string>();
+  const reread = (rawId: unknown) => {
+    const id = String(rawId || '');
+    if (!id || !onUpdate || pending.has(id) || !/^[\w.@-]{1,100}$/.test(id)) return;
+    pending.add(id);
+    setTimeout(async () => {
+      try {
+        const rows = await readBookingsFromApi(`/api/bookings?id=${encodeURIComponent(id)}&limit=1`);
+        if (rows[0]) onUpdate(normalizeBooking(rows[0]));
+      } catch { /* not ours, or the server is down: the regular refresh will catch up */ }
+      finally { pending.delete(id); }
+    }, 250);
+  };
 
-        if (eventType === 'INSERT' && newRec && onInsert) {
-          onInsert(normalizeBooking(newRec));
-        } else if (eventType === 'UPDATE' && newRec && onUpdate) {
-          onUpdate(normalizeBooking(newRec));
-        } else if (eventType === 'DELETE' && oldRec?.id && onDelete) {
-          onDelete(String(oldRec.id));
-        }
-      }
-    )
-    .on(
-      'broadcast',
-      { event: 'booking_decision_updated' },
-      (e: any) => {
-        const p = e.payload;
-        console.log('⚡ [BOOKINGS REALTIME BROADCAST] booking_decision_updated:', p);
-        if (p && p.bookingId && onUpdate) {
-          onUpdate(normalizeBooking({
-            id: p.bookingId,
-            status: p.status || p.decision,
-            expert_name: p.expertName,
-            client_email: p.clientEmail,
-            topic: p.topic,
-            meet_link: p.meet_link || p.meetUrl,
-            meeting_link: p.meeting_link || p.meetUrl
-          }));
-        }
-      }
-    )
-    .on(
-      'broadcast',
-      { event: 'booking_updated' },
-      (e: any) => {
-        const p = e.payload;
-        console.log('⚡ [BOOKINGS REALTIME BROADCAST] booking_updated:', p);
-        if (p && (p.id || p.bookingId) && onUpdate) {
-          onUpdate(normalizeBooking(p.id ? p : { ...p, id: p.bookingId }));
-        }
-      }
-    )
-    .subscribe((status: string) => {
-      console.log(`📡 [BOOKINGS REALTIME] Channel "${channelName}" status:`, status);
-    });
+  let stopped = false;
+  let cleanup: (() => void) | null = null;
+  let live = false;
+  let liveSeenBefore = false;
+  const stopFallback = onLiveDown
+    ? startVisibleInterval(() => { if (!live && !stopped) onLiveDown(); }, liveDownRefreshMs)
+    : () => {};
+  getSupabase().then((supabase) => {
+    if (stopped) return;
+    const channel = supabase.channel(channelName)
+      .on('broadcast', { event: 'booking_decision_updated' }, (e: any) => reread(e?.payload?.bookingId || e?.payload?.id))
+      .on('broadcast', { event: 'booking_updated' }, (e: any) => reread(e?.payload?.id || e?.payload?.bookingId))
+      .subscribe((status: string) => {
+        const wasLive = live;
+        live = status === 'SUBSCRIBED';
+        // Coming back after an outage: catch up once on anything missed while disconnected.
+        if (live && !wasLive && liveSeenBefore && onLiveDown) onLiveDown();
+        if (live) liveSeenBefore = true;
+        setRealtimeStatus(live ? 'live' : 'down');
+      });
+    cleanup = () => { supabase.removeChannel(channel); };
+  }).catch(() => { live = false; setRealtimeStatus('down'); /* the live-down refresh covers this */ });
 
   return () => {
-    console.log(`🔌 [BOOKINGS REALTIME] Unsubscribing channel: "${channelName}"`);
-    supabase.removeChannel(channel);
+    stopped = true;
+    stopFallback();
+    cleanup?.();
   };
 }
 

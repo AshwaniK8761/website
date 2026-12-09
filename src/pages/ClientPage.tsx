@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, Suspense, lazy } from "react";
+import { ModalSurface } from '../components/ModalSurface';
 import { ExpertAvailability } from "../types";
 import {
   Search, SlidersHorizontal, Star, ShieldCheck, Wallet, Bell, ChevronRight, ChevronLeft,
@@ -12,7 +13,6 @@ import {
 // canvas-confetti loads on the first celebration only (not part of the first download)
 const confetti = (o: Record<string, unknown>) => { import("canvas-confetti").then((m) => m.default(o)).catch(() => {}); };
 
-import { supabase } from "../supabaseClient";
 import { sendRealtimeBroadcast } from "../lib/realtimeBroadcast";
 import { clearSessionToken } from "../lib/apiAuth";
 import { mongoDB, ExpertDoc, ExpertDocumentsRecord, ExpertDocumentItem, getDocFile } from "../mongoDBService";
@@ -30,7 +30,7 @@ import {
   deleteExpertDocument,
   getDocumentSignedUrl
 } from "../services/expertDocumentsService";
-import { processRazorpayPayment } from "../services/razorpayService";
+import { topUpWalletOnline } from "../services/razorpayService";
 import { MetalButton } from "../components/ui/metal-button";
 import { NotificationCenter } from "../components/NotificationCenter";
 import { PasswordResetPanel, ChangePasswordForm } from "../components/PasswordResetPanel";
@@ -68,7 +68,6 @@ import { ExpertBackgroundVideo } from "../components/ExpertBackgroundVideo";
 import { motion } from "framer-motion";
 import { GlobalButtonMagnification } from "../components/GlobalButtonMagnification";
 import {
-  createConsultationBooking,
   fetchClientBookings,
   fetchExpertBookings,
   fetchAllBookingsForAdmin,
@@ -106,6 +105,9 @@ import { display, body, sanitizeBookings, Logo, ThemeToggle, Pill, Stars, Button
 /* ---------------------------------------------------------------
    CLIENT PAGE
 ---------------------------------------------------------------- */
+/** Part C: the simulated UPI top-up exists only in demo builds (VITE_DEMO_MODE=true). */
+const DEMO_TOPUP = import.meta.env.VITE_DEMO_MODE === 'true';
+
 function ClientPage({ 
   setPage, 
   clientProfile, 
@@ -152,6 +154,8 @@ function ClientPage({
   const clientEmailClean = (clientProfile?.email || '').toLowerCase().trim();
   const clientIdClean = String(clientProfile?.id || '').toLowerCase().trim();
 
+  // ALL-002: set when the server could not be asked for this client's sessions.
+  const [sessionsLoadError, setSessionsLoadError] = useState('');
   const [upcoming, setUpcoming] = useState<any[]>(() => {
     const saved = localStorage.getItem(storageKey);
     if (!saved) return [];
@@ -281,6 +285,7 @@ function ClientPage({
         } catch {}
 
         const rawSbBookings = await fetchClientBookings(clientProfile?.id, clientProfile?.email, localBookingIds);
+        setSessionsLoadError('');
         const sbBookings = rawSbBookings.filter(b => !b.deletedByClient && !isClientRoleDeleted(b.id, clientEmailClean));
 
         if (sbBookings.length > 0) {
@@ -326,8 +331,9 @@ function ClientPage({
             return merged;
           });
         }
-      } catch (err) {
-        console.warn('[CLIENT PAGE] Supabase initial load note:', err);
+      } catch (err: any) {
+        console.warn('[CLIENT PAGE] sessions could not be loaded:', err);
+        setSessionsLoadError(err?.message || 'Could not load your sessions.');
       }
     };
 
@@ -336,6 +342,8 @@ function ClientPage({
     // 2. Real-time Subscription to Supabase bookings table
     const unsubRealtime = subscribeToBookingsRealtime({
       channelName: 'bookings-realtime-channel',
+      // B1-4: if the live connection is down, refresh every 30 s instead of waiting for the 5-minute timer.
+      onLiveDown: () => { void refreshUpcoming(); },
       // Only this client's bookings (emails are stored lowercase). Without a filter every booking in
       // the whole table was pushed to every client's browser.
       filter: clientEmailClean ? `client_email=eq.${clientEmailClean}` : undefined,
@@ -456,6 +464,7 @@ function ClientPage({
       try {
         const localIds = localList.map(b => String(b.id)).filter(Boolean);
         const sbBookings = await fetchClientBookings(clientProfile?.id, clientProfile?.email, localIds);
+        setSessionsLoadError('');
         const validSbBookings = (sbBookings || []).filter(b => b && b.id && !b.deletedByClient && !isClientRoleDeleted(b.id, clientEmailClean));
 
         if (validSbBookings.length > 0) {
@@ -504,7 +513,9 @@ function ClientPage({
           // 2 minutes that may not have reached it yet (was: the whole browser copy, forever).
           setUpcoming(prev => prev.filter(p => p && p.id && p.created_at && Date.now() - new Date(p.created_at).getTime() < 120000));
         }
-      } catch (sbErr) {
+      } catch (sbErr: any) {
+        // Say so; the copy kept in this browser stays visible but is marked as possibly out of date.
+        setSessionsLoadError(sbErr?.message || 'Could not load your sessions.');
         if (localList.length > 0) {
           const cleaned = localList.filter(b => b && b.id && !isClientRoleDeleted(b.id, clientEmailClean) && !b.deletedByClient && ((b.clientEmail || b.client_email || '').toLowerCase().trim() === clientEmailClean || !(b.clientEmail || b.client_email)));
           setUpcoming(cleaned);
@@ -673,9 +684,9 @@ function ClientPage({
 
       const newRev = {
         id: `rev-${Date.now()}`,
-        clientName: clientProfile?.name || "Corporate Client",
-        clientAvatar: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80",
-        clientId: clientProfile?.id || clientProfile?.email || "client-1",
+        clientName: clientProfile?.name || clientProfile?.email || "Client",
+        clientAvatar: "", // AUTH-003: no stock photo; the list shows initials
+        clientId: clientProfile?.id || clientProfile?.email || "",
         clientEmail: clientProfile?.email || "",
         expertName: targetExp?.name || reviewExpertName,
         expertEmail: targetExp?.email || "",
@@ -810,35 +821,15 @@ function ClientPage({
   const handleBookingSuccess = async (newBooking: any, cost: number, paidOnServer?: { balance: number; booking: any }) => {
     const bookingWithClient = {
       ...newBooking,
-      client: newBooking.client || clientProfile?.name || "Client ABC",
-      clientEmail: newBooking.clientEmail || clientProfile?.email || "client@company.com"
+      client: newBooking.client || clientProfile?.name || "",
+      clientEmail: newBooking.clientEmail || clientProfile?.email || ""
     };
 
-    const scheduledDate = bookingWithClient.date || (bookingWithClient.when ? bookingWithClient.when.split(',')[0].trim() : '');
-    const scheduledTime = bookingWithClient.timeSlot || (bookingWithClient.when ? bookingWithClient.when.split(',')[1]?.trim() : '');
-
-    // Booking + payment already done atomically on the server (checkout); otherwise the
-    // previous path: create the booking FIRST, then deduct the wallet.
-    const res = paidOnServer
+    // DATA-01: booking + slot lock + payment are written in one server call (checkout). This
+    // handler only mirrors that result; there is no second "create the booking" write any more.
+    const res = paidOnServer?.booking
       ? { success: true, booking: normalizeBooking(paidOnServer.booking), error: undefined as string | undefined, code: undefined as string | undefined }
-      : await createConsultationBooking({
-      id: bookingWithClient.id,
-      clientId: clientProfile?.id || bookingWithClient.clientId || clientProfile?.email || 'client-1',
-      clientName: bookingWithClient.client,
-      clientEmail: bookingWithClient.clientEmail,
-      expertId: selectedExpertForBooking?.id || bookingWithClient.expertId || '',
-      expertName: selectedExpertForBooking?.name || bookingWithClient.expert || '',
-      expertEmail: selectedExpertForBooking?.email || bookingWithClient.expertEmail || '',
-      topic: bookingWithClient.topic || 'Consultation',
-      scheduledDate,
-      scheduledTime,
-      when: bookingWithClient.when,
-      durationMinutes: 60,
-      packageType: bookingWithClient.type === "hourly" || bookingWithClient.type === "Hourly" ? "Hourly Consultation" : "Project Advisory",
-      value: cost,
-      price: cost,
-      status: 'pending'
-    });
+      : { success: false, booking: undefined, error: "The booking was not confirmed by the server. Please reload and check your sessions.", code: 'no_server_booking' as string | undefined };
 
     if (!res.success) {
       console.error('❌ [CLIENT BOOKING] Booking insert failed:', res.error);
@@ -912,7 +903,7 @@ function ClientPage({
       recipientId: selectedExpertForBooking?.email || bookingWithClient.expertEmail || bookingWithClient.expert,
       type: "booking",
       title: "New Advisory Session Booked!",
-      message: `${bookingWithClient.client} booked "${bookingWithClient.topic}" for ${bookingWithClient.when}.`,
+      message: `${bookingWithClient.client || bookingWithClient.clientEmail} booked "${bookingWithClient.topic}" for ${bookingWithClient.when}.`,
       actionLink: "expert"
     });
     notificationService.add({
@@ -927,7 +918,7 @@ function ClientPage({
       target: "admin",
       type: "booking",
       title: "New Platform Booking",
-      message: `${bookingWithClient.client} booked ${bookingWithClient.expert} (₹${cost}).`,
+      message: `${bookingWithClient.client || bookingWithClient.clientEmail} booked ${bookingWithClient.expert} (₹${cost}).`,
       actionLink: "owner"
     });
 
@@ -991,11 +982,44 @@ function ClientPage({
       return;
     }
     setShowWalletModal(false);
+
+    // Part C-1: real money only through Razorpay; the server verifies the payment and credits the wallet.
+    const online = await topUpWalletOnline({
+      amountInRupees: amt,
+      userEmail: clientProfile?.email || '',
+      userName: clientProfile?.name,
+      userPhone: clientProfile?.phone
+    });
+    if (online.success) {
+      const bal = Number(online.balance) || 0;
+      setWalletBalance(bal);
+      try { localStorage.setItem(walletStorageKey, String(bal)); } catch {}
+      notificationEngine.trigger("payment_success", {
+        recipientId: clientProfile?.email,
+        recipientName: clientProfile?.name,
+        recipientType: "client",
+        clientName: clientProfile?.name || "Client",
+        amount: `₹${amt.toLocaleString("en-IN")}`,
+        topic: "Wallet top-up",
+        actionLink: "client"
+      }).catch(() => {});
+      alert(`✅ ₹${amt.toLocaleString("en-IN")} added to your wallet.`);
+      return;
+    }
+    if (online.code !== 'not_configured' || import.meta.env.VITE_DEMO_MODE !== 'true') {
+      if (online.code !== 'cancelled') {
+        alert(online.code === 'not_configured'
+          ? "Online wallet top-up is not available yet. Nothing was charged."
+          : `⚠️ ${online.message}`);
+      }
+      return;
+    }
+    // DEMO_MODE only (never production): the labelled simulated UPI screen below.
     const chosenApp = UPI_APPS.find(a => a.id === selectedUpiApp) || UPI_APPS[0];
 
     // One idempotency key per top-up attempt: a retried / double-fired success can never credit twice.
     upiTopupKeyRef.current = `topup-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    // Launch Fast-Track NPCI UPI Gateway Modal for instant payment
+    // Demo mode only: show the simulated UPI screen (no real payment)
     setActiveUpiGatewayModal({
       amount: amt,
       app: chosenApp,
@@ -1022,7 +1046,7 @@ function ClientPage({
 
     depositWallet({
       userId: clientProfile?.id || clientProfile?.email,
-      userEmail: clientProfile?.email || 'client@company.com',
+      userEmail: clientProfile?.email || '',
       amount: amt,
       description: `Wallet Funded via UPI (₹${amt})`,
       idempotencyKey: upiTopupKeyRef.current
@@ -1211,14 +1235,14 @@ function ClientPage({
       >
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-xl flex items-center justify-center text-xs font-black bg-gradient-to-tr from-amber-500 to-amber-700 text-slate-950 shadow-md">
-            {clientProfile?.initials || "CC"}
+            {clientProfile?.initials || "—"}
           </div>
           <div>
             <span className={`text-xs font-bold block ${isLight ? "text-slate-900" : "text-white"}`}>
-              {clientProfile?.name || "Corporate Client"} <span className={`${isLight ? "text-slate-500" : "text-slate-400"} font-normal`}>({clientProfile?.company || "Enterprise"})</span>
+              {clientProfile?.name || clientProfile?.email || "Client"}{clientProfile?.company ? <span className={`${isLight ? "text-slate-500" : "text-slate-400"} font-normal`}> ({clientProfile.company})</span> : null}
             </span>
             <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-              {clientProfile?.email || "client@company.com"} · {clientProfile?.phone || ""}
+              {clientProfile?.email || ""} · {clientProfile?.phone || ""}
             </span>
           </div>
         </div>
@@ -1226,7 +1250,7 @@ function ClientPage({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={() => {
-              setReviewExpertName(filteredExperts[0]?.name || "Sunita Rao");
+              setReviewExpertName(filteredExperts[0]?.name || "");
               setShowReviewModal(true);
             }}
             className="text-xs px-3.5 py-1.5 rounded-xl font-bold border flex items-center gap-1.5 cursor-pointer transition-all hover:brightness-110 shadow-sm"
@@ -1441,8 +1465,17 @@ function ClientPage({
           <p className={`text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 ${isLight ? "text-slate-600" : "text-slate-400"}`}>
             <CalendarDays size={13} className={isLight ? "text-amber-600" : "text-amber-400"} /> Scheduled Sessions ({upcoming.length})
           </p>
+          {sessionsLoadError && (
+            <div role="alert" className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${isLight ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-rose-500/10 border-rose-500/30 text-rose-200"}`}>
+              <div className="flex-1">
+                <p className="font-bold">Your sessions could not be loaded</p>
+                <p className="text-[11px] mt-0.5 leading-relaxed">{sessionsLoadError}{upcoming.length > 0 ? " The list below is the copy saved in this browser and may be out of date." : ""}</p>
+              </div>
+              <button type="button" onClick={() => window.dispatchEvent(new Event("mongo_db_updated"))} className="px-2.5 py-1 rounded-lg border border-current text-[11px] font-bold">Retry</button>
+            </div>
+          )}
           <div className="flex flex-col gap-3.5">
-            {upcoming.length === 0 ? (
+            {upcoming.length === 0 && !sessionsLoadError ? (
               <div 
                 className={`p-6 rounded-2xl text-center border space-y-2 shadow-sm ${
                   isLight ? "border-slate-200 bg-white" : "border-white/10 bg-[#0B111A]/80 shadow-md"
@@ -1558,7 +1591,7 @@ function ClientPage({
                         ) : (
                           <button
                             onClick={() => {
-                              setReviewExpertName(s.expert || "Sunita Rao");
+                              setReviewExpertName(s.expert || "");
                               setReviewSessionId(s.id);
                               setShowReviewModal(true);
                             }}
@@ -1597,7 +1630,7 @@ function ClientPage({
                         <div className="flex gap-2">
                           <button
                             onClick={() => window.open(s.meetUrl, "_blank", "noopener,noreferrer")}
-                            className="flex-1 py-2 px-3 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all hover:scale-[1.01]"
+                            className="flex-1 py-2 px-3 rounded-lg text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all hover:scale-[1.01]"
                           >
                             <Video size={13} /> Join Meeting ↗
                           </button>
@@ -1915,7 +1948,7 @@ function ClientPage({
       )}
 
       {showWalletModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+        <ModalSurface onDismiss={() => setShowWalletModal(false)} aria-label="Add money to wallet" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
           <div 
             className={`w-full max-w-md p-6 rounded-2xl space-y-5 shadow-2xl relative max-h-[90vh] overflow-y-auto border transition-all ${
               isLight ? "bg-white border-slate-200 text-slate-900 shadow-2xl" : "bg-[#0B111A] border-white/15 text-white"
@@ -1925,9 +1958,9 @@ function ClientPage({
             <div className={`flex justify-between items-center pb-3 border-b ${isLight ? "border-slate-100" : "border-white/10"}`}>
               <div>
                 <span style={{ ...display }} className={`text-xl font-extrabold block ${isLight ? "text-slate-900" : "text-white"}`}>Top Up Client Smart Wallet</span>
-                <span className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>Select Instant UPI or Cards to fund escrow balance</span>
+                <span className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>Pay by UPI, card or net banking</span>
               </div>
-              <button 
+              <button aria-label="Close" 
                 onClick={() => setShowWalletModal(false)} 
                 className={`p-1.5 rounded-full cursor-pointer transition-colors ${
                   isLight ? "bg-slate-100 text-slate-500 hover:text-slate-900 hover:bg-slate-200" : "bg-white/10 text-slate-300 hover:text-white"
@@ -2000,7 +2033,9 @@ function ClientPage({
                 </div>
               </div>
 
-              {/* Indian UPI Apps Selection Grid */}
+              {/* Indian UPI Apps Selection Grid: only for the simulated demo top-up. Real payments choose
+                  UPI / card / net banking inside Razorpay Checkout, so these controls would do nothing. */}
+              {DEMO_TOPUP && (<>
               <div>
                 <label className={`text-[11px] font-bold uppercase tracking-wider block mb-1.5 ${isLight ? "text-slate-600" : "text-slate-400"}`}>
                   2. Select UPI Payment App
@@ -2056,23 +2091,24 @@ function ClientPage({
                   }`}
                 />
               </div>
+              </>)}
 
-              {/* NPCI Verified Security Badge */}
+              {/* Payment note: plain facts only (no certification claims). */}
               <div className={`flex items-center justify-between p-3 rounded-xl border text-[11px] ${
                 isLight ? "bg-emerald-50 border-emerald-200 text-emerald-900" : "bg-emerald-950/40 border-emerald-500/30 text-emerald-300"
               }`}>
                 <span className="flex items-center gap-1.5 font-semibold">
-                  <ShieldCheck size={14} className={isLight ? "text-emerald-700 shrink-0" : "text-emerald-400 shrink-0"} /> NPCI Verified 256-bit Encrypted UPI Gateway
+                  <ShieldCheck size={14} className={isLight ? "text-emerald-700 shrink-0" : "text-emerald-400 shrink-0"} /> {DEMO_TOPUP ? "Demo mode: no real money is charged." : "Payment is processed by Razorpay. You choose UPI, card or net banking in the next step."}
                 </span>
               </div>
 
               {/* Submit Payment Button */}
               <Button3D full type="submit" variant="brass" className="py-3 font-bold text-sm">
-                <Wallet size={15} /> Pay ₹{topupAmt.toLocaleString("en-IN")} via {UPI_APPS.find(a => a.id === selectedUpiApp)?.name || "UPI"}
+                <Wallet size={15} /> Pay ₹{topupAmt.toLocaleString("en-IN")}{DEMO_TOPUP ? ` via ${UPI_APPS.find(a => a.id === selectedUpiApp)?.name || "UPI"}` : ""}
               </Button3D>
             </form>
           </div>
-        </div>
+        </ModalSurface>
       )}
 
       <ExpertProfileModal
@@ -2108,7 +2144,7 @@ function ClientPage({
       )}
 
       {showReviewModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+        <ModalSurface onDismiss={() => setShowReviewModal(false)} aria-label="Rate your session" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
           <div 
             className={`w-full max-w-md p-6 rounded-2xl space-y-4 shadow-2xl relative border transition-all ${
               isLight ? "bg-white border-slate-200 text-slate-900 shadow-2xl" : "bg-[#0B111A] border-white/15 text-white"
@@ -2120,7 +2156,7 @@ function ClientPage({
                 <span style={{ ...display }} className={`text-xl font-bold block ${isLight ? "text-slate-900" : "text-white"}`}>Rate & Review Consultation</span>
                 <span className={`text-xs ${isLight ? "text-slate-500" : "text-slate-400"}`}>Submit feedback to Admin Audit Desk for moderation</span>
               </div>
-              <button 
+              <button aria-label="Close" 
                 onClick={() => setShowReviewModal(false)} 
                 className={`p-1.5 rounded-full cursor-pointer transition-colors ${
                   isLight ? "bg-slate-100 text-slate-500 hover:text-slate-900 hover:bg-slate-200" : "bg-white/10 text-slate-300 hover:text-white"
@@ -2149,10 +2185,7 @@ function ClientPage({
                       </option>
                     ))
                   ) : (
-                    <>
-                      <option value="Sunita Rao">Sunita Rao (Former CFO & Finance Pro)</option>
-                      <option value="JK">JK (Senior Logistics & Advisory Expert)</option>
-                    </>
+                    <option value="" disabled>No experts available yet</option>
                   )}
                 </select>
               </div>
@@ -2166,6 +2199,8 @@ function ClientPage({
                     <button
                       type="button"
                       key={star}
+                      aria-label={`Rate ${star} star${star === 1 ? "" : "s"}`}
+                      aria-pressed={star <= reviewRating}
                       onClick={() => setReviewRating(star)}
                       className="p-1 cursor-pointer transition-transform hover:scale-110"
                     >
@@ -2212,7 +2247,7 @@ function ClientPage({
               </div>
             </form>
           </div>
-        </div>
+        </ModalSurface>
       )}
 
       {/* Dedicated Project Review Modals (WORKFLOW B) */}
@@ -2243,9 +2278,9 @@ function ClientPage({
         <ProjectReviewWorkspace
           projectReviewId={activeProjectReviewWorkspaceId}
           userRole="client"
-          currentUserId={clientProfile?.id || clientProfile?.email || "client-1"}
+          currentUserId={clientProfile?.id || clientProfile?.email || ""}
           currentUserName={clientProfile?.name || "Client"}
-          currentUserEmail={clientProfile?.email || "client@company.com"}
+          currentUserEmail={clientProfile?.email || ""}
           onClose={() => {
             setActiveProjectReviewWorkspaceId(null);
             loadClientProjectReviews();

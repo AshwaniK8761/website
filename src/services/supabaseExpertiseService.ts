@@ -1,7 +1,7 @@
 // Supabase-based Expertise Service
-import { supabase } from '../supabaseClient';
 import { cached, invalidate, wroteRecently } from '../lib/requestCache';
 import { COLUMNS } from '../lib/columns';
+import { notifyServiceDown } from '../lib/serviceStatus';
 
 // ---------------------------------------------------------------------------
 // EGRESS NOTES (why this file looks the way it does)
@@ -40,23 +40,13 @@ async function loadExpertsSlim(fresh = false): Promise<Expert[] | null> {
       if (Array.isArray(list)) return list as Expert[];
     }
   } catch {
-    /* server unreachable → read Supabase directly below */
+    /* server unreachable */
   }
-
-  // 2) Fallback: read the slim list straight from Supabase.
-  const { data, error } = await supabase.rpc('get_experts_list', undefined, { get: true });
-  if (!error) return Array.isArray(data) ? (data as Expert[]) : [];
-  if (!isMissingFunction(error)) {
-    logSupabaseError('get_experts_list', error);
-    return null;
-  }
-  // Fallback (SQL function not installed yet): list columns only, never the heavy documents JSON.
-  const res = await supabase.from('experts').select(COLUMNS.EXPERT_LIST).order('created_at', { ascending: false }).limit(500);
-  if (res.error) {
-    logSupabaseError('select experts', res.error);
-    return null;
-  }
-  return res.data as Expert[];
+  // QA ALL-003: no direct browser reads of the experts table any more (RLS blocks the anon key,
+  // so they only produced 401/42501 console errors). null = "could not load" (not "empty"), so
+  // the UI can show an error state instead of "no experts" (QA ALL-002).
+  notifyServiceDown();
+  return null;
 }
 
 async function loadExpertSlimByKey(key: string): Promise<Expert | null> {
@@ -133,18 +123,6 @@ export const expertiseService = {
     return this.loadFromLocalStorage();
   },
 
-  // Helper to fetch local availability
-  async getLocalAvailability(expertId: string, date?: string): Promise<ExpertAvailability[]> {
-    try {
-      const url = `/api/availability?expertId=${encodeURIComponent(expertId)}${date ? `&date=${encodeURIComponent(date)}` : ''}`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json?.availabilities)) return json.availabilities;
-      }
-    } catch {}
-    return [];
-  },
 
   // Get all experts
   // Slim + cached. Pass { force: true } right after a save to skip the cache.
@@ -179,76 +157,20 @@ export const expertiseService = {
     }
   },
 
-  // Get expert availability
+  // ALL-003: slots are read through the server only (it decides which columns a caller may see).
+  // A failure throws, so the page shows an error instead of an empty or stale calendar.
   async getExpertAvailability(expertId: string, date?: string): Promise<ExpertAvailability[]> {
-    try {
-      let query = supabase
-        .from('expert_availability')
-        // public slot columns only (who booked a slot is not readable from the browser — RLS)
-        .select('id, expert_id, availability_date, start_time, end_time, status, created_at, updated_at')
-        .eq('expert_id', expertId);
-
-      if (date) {
-        query = query.eq('availability_date', date);
-      }
-
-      // Stable order + a safety cap (one expert's calendar is far below 500 slots).
-      const { data, error } = await query.order('availability_date', { ascending: true }).order('start_time', { ascending: true }).limit(500);
-      if (!error && data && data.length > 0) return data;
-      return await this.getLocalAvailability(expertId, date);
-    } catch {
-      return await this.getLocalAvailability(expertId, date);
-    }
+    const url = `/api/availability?expertId=${encodeURIComponent(expertId)}${date ? `&date=${encodeURIComponent(date)}` : ''}`;
+    const res = await fetch(url, { cache: 'no-store' }); // the response allows stale-while-revalidate; a booking window needs the live state
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || !Array.isArray(json?.availabilities)) throw new Error(json?.error || `Could not load the schedule (HTTP ${res.status}).`);
+    return json.availabilities;
   },
 
-  // Book availability slot
-  async bookAvailability(slotId: string, bookingId: string, clientId: string, clientName: string): Promise<boolean> {
-    try {
-      const { error } = await supabase
-        .from('expert_availability')
-        .update({
-          status: 'BOOKED',
-          booking_id: bookingId,
-          client_id: clientId,
-          client_name: clientName,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', slotId)
-        .eq('status', 'AVAILABLE');
-
-      if (!error) return true;
-    } catch {}
-
-    try {
-      const res = await fetch('/api/availability/book', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ slotId, bookingId, clientId, clientName })
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
-  },
 
   // Create expert
   async createExpert(expert: Partial<Expert>): Promise<Expert | null> {
-    try {
-      const { data, error } = await supabase
-        .from('experts')
-        .insert(expert)
-        .select('id') // only the id comes back; the full row can be large
-        .single();
-
-      if (!error && data) {
-        invalidate('experts');
-        return (await getExpertSlimByKey(data.id, { force: true })) || ({ ...expert, id: data.id } as Expert);
-      }
-      logSupabaseError('createExpert (direct, will try server API next)', error);
-    } catch (err) {
-      logSupabaseError('createExpert (direct, will try server API next)', err);
-    }
-
+    // ALL-003: server only (it checks the session and the allowed fields); no direct browser insert.
     try {
       const res = await fetch('/api/experts', {
         method: 'POST',
@@ -257,6 +179,7 @@ export const expertiseService = {
       });
       if (res.ok) {
         const json = await res.json();
+        invalidate('experts');
         return json.expert || json;
       }
     } catch {}

@@ -288,7 +288,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 </>
               )}
 
-              <button
+              <button aria-label="Close"
                 onClick={() => {
                   setIsOpen(false);
                   setShowPreferences(false);
@@ -549,7 +549,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
             <p className="text-xs font-bold text-white mt-0.5 truncate">{latestToast.title}</p>
             <p className="text-[11px] text-slate-300 mt-0.5 line-clamp-2 leading-tight">{latestToast.message}</p>
           </div>
-          <button
+          <button aria-label="Close"
             onClick={() => setLatestToast(null)}
             className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
           >

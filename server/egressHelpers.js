@@ -21,7 +21,7 @@ export const COLUMNS = {
   EXPERT_LIST:
     'id, user_id, name, field, domain_id, years_of_experience, base_rate, admin_markup, rate, project_rate, rating, total_sessions, verified, initials, title, phone, email, bio, skills, created_at, updated_at',
   EXPERT_WITH_DOCUMENTS:
-    'id, user_id, name, field, domain_id, years_of_experience, base_rate, admin_markup, rate, project_rate, rating, total_sessions, verified, initials, title, phone, email, bio, skills, documents, created_at, updated_at',
+    'id, user_id, name, field, domain_id, years_of_experience, base_rate, admin_markup, rate, project_rate, rating, total_sessions, verified, rejected, initials, title, phone, email, bio, skills, documents, created_at, updated_at',
   /** Only what the public landing page / directory cards show (no phone, email or documents). */
   EXPERT_PUBLIC:
     'id, name, field, domain_id, years_of_experience, base_rate, admin_markup, rate, project_rate, rating, total_sessions, verified, initials, title, bio, skills, created_at',
@@ -347,6 +347,10 @@ export async function uploadAvatarFromDataUrl({ ownerId, fileData, contentType }
     throw Object.assign(new Error('Image is still larger than 1 MB after compression'), { status: 413 });
   }
 
+  const valid = mime === 'image/png' ? buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+    : mime === 'image/jpeg' ? buffer.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))
+    : buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
+  if (!valid || match[1] !== mime) throw Object.assign(new Error('Invalid image format.'), { status: 400 });
   await ensurePublicAvatarBucket();
   const safeOwner = String(ownerId || 'anonymous').toLowerCase().replace(/[^a-z0-9._-]/g, '_').slice(0, 80);
   const ext = mime === 'image/webp' ? 'webp' : mime === 'image/png' ? 'png' : 'jpg';

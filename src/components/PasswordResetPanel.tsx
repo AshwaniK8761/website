@@ -31,7 +31,7 @@ export function ChangePasswordForm() {
     <form onSubmit={submit} className="mt-4 pt-4 border-t border-white/10 space-y-2" aria-label="Change password">
       <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Change password</span>
       <input type="password" required value={cur} onChange={(e) => setCur(e.target.value)} placeholder="Current password" aria-label="Current password" className={inputCls} />
-      <input type="password" required minLength={6} value={pw} onChange={(e) => setPw(e.target.value)} placeholder="New password (min. 6)" aria-label="New password" className={inputCls} />
+      <input type="password" required minLength={8} value={pw} onChange={(e) => setPw(e.target.value)} placeholder="New password (min. 8)" aria-label="New password" className={inputCls} />
       {msg && <p role="status" className={`text-xs ${msg.ok ? "text-emerald-400" : "text-red-400"}`}>{msg.text}</p>}
       <button type="submit" disabled={busy} className="w-full py-2 rounded-xl text-xs font-bold border border-amber-500/50 text-amber-300 hover:bg-amber-500/10 disabled:opacity-60">
         {busy ? "Please wait…" : "Change password"}
@@ -65,11 +65,11 @@ export function PasswordResetPanel({ token, initialEmail = "", onDone }: { token
     try {
       if (!activeToken) {
         const { ok, json } = await post("/api/auth/forgot-password", { email: email.trim() });
-        setMsg({ ok, text: json.message || json.error || "Request failed." });
+        setMsg({ ok, text: json.message || (json.error && !/server|sql|supabase/i.test(json.error) ? json.error : "") || "The service is temporarily unavailable. Please try again in a few minutes." });
         if (ok && json.resetToken) setDevToken(json.resetToken);
       } else {
         const { ok, json } = await post("/api/auth/reset-password", { email: email.trim(), token: activeToken, newPassword: pw, confirmPassword: pw2 });
-        setMsg({ ok, text: json.message || json.error || "Reset failed." });
+        setMsg({ ok, text: json.message || json.error || "The service is temporarily unavailable. Please try again in a few minutes." });
         if (ok) {
           if (window.location.pathname === "/reset-password") window.history.replaceState(null, "", "/login");
           setTimeout(onDone, 1200);
@@ -97,11 +97,11 @@ export function PasswordResetPanel({ token, initialEmail = "", onDone }: { token
         <>
           <div>
             <label htmlFor="reset-pw" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">New password</label>
-            <input id="reset-pw" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} minLength={6} className={inputCls} />
+            <input id="reset-pw" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} minLength={8} className={inputCls} />
           </div>
           <div>
             <label htmlFor="reset-pw2" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Confirm new password</label>
-            <input id="reset-pw2" type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} minLength={6} className={inputCls} />
+            <input id="reset-pw2" type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} minLength={8} className={inputCls} />
           </div>
         </>
       )}

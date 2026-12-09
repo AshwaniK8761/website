@@ -115,6 +115,30 @@ export default function ConsentAnalytics(): React.ReactElement | null {
   const [manageOpen, setManageOpen] = useState(false);
   const [analyticsEnabled, setAnalyticsEnabled] = useState(false);
   const [footerTarget, setFooterTarget] = useState<HTMLElement | null>(null);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const dialog = panel.current;
+    if (!dialog) return;
+    const previous = document.activeElement;
+    dialog.focus();
+    function onKey(event: KeyboardEvent) {
+      if (!manageOpen || !dialog) return;
+      if (event.key === 'Escape') { event.preventDefault(); setManageOpen(false); return; }
+      if (event.key !== 'Tab') return;
+      const buttons = Array.from(dialog.querySelectorAll<HTMLElement>('button,input'));
+      const first = buttons[0], last = buttons[buttons.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        event.preventDefault(); last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault(); first?.focus();
+      }
+    }
+    dialog.addEventListener('keydown', onKey);
+    return () => {
+      dialog.removeEventListener('keydown', onKey);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, [ready, consent, manageOpen]);
   const lastPageRef = useRef('');
 
   useEffect(() => {
@@ -223,7 +247,7 @@ export default function ConsentAnalytics(): React.ReactElement | null {
   return <>
     {footerControl}
     {(consent === null || manageOpen) && (
-      <section role="dialog" aria-modal={manageOpen || undefined} aria-labelledby="mentaura-cookie-title"
+      <section ref={panel} tabIndex={-1} role="dialog" aria-modal={manageOpen || undefined} aria-labelledby="mentaura-cookie-title"
         className={`fixed inset-x-3 bottom-3 z-[100] mx-auto max-w-3xl rounded-2xl border p-4 shadow-2xl sm:inset-x-6 sm:bottom-6 sm:p-6 ${panelClass}`}>
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="max-w-xl">

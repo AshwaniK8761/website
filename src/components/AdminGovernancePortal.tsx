@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { supabase } from '../supabaseClient';
+import { ModalSurface } from './ModalSurface';
+import { getSupabase } from '../supabaseClient';
 import { sendRealtimeBroadcast } from '../lib/realtimeBroadcast';
 import { startVisibleInterval } from '../lib/polling'; // egress-safe timers (skip hidden tabs)
 import {
@@ -39,25 +40,15 @@ import {
   Play,
   AlertCircle,
   BookOpen,
+  Banknote,
   Edit3,
   Download,
   Info,
   FileQuestion
 } from 'lucide-react';
-import {
-  ResponsiveContainer,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  LineChart,
-  Line,
-  CartesianGrid
-} from 'recharts';
 import confetti from 'canvas-confetti';
 import { ExpertDoc, mongoDB, getDocFile } from '../mongoDBService';
-import { DocumentViewerModal, DocumentViewerItem } from './DocumentViewerModal';
+import type { DocumentViewerItem } from './DocumentViewerModal';
 import { generateOfficialDocPdf, createBlobUrlFromDataUrl } from '../utils/pdfGenerator';
 import {
   ExpertDocType,
@@ -75,54 +66,47 @@ import { notificationEngine } from '../services/notificationEngine';
 import { useDomains } from '../context/DomainsContext';
 import type { DomainItem } from '../types/domain';
 import { NotificationCenter } from './NotificationCenter';
-import { NotificationManagementDesk } from './NotificationManagementDesk';
-import { ExpertAvailabilityManager } from './ExpertAvailabilityManager';
-import { AdminProjectReviewDesk } from './AdminProjectReviewDesk';
-import { ProjectReviewWorkspace } from './ProjectReviewWorkspace';
-import { AdminBlogsDesk } from './AdminBlogsDesk';
 import {
   fetchAllBookingsForAdmin,
   updateBookingStatus,
   deleteBooking,
   subscribeToBookingsRealtime,
-  isAdminRoleDeleted,
   recordRoleDeleted,
   normalizeBooking
 } from '../services/consultationBookingService';
+import { initialsAvatar } from '../lib/avatar';
+import { AdminWithdrawalsDesk } from './AdminWithdrawalsDesk';
+import { useServiceDown } from '../lib/serviceStatus';
+
+// QA PERF-002: each desk (and the charts) is its own chunk, loaded when that desk is opened, so the
+// admin portal's first download no longer contains every desk and the charting library.
+const DeskLoading = () => <div role="status" className="py-16 text-center text-xs text-slate-400">Loading…</div>;
+const ChartLoading = () => <div role="status" className="h-full flex items-center justify-center text-xs text-slate-400">Loading chart…</div>;
+function lazyDesk<P extends object>(load: () => Promise<any>, name: string): React.FC<P> {
+  const C = React.lazy(() => load().then((m) => ({ default: m[name] })));
+  const Wrapped: React.FC<P> = (props) => <React.Suspense fallback={<DeskLoading />}><C {...(props as any)} /></React.Suspense>;
+  return Wrapped;
+}
+const NotificationManagementDesk = lazyDesk<any>(() => import('./NotificationManagementDesk'), 'NotificationManagementDesk');
+const ExpertAvailabilityManager = lazyDesk<any>(() => import('./ExpertAvailabilityManager'), 'ExpertAvailabilityManager');
+const AdminProjectReviewDesk = lazyDesk<any>(() => import('./AdminProjectReviewDesk'), 'AdminProjectReviewDesk');
+const ProjectReviewWorkspace = lazyDesk<any>(() => import('./ProjectReviewWorkspace'), 'ProjectReviewWorkspace');
+const AdminBlogsDesk = lazyDesk<any>(() => import('./AdminBlogsDesk'), 'AdminBlogsDesk');
+const DocumentViewerModal = lazyDesk<any>(() => import('./DocumentViewerModal'), 'DocumentViewerModal');
+const ExpertsByFieldChart = React.lazy(() => import('./AdminCharts').then((m) => ({ default: m.ExpertsByFieldChart })));
+const MoneyFlowChart = React.lazy(() => import('./AdminCharts').then((m) => ({ default: m.MoneyFlowChart })));
 
 
 
-
-const REVENUE_STREAMS = [
-  { name: "Advisory Comm. (15%)", value: 45 },
-  { name: "Pro Subscriptions", value: 25 },
-  { name: "Enterprise Retainers", value: 20 },
-  { name: "Verified Credentialing", value: 10 },
-];
-
-const GROWTH = [
-  { month: "Jan", professionals: 120, clients: 450 },
-  { month: "Feb", professionals: 380, clients: 1200 },
-  { month: "Mar", professionals: 890, clients: 2900 },
-  { month: "Apr", professionals: 1650, clients: 4800 },
-  { month: "May", professionals: 2400, clients: 6900 },
-  { month: "Jun", professionals: 3240, clients: 8910 },
-];
-
-const TRANSACTIONS = [
-  { id: "TX-9011", date: "2026-09-08", expertPay: 1800, amount: 2250, cut: 450, desc: "Corporate GST Audit — Northwind Retail" },
-  { id: "TX-9010", date: "2026-09-08", expertPay: 2100, amount: 2700, cut: 600, desc: "SEBI Compliance Advisory — FinCorp India" },
-  { id: "TX-9009", date: "2026-09-07", expertPay: 1500, amount: 1950, cut: 450, desc: "Supply Chain & Customs Clearance — Apex Logistix" },
-  { id: "TX-9008", date: "2026-09-07", expertPay: 2400, amount: 3000, cut: 600, desc: "Board Level Arbitration — Nexus Energy" },
-];
 
 function getExpertPhoto(exp: any): string {
-  if (!exp) return "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80";
-  return exp.imageUrl || exp.avatar || exp.photoUrl || exp.img || "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80";
+  if (!exp) return initialsAvatar("");
+  return exp.imageUrl || exp.avatar || exp.photoUrl || exp.img || initialsAvatar(exp.name);
 }
 
 function handleImgError(e: React.SyntheticEvent<HTMLImageElement, Event>) {
-  e.currentTarget.src = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80";
+  e.currentTarget.onerror = null;
+  e.currentTarget.src = initialsAvatar(e.currentTarget.alt);
 }
 
 interface AdminGovernancePortalProps {
@@ -241,9 +225,13 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
 
     async function resolveAndLoad() {
       if (!foundUuid && expert?.email) {
+        // DATA-03: the browser cannot read the users table (RLS), so this lookup always came back
+        // empty. The admin's full expert record from the API carries user_id.
         try {
-          const { data: u } = await supabase.from('users').select('id').eq('email', expert.email.toLowerCase().trim()).maybeSingle();
-          if (u?.id && isUuid(u.id)) foundUuid = u.id;
+          const r = await fetch(`/api/experts/${encodeURIComponent(expert.email.toLowerCase().trim())}`);
+          const rec: any = r.ok ? await r.json().catch(() => null) : null;
+          const uid = rec?.user_id || rec?.expert?.user_id;
+          if (uid && isUuid(String(uid))) foundUuid = String(uid);
         } catch {}
       }
 
@@ -256,28 +244,16 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
 
     resolveAndLoad();
 
-    // Setup Realtime listener on channel so expert's replaces/deletes update the viewer instantly
-    const channel = supabase.channel(`viewer-${expert?.id || 'live'}`);
-    channel
-      .on('broadcast', { event: 'document_uploaded' }, (e) => {
-        const p = e.payload;
-        if (p && (p.expertId === expert?.id || p.expertId === foundUuid || (expert?.email && p.email?.toLowerCase() === expert?.email?.toLowerCase()))) {
-          console.log('[VIEWER REALTIME] Document uploaded, refreshing viewer:', p);
-          loadDocs(foundUuid);
-        }
-      })
-      .on('broadcast', { event: 'document_deleted' }, (e) => {
-        const p = e.payload;
-        if (p && (p.expertId === expert?.id || p.expertId === foundUuid)) {
-          console.log('[VIEWER REALTIME] Document deleted, refreshing viewer:', p);
-          loadDocs(foundUuid);
-        }
-      })
-      .subscribe();
-
+    // Live refresh when the expert replaces or deletes a document: the admin desk's realtime channel
+    // relays the hint as a window event (expert id only); the documents are re-read from the server.
+    const onDocsChanged = (e: Event) => {
+      const id = String((e as CustomEvent).detail?.expertId || '');
+      if (active && id && (id === expert?.id || id === foundUuid)) loadDocs(foundUuid);
+    };
+    window.addEventListener('mentora_kyc_docs_changed', onDocsChanged);
     return () => {
       active = false;
-      supabase.removeChannel(channel);
+      window.removeEventListener('mentora_kyc_docs_changed', onDocsChanged);
     };
   }, [expert?.id, expert?.email]);
 
@@ -296,7 +272,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
   useEffect(() => () => { placeholderUrl?.revoke(); }, [placeholderUrl]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md animate-fadeIn">
+    <ModalSurface onDismiss={onClose} aria-label="Document preview" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md animate-fadeIn">
       <div
         className={`w-full max-w-4xl p-5 sm:p-6 rounded-2xl border shadow-2xl flex flex-col max-h-[92vh] ${
           isLight ? "text-slate-900 bg-white border-slate-200" : "text-slate-100 bg-[#0E1520] border-amber-500/30"
@@ -370,7 +346,7 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
           {loading ? (
             <div className="m-auto py-16 text-center text-xs text-slate-400 flex flex-col items-center justify-center gap-2">
               <RefreshCw size={24} className="animate-spin text-amber-500" />
-              <span>Fetching latest document credentials from Supabase Storage...</span>
+              <span>Loading the latest verification documents…</span>
             </div>
           ) : activeDoc ? (
             <div className="flex-1 flex flex-col space-y-3">
@@ -497,14 +473,14 @@ const ExpertDocumentAuditModal: React.FC<ExpertDocumentAuditModalProps> = ({
                 await onApprove(expert.id);
                 onClose();
               }}
-              className="px-5 py-2 text-xs rounded-lg font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg"
+              className="px-5 py-2 text-xs rounded-lg font-bold bg-emerald-700 hover:bg-emerald-800 text-white transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-lg"
             >
               <Check size={14} /> Accept & Verify Expert
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </ModalSurface>
   );
 };
 
@@ -529,13 +505,39 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   const experts = Array.isArray(propExperts) ? propExperts : [];
   const pendingVerifications = Array.isArray(propPendingVerifications) ? propPendingVerifications : [];
   // Navigation Desks State
-  const [activeDesk, setActiveDesk] = useState<"kpi" | "kyc" | "pricing" | "spotlight" | "reviews" | "sessions" | "broadcast" | "diagnostics" | "expertise" | "availability" | "project_reviews" | "blogs">("kpi");
+  const [activeDesk, setActiveDesk] = useState<"kpi" | "kyc" | "pricing" | "spotlight" | "reviews" | "sessions" | "broadcast" | "diagnostics" | "expertise" | "availability" | "project_reviews" | "blogs" | "withdrawals">("kpi");
   // Overview KPIs from the real ledger (GET /api/admin/kpis); null while loading / unavailable.
   const [kpis, setKpis] = useState<{ clients: number; clientPayments: number; expertPayouts: number } | null>(null);
+  const expertsByField = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const e of (experts || []) as any[]) {
+      if (!e || e.verified !== true || e.rejected === true) continue;
+      const f = String(e.field || "Other");
+      counts.set(f, (counts.get(f) || 0) + 1);
+    }
+    return Array.from(counts, ([name, value]) => ({ name, value })).sort((x, y) => y.value - x.value).slice(0, 8);
+  }, [experts]);
+  // ALL-002: which data sources could not be loaded, so a desk never shows "0" for "unknown".
+  const apiDown = useServiceDown();
+  const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
+  const [reloadTick, setReloadTick] = useState(0);
+  const markLoad = (key: string, error?: string) => setLoadErrors((prev) => {
+    if (!error && !prev[key]) return prev;
+    const next = { ...prev };
+    if (error) next[key] = error; else delete next[key];
+    return next;
+  });
   useEffect(() => {
     if (activeDesk !== "kpi") return;
-    fetch("/api/admin/kpis").then((r) => r.json()).then((d) => setKpis(d?.success && d.available ? d : null)).catch(() => setKpis(null));
-  }, [activeDesk]);
+    fetch("/api/admin/kpis")
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d?.success) throw new Error(d?.error || `error ${r.status}`);
+        setKpis(d.available ? d : null);
+        markLoad("kpis");
+      })
+      .catch((e) => { setKpis(null); markLoad("kpis", `Platform figures could not be loaded (${e?.message || "network error"}).`); });
+  }, [activeDesk, reloadTick]);
   const inr = (n?: number) => (typeof n === "number" ? `₹${Math.round(n).toLocaleString("en-IN")}` : "—");
   // PDF 9.10: platform-wide upcoming slots for the availability desk, reloaded after any slot change
   const [adminSlots, setAdminSlots] = useState<any[] | null>(null);
@@ -544,12 +546,14 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     const load = () => {
       const t = new Date();
       const today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
-      mongoDB.getUpcomingAvailabilities(today).then(setAdminSlots).catch((e) => console.error("[admin availability] load failed:", e));
+      mongoDB.getUpcomingAvailabilities(today)
+        .then((rows) => { setAdminSlots(rows); markLoad("slots"); })
+        .catch((e) => { console.error("[admin availability] load failed:", e); markLoad("slots", `Expert slots could not be loaded (${e?.message || "network error"}).`); });
     };
     load();
     window.addEventListener("mongo_db_updated", load);
     return () => window.removeEventListener("mongo_db_updated", load);
-  }, [activeDesk]);
+  }, [activeDesk, reloadTick]);
   const [adminInspectingReviewId, setAdminInspectingReviewId] = useState<string | null>(null);
   const [selectedAuditItem, setSelectedAuditItem] = useState<any | null>(null);
   const [auditInitialSlot, setAuditInitialSlot] = useState<ExpertDocType>('work_experience_cert');
@@ -578,6 +582,8 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [localPendingVerifications, setLocalPendingVerifications] = useState<any[]>(pendingVerifications);
+  const localPendingVerificationsRef = useRef<any[]>(pendingVerifications);
+  localPendingVerificationsRef.current = localPendingVerifications;
 
   // Realtime Sync & Action State for Document Audit & KYC
   const [realtimeSyncStatus, setRealtimeSyncStatus] = useState<'connected' | 'reconnecting' | 'offline'>('connected');
@@ -618,6 +624,19 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     const channelName = 'admin-kyc-desk';
     console.log('[REALTIME] Subscribing to Supabase channel:', channelName);
 
+    // The document viewer cannot join 'admin-kyc-desk' itself (one channel object per topic), so the
+    // desk passes document hints on as a window event (expert id only).
+    const relayDocHint = (p: any) => {
+      const expertId = typeof p?.expertId === 'string' ? p.expertId : '';
+      if (expertId) window.dispatchEvent(new CustomEvent('mentora_kyc_docs_changed', { detail: { expertId } }));
+    };
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const refreshSoon = () => { if (refreshTimer) clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { handleRefresh({ force: true }); }, 400); };
+
+    let stopped_channel = false;
+    let remove_channel: (() => void) | null = null;
+    getSupabase().then((supabase) => {
+      if (stopped_channel) return;
     const channel = supabase.channel(channelName, {
       config: { broadcast: { self: false } }
     });
@@ -628,151 +647,23 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     // tiny broadcast message below, so we listen to those only and then re-read the slim list.
     channel
       // Direct Realtime Broadcast Events for Zero-Latency Cross-Browser Sync
-      .on('broadcast', { event: 'expert_registered' }, (e) => {
-        const p = e.payload;
-        console.log('[REALTIME BROADCAST] Expert registered:', p);
-        if (p) {
-          setLocalPendingVerifications(prev => {
-            if (prev.some(item => item.id === p.id || (p.email && item.email?.toLowerCase() === p.email?.toLowerCase()))) {
-              return prev;
-            }
-            return [{
-              id: p.id,
-              expertId: p.id,
-              name: p.name || p.fullName || 'Senior Professional',
-              email: p.email || '',
-              phone: p.phone || '',
-              field: p.domain || p.field || 'Strategic Leadership',
-              company: p.exCompany || p.company || 'Enterprise Firm',
-              years: p.yearsOfExperience || p.years || 0,
-              baseRate: p.hourlyRate || p.baseRate || 799,
-              projectRate: p.projectRate || 1000,
-              bio: p.bio || '',
-              status: 'Registered / Documents Pending',
-              verificationStatus: 'pending_verification',
-              submittedAt: new Date().toISOString(),
-              documents: {},
-              recentChanges: []
-            }, ...prev];
-          });
-          confetti({ particleCount: 30, spread: 45, origin: { y: 0.4 } });
-        }
-      })
+      // RT-01: anyone with the public anon key can send these broadcasts, so their payload is never
+      // applied to the queue (a forged "expert_registered" used to add a fake applicant). Each one
+      // only means "something changed": the slim list is re-read from the server.
+      .on('broadcast', { event: 'expert_registered' }, () => refreshSoon())
       .on('broadcast', { event: 'expert_profile_updated' }, (e) => {
-        const p = e.payload;
-        console.log('[REALTIME BROADCAST] Profile updated:', p);
-        if (p && p.expertId) {
-          setRecentLiveChanges(prev => ({
-            ...prev,
-            [p.expertId]: {
-              fieldName: p.fieldName,
-              oldValue: p.oldValue,
-              newValue: p.newValue,
-              timestamp: p.timestamp || new Date().toISOString()
-            }
-          }));
-          setLocalPendingVerifications(prev => prev.map(item => {
-            if (item.id === p.expertId) {
-              const numVal = Number(String(p.newValue).replace(/\D/g, ''));
-              return {
-                ...item,
-                baseRate: p.fieldName.toLowerCase().includes('hourly') && numVal ? numVal : item.baseRate,
-                projectRate: p.fieldName.toLowerCase().includes('project') && numVal ? numVal : item.projectRate,
-              };
-            }
-            return item;
-          }));
+        // The "recent change" hint shows the field name only, and only for an applicant who is
+        // really in the server's queue (the values in the message are not trusted).
+        const p = e?.payload;
+        if (p && typeof p.expertId === 'string' && typeof p.fieldName === 'string' && localPendingVerificationsRef.current.some((x: any) => x.id === p.expertId)) {
+          setRecentLiveChanges(prev => ({ ...prev, [p.expertId]: { fieldName: String(p.fieldName).slice(0, 60), oldValue: '', newValue: 'updated, refreshing…', timestamp: new Date().toISOString() } }));
         }
+        refreshSoon();
       })
-      .on('broadcast', { event: 'document_uploaded' }, (e) => {
-        const p = e.payload;
-        console.log('[REALTIME BROADCAST] Document uploaded:', p);
-        if (p && (p.expertId || p.email)) {
-          setLocalPendingVerifications(prev => prev.map(item => {
-            const isMatch = item.id === p.expertId || item.expertId === p.expertId || (p.email && item.email?.toLowerCase() === p.email.toLowerCase());
-            if (isMatch) {
-              const updatedDocs = { ...(item.documents || {}) };
-              if (p.documentType && p.document) {
-                updatedDocs[p.documentType] = p.document;
-                if (p.documentType === 'work_experience_cert') updatedDocs.expCert = p.document.file_name || p.document.fileName;
-                if (p.documentType === 'offer_relieving_letter') updatedDocs.offerLetter = p.document.file_name || p.document.fileName;
-                if (p.documentType === 'executive_cv') updatedDocs.resume = p.document.file_name || p.document.fileName;
-              }
-              const isResubmit = p.isResubmission || item.status === 'Rejected' || item.verificationStatus === 'rejected';
-              return {
-                ...item,
-                status: isResubmit ? 'Pending Review (Re-submitted)' : 'Pending Review',
-                verificationStatus: 'pending_verification',
-                rejected: false,
-                rejectionReason: isResubmit ? null : item.rejectionReason,
-                documents: updatedDocs
-              };
-            }
-            return item;
-          }));
-          handleRefresh({ force: true }); // a broadcast means data changed → skip the cache
-        }
-      })
-      .on('broadcast', { event: 'document_deleted' }, (e) => {
-        const p = e.payload;
-        console.log('[REALTIME BROADCAST] Document deleted:', p);
-        if (p && (p.expertId || p.email)) {
-          setLocalPendingVerifications(prev => prev.map(item => {
-            const isMatch = item.id === p.expertId || item.expertId === p.expertId || (p.email && item.email?.toLowerCase() === p.email.toLowerCase());
-            if (isMatch) {
-              const updatedDocs = { ...(item.documents || {}) };
-              if (p.docType) {
-                delete updatedDocs[p.docType];
-                if (p.docType === 'work_experience_cert') delete updatedDocs.expCert;
-                if (p.docType === 'offer_relieving_letter') delete updatedDocs.offerLetter;
-                if (p.docType === 'executive_cv') delete updatedDocs.resume;
-              }
-              return {
-                ...item,
-                status: 'Registered / Documents Pending',
-                documents: updatedDocs
-              };
-            }
-            return item;
-          }));
-          handleRefresh({ force: true }); // a broadcast means data changed → skip the cache
-        }
-      })
-      .on('broadcast', { event: 'expert_status_changed' }, (e) => {
-        const p = e.payload;
-        console.log('[REALTIME BROADCAST] Expert status changed:', p);
-        if (p && (p.expertId || p.email)) {
-          const isApproved = p.status === 'approved' || p.status === 'Verified' || p.isApproved;
-          const isRejected = p.status === 'rejected' || p.status === 'Rejected' || p.status === 'changes_requested' || p.isRejected;
-          if (isApproved) {
-            setLocalPendingVerifications(prev => prev.filter(item => item.id !== p.expertId && item.expertId !== p.expertId && (!p.email || item.email?.toLowerCase() !== p.email.toLowerCase())));
-          } else if (isRejected) {
-            setLocalPendingVerifications(prev => prev.map(item => {
-              const isMatch = item.id === p.expertId || item.expertId === p.expertId || (p.email && item.email?.toLowerCase() === p.email.toLowerCase());
-              if (isMatch) {
-                return {
-                  ...item,
-                  status: 'Rejected',
-                  verificationStatus: 'rejected',
-                  rejected: true,
-                  verified: false,
-                  rejectionReason: p.rejectionReason || item.rejectionReason
-                };
-              }
-              return item;
-            }));
-          }
-          handleRefresh({ force: true }); // a broadcast means data changed → skip the cache
-        }
-      })
-      .on('broadcast', { event: 'expert_deleted' }, (e) => {
-        const p = e.payload;
-        console.log('[REALTIME BROADCAST] Expert deleted:', p);
-        if (p && p.expertId) {
-          setLocalPendingVerifications(prev => prev.filter(item => item.id !== p.expertId && item.expertId !== p.expertId));
-          if (selectedAuditItem?.id === p.expertId) setSelectedAuditItem(null);
-        }
-      })
+      .on('broadcast', { event: 'document_uploaded' }, (e) => { relayDocHint(e?.payload); refreshSoon(); })
+      .on('broadcast', { event: 'document_deleted' }, (e) => { relayDocHint(e?.payload); refreshSoon(); })
+      .on('broadcast', { event: 'expert_status_changed' }, () => refreshSoon())
+      .on('broadcast', { event: 'expert_deleted' }, () => refreshSoon())
       .subscribe((status) => {
         console.log('[REALTIME] Subscription status:', status);
         if (status === 'SUBSCRIBED') {
@@ -796,11 +687,15 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
         }
       });
 
+      remove_channel = () => { supabase.removeChannel(channel); };
+    }).catch(() => { /* live hints unavailable: the desk still refreshes on its timer */ });
     return () => {
       console.log('[REALTIME] Cleaning up channel on unmount:', channelName);
       clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = null;
-      supabase.removeChannel(channel);
+      if (refreshTimer) clearTimeout(refreshTimer);
+      stopped_channel = true;
+      remove_channel?.();
     };
   }, [activeDesk]);
 
@@ -1108,11 +1003,14 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
   const loadPlatformReviews = async () => {
     try {
       const res = await fetch("/api/admin/reviews?limit=100");
-      if (!res.ok) return;
-      const json = await res.json();
-      if (Array.isArray(json?.reviews)) setPlatformReviews(json.reviews);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !Array.isArray(json?.reviews)) throw new Error(json?.error || `error ${res.status}`);
+      setPlatformReviews(json.reviews);
       setPendingReviewCount(Number(json?.pendingCount) || 0);
-    } catch {}
+      markLoad("reviews");
+    } catch (e: any) {
+      markLoad("reviews", `Client reviews could not be loaded (${e?.message || "network error"}).`);
+    }
   };
   useEffect(() => {
     loadPlatformReviews();
@@ -1190,7 +1088,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.filter((s) => s && s.id && !s.deletedByAdmin && !isAdminRoleDeleted(s.id) && !String(s.id).startsWith("sess-live-") && !String(s.id).startsWith("sess-sched-") && !String(s.id).startsWith("sess-comp-"));
+          return parsed.filter((s) => s && s.id && !s.deletedByAdmin && !String(s.id).startsWith("sess-live-") && !String(s.id).startsWith("sess-sched-") && !String(s.id).startsWith("sess-comp-"));
         }
       }
     } catch {}
@@ -1218,9 +1116,10 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     const loadAuthoritativeSupabaseBookings = async () => {
       try {
         const sbBookings = await fetchAllBookingsForAdmin();
-        if (Array.isArray(sbBookings) && sbBookings.length > 0) {
+        markLoad("sessions");
+        if (Array.isArray(sbBookings)) {
           const mapped = sbBookings
-            .filter(b => !b.deletedByAdmin && !isAdminRoleDeleted(b.id))
+            .filter(b => !b.deletedByAdmin)
             .map(b => ({
               ...b,
               status: b.status === 'pending' ? 'Pending Expert Acceptance' : b.status,
@@ -1230,8 +1129,9 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
           setPlatformSessions(mapped);
           localStorage.setItem("app_platform_sessions", JSON.stringify(mapped));
         }
-      } catch (err) {
-        console.warn('[ADMIN PORTAL] Supabase initial fetch note:', err);
+      } catch (err: any) {
+        console.warn('[ADMIN PORTAL] sessions could not be loaded:', err);
+        markLoad("sessions", `Sessions could not be loaded (${err?.message || "network error"}). Anything shown is this browser's saved copy and may be out of date.`);
       }
     };
 
@@ -1240,8 +1140,10 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
     // 2. Real-time subscription to Supabase bookings table
     const unsubRealtime = subscribeToBookingsRealtime({
       channelName: 'bookings-realtime-channel',
+      // B1-4: if the live connection is down, refresh every 30 s instead of waiting for the 5-minute timer.
+      onLiveDown: () => { void loadAuthoritativeSupabaseBookings(); },
       onInsert: (newBooking) => {
-        if (newBooking.deletedByAdmin || isAdminRoleDeleted(newBooking.id)) {
+        if (newBooking.deletedByAdmin) {
           return;
         }
         console.log('[ADMIN REALTIME] Incoming booking inserted in Supabase:', newBooking);
@@ -1264,7 +1166,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
         });
       },
       onUpdate: (updatedBooking) => {
-        if (updatedBooking.deletedByAdmin || isAdminRoleDeleted(updatedBooking.id)) {
+        if (updatedBooking.deletedByAdmin) {
           setPlatformSessions(prev => {
             const next = prev.filter(s => s.id !== updatedBooking.id);
             localStorage.setItem("app_platform_sessions", JSON.stringify(next));
@@ -1307,37 +1209,10 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       }
     });
 
-    const scanAllActiveSessions = () => {
-      try {
-        const deletedIds = new Set<string>();
-        const savedAdmin = localStorage.getItem("admin_deleted_sessions");
-        if (savedAdmin) {
-          try {
-            const parsed = JSON.parse(savedAdmin);
-            if (Array.isArray(parsed)) parsed.forEach((id: string) => deletedIds.add(id));
-          } catch {}
-        }
-
-        setPlatformSessions(prevSessions => {
-          const map = new Map<string, any>();
-          prevSessions.forEach(s => { 
-            if (s && s.id && !deletedIds.has(s.id)) map.set(s.id, s); 
-          });
-
-          // (Bookings are no longer merged in from other users' localStorage keys: Session Ops shows
-          //  only what the server returns, plus realtime updates.)
-
-          const merged = Array.from(map.values()).filter(s => s && s.id && !deletedIds.has(s.id));
-          localStorage.setItem("app_platform_sessions", JSON.stringify(merged));
-          return merged;
-        });
-      } catch {}
-    };
-
     const handleBookingUpdateEvent = (detail: any) => {
       if (!detail) return;
       const bId = String(detail.id || detail.bookingId || '');
-      if (!bId || isAdminRoleDeleted(bId)) return;
+      if (!bId) return;
       console.log('[ADMIN REALTIME] Processing booking update event:', detail);
       setPlatformSessions(prev => {
         const rawDecision = String(detail.decision || detail.status || '').toLowerCase().trim();
@@ -1364,7 +1239,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
           next = [{
             ...normalizeBooking({ ...detail, id: bId }),
             status: targetStatus,
-            expert: detail.expertName || detail.expert || 'Senior Expert'
+            expert: detail.expertName || detail.expert || ''
           }, ...prev];
         }
         localStorage.setItem("app_platform_sessions", JSON.stringify(next));
@@ -1395,19 +1270,13 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       }
     } catch {}
 
-    scanAllActiveSessions();
     window.addEventListener("booking_decision_updated", handleBookingDecision);
     window.addEventListener("booking_updated", handleCustomBookingUpdated);
-    window.addEventListener("storage", scanAllActiveSessions);
-    window.addEventListener("mongo_kv_updated", scanAllActiveSessions);
-    window.addEventListener("mongo_db_updated", scanAllActiveSessions);
-    window.addEventListener("app_platform_sessions_updated", scanAllActiveSessions);
     // EGRESS FIX: this timer used to download ALL bookings from the server every 2.5 s, even in
     // hidden tabs. Now:
     //  - the local scan (reads localStorage only, no network) keeps its 2.5 s rhythm for live labels,
     //  - the server/database reload runs every 60 s and only while the tab is visible.
     // New/changed bookings still appear instantly through the realtime feed + BroadcastChannel above.
-    const scanTimer = setInterval(scanAllActiveSessions, 2500);
     const stopBookingsReload = startVisibleInterval(loadAuthoritativeSupabaseBookings, 5 * 60_000); // F16: bookings already arrive live via subscribeToBookingsRealtime above; this is only a safety refresh (filtered realtime gets no DELETE events and can miss events while reconnecting), so 5 min instead of 60 s.
 
     return () => {
@@ -1416,11 +1285,6 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
       bcDecisions?.close();
       window.removeEventListener("booking_decision_updated", handleBookingDecision);
       window.removeEventListener("booking_updated", handleCustomBookingUpdated);
-      window.removeEventListener("storage", scanAllActiveSessions);
-      window.removeEventListener("mongo_kv_updated", scanAllActiveSessions);
-      window.removeEventListener("mongo_db_updated", scanAllActiveSessions);
-      window.removeEventListener("app_platform_sessions_updated", scanAllActiveSessions);
-      clearInterval(scanTimer);
       stopBookingsReload();
     };
   }, []);
@@ -1676,9 +1540,9 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
     const newSess = {
       id: `sess-${Date.now()}`,
       client: newSessClient.trim(),
-      clientEmail: `${newSessClient.toLowerCase().replace(/[^a-z0-9]/g, "")}@client.com`,
+      clientEmail: "", // QA AUTH-003/ALL-005: never invent an address
       expert: newSessExpert,
-      expertEmail: `${newSessExpert.toLowerCase().replace(/[^a-z0-9]/g, "")}@registry.com`,
+      expertEmail: (experts || []).find((x: any) => x?.name === newSessExpert)?.email || "",
       topic: newSessTopic.trim(),
       when: newSessIsLive ? "Today (Live)" : newSessWhen,
       type: newSessType === "Hourly" ? "Hourly Consultation" : "Project Advisory",
@@ -1946,7 +1810,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-90 transition-opacity"
               title="Return to Mentora Home"
             >
-              <img
+              <img width={501} height={112}
                 src={isLight ? "/mentora-logo-horizontal-light.png" : "/mentora-logo-horizontal-dark.png"}
                 alt="Mentora — Empowering Future Leaders"
                 className="h-9 w-auto object-contain drop-shadow-sm brightness-[1.02] contrast-[1.05]"
@@ -2290,6 +2154,23 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
             <ChevronRight size={14} className={activeDesk === "blogs" ? "opacity-100" : "opacity-40"} />
           </button>
 
+          {/* Part C-3: expert withdrawal requests */}
+          <button
+            onClick={() => setActiveDesk("withdrawals")}
+            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              activeDesk === "withdrawals"
+                ? "text-slate-950 shadow-md font-bold"
+                : isLight ? "text-slate-700 hover:bg-slate-100 hover:text-slate-950" : "text-slate-300 hover:bg-slate-800/60"
+            }`}
+            style={{ background: activeDesk === "withdrawals" ? T.goldGradient : "transparent" }}
+          >
+            <div className="flex items-center gap-2.5">
+              <Banknote size={16} />
+              <span>Withdrawals</span>
+            </div>
+            <ChevronRight size={14} className={activeDesk === "withdrawals" ? "opacity-100" : "opacity-40"} />
+          </button>
+
           {/* Quick Client Website Shortcut Card */}
 
           <div className="mt-auto pt-4 border-t" style={{ borderColor: T.lineInk }}>
@@ -2305,7 +2186,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                 <span className="text-xs font-bold">Public Portal Sync</span>
               </div>
               <p className={`text-[11px] leading-relaxed ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                All changes made in this governance console are saved in Supabase and reflect immediately on the client site.
+                All changes made in this governance console are saved to the database and reflect immediately on the client site.
               </p>
               <button
                 onClick={() => setPage("client")}
@@ -2323,6 +2204,26 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
 
         {/* Main Canvas / Active Desk View */}
         <main className="flex-1 p-6 md:p-8 overflow-y-auto space-y-8 max-w-7xl mx-auto w-full">
+          {(() => {
+            const deskSources: Record<string, string[]> = {
+              kpi: ["kpis", "experts"], kyc: ["experts"], pricing: ["experts"], spotlight: ["experts"], reviews: ["reviews"],
+              sessions: ["sessions"], diagnostics: ["experts", "reviews", "sessions"], expertise: ["experts"], availability: ["slots"]
+            };
+            const errs = { ...loadErrors, ...(apiDown && experts.length === 0 ? { experts: "The expert list could not be loaded from the server." } : {}) } as Record<string, string>;
+            const shown = (deskSources[activeDesk] || []).map((k) => errs[k]).filter(Boolean);
+            if (shown.length === 0) return null;
+            return (
+              <div role="alert" className={`p-4 rounded-2xl border text-sm flex items-start gap-3 ${isLight ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-rose-500/10 border-rose-500/30 text-rose-200"}`}>
+                <AlertCircle size={18} className="shrink-0 mt-0.5" />
+                <div className="flex-1 space-y-1">
+                  <p className="font-bold">Some data on this desk could not be loaded</p>
+                  {shown.map((m, i) => <p key={i} className="text-xs leading-relaxed">{m}</p>)}
+                  <p className="text-xs leading-relaxed opacity-80">Counts and lists here are incomplete until it loads. Nothing was changed.</p>
+                </div>
+                <button type="button" onClick={() => { setReloadTick((n) => n + 1); loadPlatformReviews(); window.dispatchEvent(new Event("mongo_db_updated")); }} className="px-3 py-1.5 rounded-lg border border-current text-xs font-bold">Retry</button>
+              </div>
+            );
+          })()}
           {/* ==========================================================
               DESK 1: OVERVIEW & EXECUTIVE KPIS
           ========================================================== */}
@@ -2383,105 +2284,40 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                 </div>
               </div>
 
-              {/* Charts Row */}
+              {/* Charts Row — REAL data only (QA ALL-005 / ADM-002): no sample arrays. */}
               <div className="grid md:grid-cols-2 gap-6">
                 <div className="p-6 rounded-2xl border shadow-xl space-y-4" style={{ background: T.cardBg, borderColor: T.lineInk }}>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <PieChartIcon className="w-4 h-4 text-amber-500" />
-                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Revenue Streams Breakdown <span className={`ml-2 text-[11px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
-                    </div>
-                    <span className={`text-[11px] font-mono font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>Total ARR: ₹34.8L</span>
+                  <div className="flex items-center gap-2">
+                    <PieChartIcon className="w-4 h-4 text-amber-500" />
+                    <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Verified experts by field</h3>
                   </div>
+                  {expertsByField.length === 0 ? (
+                    <p className={`text-xs py-16 text-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>No verified experts yet.</p>
+                  ) : (
                   <div style={{ height: 210 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={REVENUE_STREAMS} layout="vertical" margin={{ left: 10 }}>
-                        <XAxis type="number" hide />
-                        <YAxis dataKey="name" type="category" width={140} tick={{ fill: isLight ? "#475569" : "#94A3B8", fontSize: 11 }} axisLine={false} tickLine={false} />
-                        <Tooltip
-                          contentStyle={{
-                            background: isLight ? "#FFFFFF" : "#0B1119",
-                            border: isLight ? "1px solid #CBD5E1" : "1px solid rgba(201,160,99,0.3)",
-                            borderRadius: 8,
-                            fontSize: 12,
-                            color: isLight ? "#0F172A" : "#F4EFEA"
-                          }}
-                          labelStyle={{ color: isLight ? "#0F172A" : "#F4EFEA" }}
-                        />
-                        <Bar dataKey="value" fill={isLight ? "#D97706" : "#C9A063"} radius={[0, 4, 4, 0]} barSize={16} />
-                      </BarChart>
-                    </ResponsiveContainer>
+                    <React.Suspense fallback={<ChartLoading />}><ExpertsByFieldChart data={expertsByField} isLight={isLight} /></React.Suspense>
                   </div>
+                  )}
                 </div>
 
                 <div className="p-6 rounded-2xl border shadow-xl space-y-4" style={{ background: T.cardBg, borderColor: T.lineInk }}>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <TrendingUp className={`w-4 h-4 ${isLight ? "text-emerald-700" : "text-emerald-400"}`} />
-                      <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentora Expansion & Growth Curve <span className={`ml-2 text-[11px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
-                    </div>
-                    <span className={`text-[11px] font-mono font-bold ${isLight ? "text-emerald-700" : "text-emerald-300"}`}>Trajectory</span>
+                  <div className="flex items-center gap-2">
+                    <TrendingUp className={`w-4 h-4 ${isLight ? "text-emerald-700" : "text-emerald-400"}`} />
+                    <h3 className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Money flow (from the ledger)</h3>
                   </div>
+                  {!kpis ? (
+                    <p className={`text-xs py-16 text-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>Figures are not available right now.</p>
+                  ) : (
                   <div style={{ height: 210 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={GROWTH}>
-                        <CartesianGrid stroke={isLight ? "rgba(0,0,0,0.06)" : "rgba(244,239,234,0.06)"} vertical={false} />
-                        <XAxis dataKey="month" tick={{ fill: isLight ? "#475569" : "#94A3B8", fontSize: 12 }} axisLine={false} tickLine={false} />
-                        <YAxis hide />
-                        <Tooltip
-                          contentStyle={{
-                            background: isLight ? "#FFFFFF" : "#0B1119",
-                            border: isLight ? "1px solid #CBD5E1" : "1px solid rgba(201,160,99,0.3)",
-                            borderRadius: 8,
-                            fontSize: 12,
-                            color: isLight ? "#0F172A" : "#F4EFEA"
-                          }}
-                          labelStyle={{ color: isLight ? "#0F172A" : "#F4EFEA" }}
-                        />
-                        <Line type="monotone" dataKey="professionals" stroke={isLight ? "#B45309" : "#DFBE87"} strokeWidth={2.5} dot={false} name="Senior Pros" />
-                        <Line type="monotone" dataKey="clients" stroke={isLight ? "#16A34A" : "#4ADE80"} strokeWidth={2.5} dot={false} name="Client Orgs" />
-                      </LineChart>
-                    </ResponsiveContainer>
+                    <React.Suspense fallback={<ChartLoading />}><MoneyFlowChart kpis={kpis} isLight={isLight} /></React.Suspense>
                   </div>
+                  )}
                 </div>
               </div>
 
-              {/* Recent Escrow Ledger */}
-              <div className="p-6 rounded-2xl border shadow-xl space-y-4" style={{ background: T.cardBg, borderColor: T.lineInk }}>
-                <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: T.lineInk }}>
-                  <div>
-                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Escrow Settlements Ledger <span className={`ml-2 text-[11px] font-semibold px-1.5 py-0.5 rounded border ${isLight ? "text-slate-700 border-slate-300 bg-slate-100" : "text-slate-300 border-white/20 bg-white/5"}`}>Sample data — not live</span></h3>
-                    <p className={`text-xs ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                      Illustrative rows. Real payouts are in Meeting &amp; Session Ops.
-                    </p>
-                  </div>
-                  <span className={`text-xs font-mono px-2.5 py-1 rounded border ${
-                    isLight 
-                      ? "text-emerald-800 bg-emerald-50 border-emerald-300 font-semibold" 
-                      : "text-emerald-400 bg-emerald-950/60 border-emerald-800"
-                  }`}>
-                    100% Escrow Protected
-                  </span>
-                </div>
-
-                <div className="divide-y" style={{ borderColor: T.lineInk }}>
-                  {TRANSACTIONS.map((t) => (
-                    <div key={t.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <p className={`text-xs font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{t.desc}</p>
-                        <p className={`text-[11px] font-mono mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                          {t.id} · Date: {t.date} · Expert Payout: ₹{t.expertPay}
-                        </p>
-                      </div>
-                      <div className="sm:text-right shrink-0">
-                        <p className={`text-xs font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Total ₹{t.amount}</p>
-                        <p className={`text-[11px] font-bold mt-0.5 ${isLight ? "text-amber-800" : "text-amber-300"}`}>
-                          +₹{t.cut} Platform Margin
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+              <div className="p-5 rounded-2xl border text-xs" style={{ background: T.cardBg, borderColor: T.lineInk }}>
+                <span className={isLight ? "text-slate-700" : "text-slate-300"}>Settlements and payouts are listed per session in </span>
+                <button type="button" onClick={() => setActiveDesk("sessions")} className="underline font-semibold text-amber-500 cursor-pointer">Meeting &amp; Session Ops</button>.
               </div>
             </div>
           )}
@@ -2506,7 +2342,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       <span className={`w-1.5 h-1.5 rounded-full ${
                         realtimeSyncStatus === 'connected' ? 'bg-emerald-500 animate-pulse' : realtimeSyncStatus === 'reconnecting' ? 'bg-amber-500' : 'bg-slate-500'
                       }`} />
-                      {realtimeSyncStatus === 'connected' ? 'Realtime Sync Active' : realtimeSyncStatus === 'reconnecting' ? 'Reconnecting to Supabase...' : 'Sync Offline'}
+                      {realtimeSyncStatus === 'connected' ? 'Realtime Sync Active' : realtimeSyncStatus === 'reconnecting' ? 'Reconnecting…' : 'Sync Offline'}
                     </div>
                   </div>
                   {(() => {
@@ -2690,7 +2526,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                             <button
                               onClick={() => handleApprove(p.id)}
                               disabled={isSubmittingAction}
-                              className="px-4 py-2 text-xs rounded-lg font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition-all flex items-center gap-1.5 cursor-pointer shadow-lg disabled:opacity-50"
+                              className="px-4 py-2 text-xs rounded-lg font-bold bg-emerald-700 hover:bg-emerald-800 text-white transition-all flex items-center gap-1.5 cursor-pointer shadow-lg disabled:opacity-50"
                               title="Accept"
                             >
                               <Check size={14} /> Accept
@@ -2721,14 +2557,14 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
 
               {/* Mandatory Rejection Reason Modal */}
               {rejectModalItem && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
+                <ModalSurface onDismiss={() => setRejectModalItem(null)} aria-label="Reject document" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
                   <div className={`w-full max-w-md p-6 rounded-2xl border shadow-2xl space-y-4 ${isLight ? "bg-white text-slate-900 border-slate-300" : "bg-[#0E1520] text-slate-100 border-amber-500/30"}`}>
                     <div className="flex items-center justify-between pb-3 border-b border-white/10">
                       <h3 className="text-base font-bold text-rose-400 flex items-center gap-2">
                         <AlertCircle size={18} />
                         Reject Documents: {rejectModalItem.name}
                       </h3>
-                      <button onClick={() => setRejectModalItem(null)} className="p-1 hover:text-white cursor-pointer">
+                      <button aria-label="Close" onClick={() => setRejectModalItem(null)} className="p-1 hover:text-white cursor-pointer">
                         <X size={16} />
                       </button>
                     </div>
@@ -2766,7 +2602,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       </button>
                     </div>
                   </div>
-                </div>
+                </ModalSurface>
               )}
             </div>
           )}
@@ -2783,7 +2619,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                     Expert Directory & Platform Profit Markups ({verifiedExperts.length})
                   </h1>
                   <p className={`text-xs sm:text-sm mt-1 ${isLight ? "text-slate-600" : "text-slate-400"}`}>
-                    Adjust base pay and platform margins. The client hourly rate is dynamically computed and saved to MongoDB.
+                    Adjust base pay and platform margins. The client hourly rate is calculated and saved.
                   </p>
                 </div>
 
@@ -2827,7 +2663,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                           <tr key={e.id} className={isLight ? "hover:bg-slate-50/80 transition-colors" : "hover:bg-slate-800/40 transition-colors"}>
                             <td className="py-3.5 px-3">
                               <div className="flex items-center gap-3">
-                                <img
+                                <img width={40} height={40} loading="lazy" decoding="async"
                                   src={getExpertPhoto(e)}
                                   onError={handleImgError}
                                   alt={e.name}
@@ -2901,7 +2737,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                             </td>
 
                             <td className="py-3.5 px-3">
-                              <input
+                              <input aria-label={`Base rate for ${e.name || "expert"}`}
                                 type="number"
                                 value={m.base}
                                 onChange={(ev) => handleMarkupChange(e.id, "base", Number(ev.target.value))}
@@ -2914,7 +2750,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                             </td>
 
                             <td className="py-3.5 px-3">
-                              <input
+                              <input aria-label={`Markup for ${e.name || "expert"}`}
                                 type="number"
                                 value={m.markup}
                                 onChange={(ev) => handleMarkupChange(e.id, "markup", Number(ev.target.value))}
@@ -3000,7 +2836,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       <div className={`p-4 rounded-xl border flex items-center gap-4 ${
                         isLight ? "bg-slate-50 border-slate-200 shadow-inner" : "bg-slate-900/90 border-slate-700"
                       }`}>
-                        <img
+                        <img width={56} height={56} loading="lazy" decoding="async"
                           src={getExpertPhoto(currentTop)}
                           onError={handleImgError}
                           alt={currentTop?.name}
@@ -3020,7 +2856,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         <label className={`text-xs font-semibold block mb-1.5 ${isLight ? "text-slate-700" : "text-slate-300"}`}>
                           Assign Senior Expert to Hero Card 1:
                         </label>
-                        <select
+                        <select aria-label="Top spotlight expert"
                           value={currentTop?.id}
                           onChange={(ev) => {
                             if (onUpdateHeroSpotlight) onUpdateHeroSpotlight(ev.target.value, true, "top");
@@ -3063,7 +2899,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       <div className={`p-4 rounded-xl border flex items-center gap-4 ${
                         isLight ? "bg-slate-50 border-slate-200 shadow-inner" : "bg-slate-900/90 border-slate-700"
                       }`}>
-                        <img
+                        <img width={56} height={56} loading="lazy" decoding="async"
                           src={getExpertPhoto(currentBottom)}
                           onError={handleImgError}
                           alt={currentBottom?.name}
@@ -3083,7 +2919,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         <label className={`text-xs font-semibold block mb-1.5 ${isLight ? "text-slate-700" : "text-slate-300"}`}>
                           Assign Senior Expert to Hero Card 2:
                         </label>
-                        <select
+                        <select aria-label="Bottom spotlight expert"
                           value={currentBottom?.id}
                           onChange={(ev) => {
                             if (onUpdateHeroSpotlight) onUpdateHeroSpotlight(ev.target.value, true, "bottom");
@@ -3139,8 +2975,8 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={rev.clientAvatar || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80"}
+                          <img width={40} height={40} loading="lazy" decoding="async"
+                            src={rev.clientAvatar || initialsAvatar(rev.clientName)}
                             alt={rev.clientName}
                             className="w-10 h-10 rounded-full object-cover border"
                             style={{ borderColor: T.brassLight }}
@@ -3206,7 +3042,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                             onClick={() => toggleVisibleToExpert(rev.id)}
                             className={`px-3 py-1.5 text-xs rounded-md font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                               rev.visibleToExpert
-                                ? "bg-emerald-600 text-white hover:bg-emerald-500 shadow"
+                                ? "bg-emerald-700 text-white hover:bg-emerald-800 shadow"
                                 : isLight 
                                   ? "bg-white text-emerald-800 border border-emerald-300 hover:bg-emerald-50 shadow-sm" 
                                   : "bg-slate-800 text-emerald-300 border border-emerald-600 hover:bg-slate-700"
@@ -3423,7 +3259,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       onClick={() => setSessionTab("completed")}
                       className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                         sessionTab === "completed"
-                          ? "bg-emerald-600 text-white shadow"
+                          ? "bg-emerald-700 text-white shadow"
                           : isLight ? "bg-emerald-50 text-emerald-900 hover:bg-emerald-100" : "bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/60"
                       }`}
                     >
@@ -3551,7 +3387,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                   <>
                                     <button
                                       onClick={() => window.open(s.meetUrl, "_blank")}
-                                      className="px-2.5 py-1 text-xs rounded-lg font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shadow flex items-center gap-1 transition-all"
+                                      className="px-2.5 py-1 text-xs rounded-lg font-bold bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer shadow flex items-center gap-1 transition-all"
                                       title="Join Google Meet as Admin Overseer"
                                     >
                                       <ExternalLink size={12} /> Join Meet ↗
@@ -3630,7 +3466,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                           const isLive = !isPending && !isRejected && !isCompleted && (s.isLive === true || sStatus.includes('live'));
                           const isAccepted = !isPending && !isRejected && !isCompleted && (sStatus.includes('accept') || sStatus.includes('confirm') || !!s.meetUrl);
 
-                          const expertDisplayName = s.expert || s.expert_name || 'Senior Expert';
+                          const expertDisplayName = s.expert || s.expert_name || '—';
 
                           return (
                           <div
@@ -3678,7 +3514,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                   Booked Client Partner:
                                 </span>
                                 <p className={`text-sm font-bold ${isLight ? "text-slate-900" : "text-white"}`}>{s.client}</p>
-                                <p className={`text-[11px] font-mono mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>{s.clientEmail || "client@company.com"}</p>
+                                <p className={`text-[11px] font-mono mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>{s.clientEmail || ""}</p>
                               </div>
 
                               <div className={`p-3 rounded-xl border ${isLight ? "bg-slate-50 border-slate-200" : "bg-slate-900/80 border-slate-800"}`}>
@@ -3686,7 +3522,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                   Assigned Senior Expert:
                                 </span>
                                 <p className={`text-sm font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>{expertDisplayName}</p>
-                                <p className={`text-[11px] font-mono mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>{s.expertEmail || "expert@registry.com"}</p>
+                                <p className={`text-[11px] font-mono mt-0.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>{s.expertEmail || ""}</p>
                               </div>
                             </div>
 
@@ -3776,7 +3612,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                   disabled={!isAccepted && !isLive}
                                   className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow ${
                                     isAccepted || isLive
-                                      ? "bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                                      ? "bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer"
                                       : "bg-slate-700/50 text-slate-400 border border-slate-600/30 cursor-not-allowed opacity-50"
                                   }`}
                                   title={isAccepted || isLive ? "Mark Completed" : "Available only after expert accepts"}
@@ -3839,7 +3675,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                             >
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-600 text-white shadow-sm">
+                                  <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-700 text-white shadow-sm">
                                     ✓ Completed Session
                                   </span>
                                   <span className={`text-[11px] font-mono ${isLight ? "text-slate-500" : "text-slate-400"}`}>
@@ -3992,7 +3828,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                       </span>
                                       <button
                                         onClick={() => handleDisbursePayout(s.id)}
-                                        className="px-3 py-1 text-xs rounded-lg font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer shadow flex items-center gap-1 transition-all"
+                                        className="px-3 py-1 text-xs rounded-lg font-bold bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer shadow flex items-center gap-1 transition-all"
                                       >
                                         <IndianRupee size={12} /> Disburse Payout Now
                                       </button>
@@ -4036,7 +3872,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               <div className="grid sm:grid-cols-3 gap-4">
                 <div className="p-5 rounded-2xl border shadow-xl space-y-2" style={{ background: T.cardBg, borderColor: T.lineInk }}>
                   <span className={`text-xs font-bold uppercase ${isLight ? "text-slate-500" : "text-slate-400"}`}>Experts Collection</span>
-                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>{experts.length} Records</p>
+                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-amber-800" : "text-amber-300"}`}>{apiDown && experts.length === 0 ? "—" : `${experts.length} Records`}</p>
                   <p className={`text-[11px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>Synchronized with client directory</p>
                 </div>
 
@@ -4048,7 +3884,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
 
                 <div className="p-5 rounded-2xl border shadow-xl space-y-2" style={{ background: T.cardBg, borderColor: T.lineInk }}>
                   <span className={`text-xs font-bold uppercase ${isLight ? "text-slate-500" : "text-slate-400"}`}>Platform Reviews</span>
-                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-sky-700" : "text-sky-300"}`}>{platformReviews.length} Records</p>
+                  <p className={`text-3xl font-serif font-bold ${isLight ? "text-sky-700" : "text-sky-300"}`}>{loadErrors.reviews ? "—" : `${platformReviews.length} Records`}</p>
                   <p className={`text-[11px] ${isLight ? "text-slate-600" : "text-slate-400"}`}>Total client feedback submissions</p>
                 </div>
               </div>
@@ -4057,11 +3893,11 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                 <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: T.lineInk }}>
                   <div className="flex items-center gap-2">
                     <Database className={`w-5 h-5 ${isLight ? "text-emerald-700" : "text-emerald-400"}`} />
-                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Supabase Connection</h3>
+                    <h3 className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Database Connection</h3>
                   </div>
                   <button
                     onClick={onOpenMongoModal}
-                    className="text-xs px-3.5 py-1.5 rounded-lg font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-all cursor-pointer shadow"
+                    className="text-xs px-3.5 py-1.5 rounded-lg font-semibold bg-emerald-700 hover:bg-emerald-800 text-white transition-all cursor-pointer shadow"
                   >
                     Supabase Connection & Test
                   </button>
@@ -4072,7 +3908,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                 </p>
 
                 <div className="flex flex-wrap gap-3 pt-2">
-                  {onResetPendingQueue && (
+                  {onResetPendingQueue && import.meta.env.VITE_DEMO_MODE === "true" && (
                     <button
                       onClick={async () => {
                         await onResetPendingQueue(); // shows its own (demo / non-demo) message
@@ -4145,7 +3981,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
                       )}
                       <span>{domainToast.message}</span>
-                      <button
+                      <button aria-label="Close"
                         onClick={() => setDomainToast(null)}
                         className="ml-2 text-white/60 hover:text-white cursor-pointer"
                       >
@@ -4323,7 +4159,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         className={`bg-transparent outline-none text-xs w-36 ${isLight ? "text-slate-900" : "text-white"}`}
                       />
                       {fieldSearch && (
-                        <button onClick={() => setFieldSearch("")} className="text-slate-400 hover:text-white cursor-pointer">
+                        <button aria-label="Close" onClick={() => setFieldSearch("")} className="text-slate-400 hover:text-white cursor-pointer">
                           <X size={12} />
                         </button>
                       )}
@@ -4364,7 +4200,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                                 <div className="flex-1 min-w-0">
                                   {isEditingThis ? (
                                     <div className="flex items-center gap-1.5 mt-0.5">
-                                      <input
+                                      <input aria-label="Expertise field name"
                                         type="text"
                                         autoFocus
                                         value={editingDomainName}
@@ -4508,7 +4344,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
 
                 {/* DELETE CONFIRMATION & REASSIGNMENT MODAL */}
                 {deleteModal && deleteModal.isOpen && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl animate-fadeIn">
+                  <ModalSurface onDismiss={() => setDeleteModal(null)} aria-label="Delete expertise area" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl animate-fadeIn">
                     <div
                       className={`w-full max-w-md p-6 rounded-2xl shadow-2xl border space-y-4 ${
                         isLight ? "bg-white border-slate-200 text-slate-900" : "bg-[#0B111A] border-white/15 text-white"
@@ -4519,7 +4355,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                           <Trash2 size={18} />
                           <h3 className="font-bold text-base">Delete Domain Taxonomy</h3>
                         </div>
-                        <button
+                        <button aria-label="Close"
                           onClick={() => setDeleteModal(null)}
                           className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
                         >
@@ -4547,7 +4383,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                             <label className={`text-xs font-bold block mb-1.5 ${isLight ? "text-slate-700" : "text-slate-300"}`}>
                               Reassign Tagged Experts To:
                             </label>
-                            <select
+                            <select aria-label="Reassign experts to"
                               value={deleteModal.reassignToId}
                               onChange={(e) => setDeleteModal({ ...deleteModal, reassignToId: e.target.value })}
                               className={`w-full px-3 py-2 text-xs rounded-xl border outline-none font-semibold cursor-pointer ${
@@ -4630,12 +4466,12 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         </div>
                       )}
                     </div>
-                  </div>
+                  </ModalSurface>
                 )}
 
                 {/* RESET DEFAULTS CONFIRMATION MODAL */}
                 {resetModalOpen && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl animate-fadeIn">
+                  <ModalSurface onDismiss={() => setResetModalOpen(false)} aria-label="Reset to defaults" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl animate-fadeIn">
                     <div
                       className={`w-full max-w-md p-6 rounded-2xl shadow-2xl border space-y-4 ${
                         isLight ? "bg-white border-slate-200 text-slate-900" : "bg-[#0B111A] border-white/15 text-white"
@@ -4646,7 +4482,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                           <RefreshCw size={18} />
                           <h3 className="font-bold text-base">Restore Canonical Taxonomy</h3>
                         </div>
-                        <button
+                        <button aria-label="Close"
                           onClick={() => setResetModalOpen(false)}
                           className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
                         >
@@ -4686,7 +4522,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                         </button>
                       </div>
                     </div>
-                  </div>
+                  </ModalSurface>
                 )}
               </div>
             );
@@ -4697,7 +4533,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
           ============================================================== */}
           {activeDesk === "availability" && (() => {
             // server data (was: this browser's local cache only, so a fresh browser showed 0 slots)
-            const allAvailabilities = adminSlots ?? mongoDB.getLocalAvailabilities();
+            const allAvailabilities = adminSlots ?? []; // never this browser's old copy (ALL-002)
             const now = new Date();
             const y = now.getFullYear();
             const m = String(now.getMonth() + 1).padStart(2, '0');
@@ -4776,7 +4612,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       Total Platform Slots
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
-                      <span className="text-2xl font-black tracking-tight">{allAvailabilities.length}</span>
+                      <span className="text-2xl font-black tracking-tight">{loadErrors.slots ? "—" : allAvailabilities.length}</span>
                       <span className="text-[11px] text-slate-400 font-mono">lifetime</span>
                     </div>
                   </div>
@@ -4789,7 +4625,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       Active Open Slots
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
-                      <span className="text-2xl font-black text-emerald-400 tracking-tight">{upcomingAvailableSlots.length}</span>
+                      <span className="text-2xl font-black text-emerald-400 tracking-tight">{loadErrors.slots ? "—" : upcomingAvailableSlots.length}</span>
                       <span className="text-[11px] text-emerald-400/80 font-mono">bookable</span>
                     </div>
                   </div>
@@ -4802,7 +4638,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       Confirmed Bookings
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
-                      <span className="text-2xl font-black text-amber-400 tracking-tight">{upcomingBookedSlots.length}</span>
+                      <span className="text-2xl font-black text-amber-400 tracking-tight">{loadErrors.slots ? "—" : upcomingBookedSlots.length}</span>
                       <span className="text-[11px] text-amber-400/80 font-mono">sessions</span>
                     </div>
                   </div>
@@ -4815,7 +4651,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       Active Schedule Coverage
                     </span>
                     <div className="flex items-baseline gap-2 mt-1">
-                      <span className="text-2xl font-black tracking-tight">{expertsWithActiveSchedule}</span>
+                      <span className="text-2xl font-black tracking-tight">{loadErrors.slots || apiDown ? "—" : expertsWithActiveSchedule}</span>
                       <span className="text-[11px] text-slate-400 font-mono">/ {experts.length} experts</span>
                     </div>
                   </div>
@@ -4888,7 +4724,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                           className={`bg-transparent outline-none text-xs w-36 sm:w-48 ${isLight ? "text-slate-900" : "text-white"}`}
                         />
                         {adminExpertSearch && (
-                          <button onClick={() => setAdminExpertSearch("")} className="text-slate-400 hover:text-white cursor-pointer">
+                          <button aria-label="Close" onClick={() => setAdminExpertSearch("")} className="text-slate-400 hover:text-white cursor-pointer">
                             <X size={12} />
                           </button>
                         )}
@@ -4914,7 +4750,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                           }`}
                         >
                           {exp.img ? (
-                            <img
+                            <img width={40} height={40} loading="lazy" decoding="async"
                               src={exp.img}
                               alt={exp.name}
                               className="w-10 h-10 rounded-xl object-cover border border-amber-500/30 shrink-0"
@@ -4935,7 +4771,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                               <span className={`text-[11px] font-mono px-1.5 py-0.2 rounded font-bold ${
                                 counts.available > 0
                                   ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                                  : "bg-slate-500/20 text-slate-400"
+                                  : "bg-slate-500/20 text-slate-300"
                               }`}>
                                 {counts.available} open slot{counts.available !== 1 ? 's' : ''}
                               </span>
@@ -4953,7 +4789,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                     }`}>
                       <div className="flex items-center gap-3.5">
                         {selectedExpert.img ? (
-                          <img
+                          <img width={48} height={48} loading="lazy" decoding="async"
                             src={selectedExpert.img}
                             alt={selectedExpert.name}
                             className="w-12 h-12 rounded-2xl object-cover border-2 border-amber-500/40 shadow-sm shrink-0"
@@ -5017,6 +4853,8 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
           {/* ==============================================================
               BLOGS & ARTICLES CMS GOVERNANCE DESK
           ============================================================== */}
+          {activeDesk === "withdrawals" && <AdminWithdrawalsDesk isLight={isLight} />}
+
           {activeDesk === "blogs" && (
             <AdminBlogsDesk
               theme={isLight ? "light" : "dark"}
@@ -5036,9 +4874,9 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
         <ProjectReviewWorkspace
           projectReviewId={adminInspectingReviewId}
           userRole="admin"
-          currentUserName="Platform SuperAdmin"
-          currentUserId="admin-super"
-          currentUserEmail="admin@registry.com"
+          currentUserName="Platform Admin"
+          currentUserId="admin"
+          currentUserEmail=""
           onClose={() => setAdminInspectingReviewId(null)}
           theme={isLight ? 'light' : 'dark'}
         />
@@ -5081,7 +4919,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
       )}
 
       {showNewSessionModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+        <ModalSurface onDismiss={() => setShowNewSessionModal(false)} aria-label="New session" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
           <div
             className={`w-full max-w-lg p-6 rounded-2xl border shadow-2xl space-y-5 ${isLight ? "text-slate-900 bg-white" : "text-slate-100 bg-[#0E1520]"}`}
             style={{
@@ -5097,7 +4935,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                   Add a real-time live video meeting or calendar scheduled consultation to Admin Operations.
                 </span>
               </div>
-              <button
+              <button aria-label="Close"
                 onClick={() => setShowNewSessionModal(false)}
                 className={`p-1 cursor-pointer transition-colors ${isLight ? "text-slate-500 hover:text-slate-900" : "text-slate-400 hover:text-white"}`}
               >
@@ -5126,7 +4964,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                 <label className={`font-bold block mb-1 uppercase tracking-wider ${isLight ? "text-slate-700" : "text-slate-300"}`}>
                   2. Select Senior Expert
                 </label>
-                <select
+                <select aria-label="Expert"
                   value={newSessExpert}
                   onChange={(e) => setNewSessExpert(e.target.value)}
                   className={`w-full p-2.5 rounded-lg border outline-none font-bold cursor-pointer ${
@@ -5182,7 +5020,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                     5. Rate & Package
                   </label>
                   <div className="flex gap-2">
-                    <select
+                    <select aria-label="Session type"
                       value={newSessType}
                       onChange={(e: any) => setNewSessType(e.target.value)}
                       className={`flex-1 p-2.5 rounded-lg border outline-none font-bold cursor-pointer ${
@@ -5192,7 +5030,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                       <option value="Hourly">Hourly</option>
                       <option value="Project">Project</option>
                     </select>
-                    <input
+                    <input aria-label="Rate"
                       type="number"
                       value={newSessRate}
                       onChange={(e) => setNewSessRate(Number(e.target.value))}
@@ -5245,7 +5083,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               </div>
             </form>
           </div>
-        </div>
+        </ModalSurface>
       )}
     </div>
   );

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, Suspense, lazy } from "react";
+import { ModalSurface } from '../components/ModalSurface';
 import { ExpertAvailability } from "../types";
 import {
   Search, SlidersHorizontal, Star, ShieldCheck, Wallet, Bell, ChevronRight, ChevronLeft,
@@ -12,7 +13,7 @@ import {
 // canvas-confetti loads on the first celebration only (not part of the first download)
 const confetti = (o: Record<string, unknown>) => { import("canvas-confetti").then((m) => m.default(o)).catch(() => {}); };
 
-import { supabase } from "../supabaseClient";
+import { getSupabase } from "../supabaseClient";
 import { sendRealtimeBroadcast } from "../lib/realtimeBroadcast";
 import { clearSessionToken } from "../lib/apiAuth";
 import { mongoDB, ExpertDoc, ExpertDocumentsRecord, ExpertDocumentItem, getDocFile } from "../mongoDBService";
@@ -30,7 +31,6 @@ import {
   deleteExpertDocument,
   getDocumentSignedUrl
 } from "../services/expertDocumentsService";
-import { processRazorpayPayment } from "../services/razorpayService";
 import { MetalButton } from "../components/ui/metal-button";
 import { NotificationCenter } from "../components/NotificationCenter";
 import { PasswordResetPanel, ChangePasswordForm } from "../components/PasswordResetPanel";
@@ -68,7 +68,6 @@ import { ExpertBackgroundVideo } from "../components/ExpertBackgroundVideo";
 import { motion } from "framer-motion";
 import { GlobalButtonMagnification } from "../components/GlobalButtonMagnification";
 import {
-  createConsultationBooking,
   fetchClientBookings,
   fetchExpertBookings,
   fetchAllBookingsForAdmin,
@@ -124,9 +123,7 @@ function ExpertPage({
   onLogout?: () => void;
 }) {
   const expertEmailKey = (expertProfile?.email || "guest_expert").toLowerCase();
-  const earningsKey = `expert_earnings_${expertEmailKey}`;
   const walletKey = `expert_wallet_${expertEmailKey}`;
-  const trendKey = `expert_trend_${expertEmailKey}`;
   const requestsKey = `expert_requests_${expertEmailKey}`;
   const reviewsKey = `expert_reviews_${expertEmailKey}`;
 
@@ -332,328 +329,53 @@ function ExpertPage({
     }
   };
 
-  const [earnings, setEarnings] = useState<number>(() => {
-    const saved = localStorage.getItem(earningsKey);
-    return saved !== null ? Number(saved) : 0;
-  });
+  const [earnings, setEarnings] = useState<number | null>(null);
+  const [trendData, setTrendData] = useState<{ week: string; amount: number }[]>([]);
+  const [summaryVersion, refreshEarnings] = React.useReducer(n => n + 1, 0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const response = await fetch('/api/expert/earnings-summary', { signal: controller.signal, cache: 'no-store' });
+        if (!response.ok) throw new Error('Earnings unavailable');
+        const summary = await response.json();
+        if (!controller.signal.aborted) { setEarnings(summary.month); setTrendData(summary.weeks); }
+      } catch {
+        if (!controller.signal.aborted) { setEarnings(null); setTrendData([]); }
+      }
+    };
+    void load();
+    window.addEventListener('focus', load);
+    return () => { controller.abort(); window.removeEventListener('focus', load); };
+  }, [expertProfile?.email, summaryVersion]);
 
   const [walletBalance, setWalletBalance] = useState<number>(() => {
     const saved = localStorage.getItem(walletKey);
     return (saved !== null && saved !== "6850") ? Number(saved) : 0;
   });
 
-  const [trendData, setTrendData] = useState<any[]>(() => {
-    const saved = localStorage.getItem(trendKey);
-    if (saved) return JSON.parse(saved);
-    return [
-      { week: "W1", amount: 0 },
-      { week: "W2", amount: 0 },
-      { week: "W3", amount: 0 },
-      { week: "W4", amount: 0 }
-    ];
-  });
-
   const acceptedKey = `expert_accepted_sessions_${expertEmailKey}`;
 
-  const getExpertAcceptedSessions = () => {
-    const sessionsMap = new Map<string, any>();
+  // ALL-002: set when the server could not be asked for this expert's requests and sessions.
+  const [sessionsLoadError, setSessionsLoadError] = useState('');
+  const [sessionsRetryTick, setSessionsRetryTick] = useState(0);
+  const [requests, setRequests] = useState<any[]>([]);
 
-    // Load blacklist of expert deleted sessions so deleted items never resurrect in Expert Portal
-    const deletedIds = new Set<string>();
-    try {
-      const savedExp = localStorage.getItem(`expert_deleted_sessions_${expertEmailKey}`);
-      if (savedExp) {
-        const parsed = JSON.parse(savedExp);
-        if (Array.isArray(parsed)) parsed.forEach((id: string) => deletedIds.add(id));
-      }
-    } catch {}
-
-    const savedDirect = localStorage.getItem(acceptedKey);
-    if (savedDirect) {
-      try {
-        const parsed = JSON.parse(savedDirect);
-        if (Array.isArray(parsed)) {
-          parsed.forEach(s => {
-            if (s && s.id && !deletedIds.has(s.id) && !s.deletedByExpert && !isExpertRoleDeleted(s.id, expertEmailKey)) {
-              sessionsMap.set(s.id, s);
-            }
-          });
-        }
-      } catch {}
-    }
-
-    const nameKey = (expertProfile?.name || "").toLowerCase().trim();
-    const emailKey = (expertProfile?.email || "").toLowerCase().trim();
-
-    [nameKey, emailKey].filter(Boolean).forEach(k => {
-      const raw = localStorage.getItem(`expert_accepted_sessions_${k}`);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            parsed.forEach(s => {
-              if (s && s.id && !deletedIds.has(s.id) && !s.deletedByExpert && !isExpertRoleDeleted(s.id, expertEmailKey)) {
-                sessionsMap.set(s.id, s);
-              }
-            });
-          }
-        } catch {}
-      }
-    });
-
-    const result = Array.from(sessionsMap.values()).filter(s => s && s.id && !deletedIds.has(s.id) && !s.deletedByExpert && !isExpertRoleDeleted(s.id, expertEmailKey));
-    if (result.length > 0) {
-      localStorage.setItem(acceptedKey, JSON.stringify(result));
-      return result;
-    }
-
-    return [];
-  };
-
-  const getExpertSessionRequests = () => {
-    const reqsMap = new Map<string, any>();
-    const acceptedList = getExpertAcceptedSessions();
-    const acceptedIds = new Set<string>(acceptedList.map((s: any) => s.id).filter(Boolean));
-
-    const nameKey = (expertProfile?.name || "").toLowerCase().trim();
-    const emailKey = (expertProfile?.email || "").toLowerCase().trim();
-    const idKey = (expertProfile?.id || "").toLowerCase().trim();
-    const declinedKey = `expert_declined_${nameKey || emailKey || idKey || "default"}`;
-
-    let declinedIds = new Set<string>();
-    try {
-      const rawDeclined = localStorage.getItem(declinedKey);
-      if (rawDeclined) {
-        const arr = JSON.parse(rawDeclined);
-        if (Array.isArray(arr)) declinedIds = new Set(arr);
-      }
-      const rawExpDeleted = localStorage.getItem(`expert_deleted_sessions_${expertEmailKey}`);
-      if (rawExpDeleted) {
-        const arr = JSON.parse(rawExpDeleted);
-        if (Array.isArray(arr)) arr.forEach((id: string) => declinedIds.add(id));
-      }
-    } catch {}
-
-    // 1. Direct key
-    const savedDirect = localStorage.getItem(requestsKey);
-    if (savedDirect) {
-      try {
-        const parsed = JSON.parse(savedDirect);
-        if (Array.isArray(parsed)) {
-          parsed.forEach(r => {
-            if (r && r.id && !acceptedIds.has(r.id) && !declinedIds.has(r.id)) {
-              reqsMap.set(r.id, r);
-            }
-          });
-        }
-      } catch {}
-    }
-
-    // 2. Name / Email / Id keys
-    [nameKey, emailKey, idKey].filter(Boolean).forEach(k => {
-      const raw = localStorage.getItem(`expert_requests_${k}`);
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            parsed.forEach(r => {
-              if (r && r.id && !acceptedIds.has(r.id) && !declinedIds.has(r.id)) {
-                reqsMap.set(r.id, r);
-              }
-            });
-          }
-        } catch {}
-      }
-    });
-
-    // 3. Scan all client_upcoming_* keys for bookings matching this expert (e.g. JK)
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith("client_upcoming_")) {
-          const raw = localStorage.getItem(key);
-          if (raw) {
-            const bookings = JSON.parse(raw);
-            if (Array.isArray(bookings)) {
-              bookings.forEach((b: any) => {
-                const expNameInBooking = b.expert || b.expertName || "";
-                const matchesName = expNameInBooking && expertProfile?.name && expNameInBooking.toLowerCase().trim() === expertProfile.name.toLowerCase().trim();
-                const matchesEmail = b.expertEmail && expertProfile?.email && b.expertEmail.toLowerCase().trim() === expertProfile.email.toLowerCase().trim();
-                const matchesId = b.expertId && expertProfile?.id && b.expertId.toLowerCase().trim() === expertProfile.id.toLowerCase().trim();
-
-                const statusStr = (b.status || "").toLowerCase();
-                const isAlreadyConfirmedOrDeclined = 
-                  statusStr.includes("decline") || 
-                  statusStr.includes("confirm") || 
-                  statusStr.includes("accept") || 
-                  statusStr.includes("complete");
-
-                if ((matchesName || matchesEmail || matchesId) && !isAlreadyConfirmedOrDeclined && !b.deletedByExpert && !isExpertRoleDeleted(b.id, expertEmailKey)) {
-                  if (b.id && !acceptedIds.has(b.id) && !declinedIds.has(b.id)) {
-                    if (!reqsMap.has(b.id)) {
-                      reqsMap.set(b.id, {
-                        id: b.id,
-                        client: b.client || b.clientName || "Corporate Client",
-                        clientEmail: b.clientEmail || "",
-                        topic: b.topic || "Advisory Consultation",
-                        when: b.when || b.date || "Scheduled Time",
-                        type: b.type || b.serviceType || "Hourly"
-                      });
-                    }
-                  }
-                }
-              });
-            }
-          }
-        }
-      }
-    } catch {}
-
-    const result = Array.from(reqsMap.values()).filter(r => r && r.id && !acceptedIds.has(r.id) && !declinedIds.has(r.id) && !r.deletedByExpert && !isExpertRoleDeleted(r.id, expertEmailKey));
-
-    localStorage.setItem(requestsKey, JSON.stringify(result));
-    return result;
-  };
-
-  const [requests, setRequests] = useState<any[]>(getExpertSessionRequests);
-
+  // DATA-05 / B2-9: the expert portal shows ONLY reviews the server approved for this expert
+  // (GET /api/reviews). The old code scanned this browser's copy of every client's reviews
+  // (app_platform_reviews, expert_reviews_<name/initials>) with loose name matching, so on a shared
+  // device it could show other experts' or still-hidden reviews, and on the expert's own device it
+  // missed approved ones. The only local data now is a copy of the last server answer for this
+  // expert (first paint / offline), keyed by e-mail.
+  const serverReviewsCacheKey = `expert_reviews_server_${expertEmailKey}`;
   const getApprovedPlatformReviews = () => {
-    const reviewsMap = new Map<string, any>();
-
-    const expName = (expertProfile?.name || '').toLowerCase().trim();
-    const expEmail = (expertProfile?.email || '').toLowerCase().trim();
-    const expInitials = (expertProfile?.initials || '').toLowerCase().trim();
-    const expId = (expertProfile?.id || '').toLowerCase().trim();
-    const expClean = expName.replace(/[^a-z0-9]/g, '');
-
-    const isReviewMatch = (r: any) => {
-      if (!r) return false;
-      // Must be explicitly approved by Admin Governance Desk to appear on Expert Portal
-      if (r.visibleToExpert !== true) return false;
-      if (r.id === "rev-2") return false;
-
-      const rExpName = (r.expertName || '').toLowerCase().trim();
-      const rExpEmail = (r.expertEmail || '').toLowerCase().trim();
-      const rExpId = (r.expertId || '').toLowerCase().trim();
-      const rClean = rExpName.replace(/[^a-z0-9]/g, '');
-
-      // 1. Email match
-      if (expEmail && rExpEmail && expEmail === rExpEmail) return true;
-
-      // 2. ID match
-      if (expId && rExpId && expId === rExpId) return true;
-
-      // 3. Name match (exact or substring)
-      if (expName && rExpName && (expName === rExpName || expName.includes(rExpName) || rExpName.includes(expName))) return true;
-
-      // 4. Normalized clean name match (ignoring spaces & punctuation)
-      if (expClean && rClean && (expClean === rClean || expClean.includes(rClean) || rClean.includes(expClean))) return true;
-
-      // 5. Initials match (e.g. target "JK" matches initials "JK")
-      if (expInitials && (rExpName === expInitials || rClean === expInitials.replace(/[^a-z0-9]/g, ''))) return true;
-      if (rClean && rClean.length <= 4 && expClean.startsWith(rClean)) return true;
-
-      // 6. Special JK match (reviews targeting JK should match any profile with JK in name, initials, email, or fallback profile)
-      if (rClean === "jk" && (expClean.includes("jk") || expInitials.includes("jk") || expEmail.includes("jk") || expName.includes("jk") || !expName || expName === "senior expert" || expName === "expert")) {
-        return true;
-      }
-
-      // 7. Word parts match
-      if (expName) {
-        const parts = expName.split(/\s+/).filter(Boolean);
-        for (const p of parts) {
-          if (p.length >= 2 && (rExpName === p || rClean === p)) return true;
-        }
-      }
-
-      return false;
-    };
-
-    // 1. Scan app_platform_reviews in localStorage
-    let platformReviewsList: any[] | null = null;
     try {
-      const raw = localStorage.getItem('app_platform_reviews');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          platformReviewsList = parsed;
-          parsed.forEach((r: any) => {
-            if (r && isReviewMatch(r)) {
-              const reviewId = r.id || `${r.clientName || r.from}_${r.date}_${r.comment || r.note}`;
-              reviewsMap.set(reviewId, {
-                id: reviewId,
-                from: r.clientName || r.from || "Corporate Client",
-                note: r.comment || r.note || "",
-                stars: r.rating || r.stars || 5,
-                date: r.date || ""
-              });
-            }
-          });
-        }
-      }
-    } catch {}
-
-    // 2. Also check dedicated expert reviews storage keys, but strictly respect platform deletions
-    const checkKeys = [
-      reviewsKey,
-      `expert_reviews_${expertEmailKey}`,
-      expEmail ? `expert_reviews_${expEmail}` : null,
-      expClean ? `expert_reviews_${expClean}` : null,
-      expInitials ? `expert_reviews_${expInitials}` : null,
-      (expClean.includes("jk") || expInitials.includes("jk") || expEmail.includes("jk") || !expName || expName === "senior expert") ? "expert_reviews_jk" : null,
-      (expClean.includes("jk") || expInitials.includes("jk") || expEmail.includes("jk") || !expName || expName === "senior expert") ? "expert_reviews_jk@registry.com" : null,
-    ].filter(Boolean) as string[];
-
-    checkKeys.forEach(k => {
-      try {
-        const raw = localStorage.getItem(k);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            let needsPrune = false;
-            const kept: any[] = [];
-
-            parsed.forEach((r: any) => {
-              if (!r || r.id === "rev-2") return;
-              const reviewId = r.id || `${r.from || r.clientName}_${r.date}_${r.note || r.comment}`;
-
-              // If master platformReviewsList exists, verify this review was not deleted and is visibleToExpert
-              if (platformReviewsList !== null) {
-                const masterReview = platformReviewsList.find(p => 
-                  (p.id && p.id === r.id) || 
-                  (reviewId && reviewId === (p.id || `${p.clientName}_${p.date}_${p.comment}`))
-                );
-                if (!masterReview || masterReview.visibleToExpert !== true) {
-                  // Review was deleted or revoked by Admin! Prune it from dedicated storage
-                  needsPrune = true;
-                  return;
-                }
-              }
-
-              if (r.visibleToExpert !== false) {
-                if (!reviewsMap.has(reviewId)) {
-                  reviewsMap.set(reviewId, {
-                    id: reviewId,
-                    from: r.from || r.clientName || "Corporate Client",
-                    note: r.note || r.comment || "",
-                    stars: r.stars || r.rating || 5,
-                    date: r.date || ""
-                  });
-                }
-                kept.push(r);
-              }
-            });
-
-            if (needsPrune) {
-              localStorage.setItem(k, JSON.stringify(kept));
-              mongoDB.syncKv(k, kept);
-            }
-          }
-        }
-      } catch {}
-    });
-
-    return Array.from(reviewsMap.values());
+      const raw = localStorage.getItem(serverReviewsCacheKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   };
 
   const [reviews, setReviews] = useState<any[]>(getApprovedPlatformReviews);
@@ -667,9 +389,6 @@ function ExpertPage({
       }
     } catch {}
 
-    const savedEarn = localStorage.getItem(earningsKey);
-    setEarnings(savedEarn !== null ? Number(savedEarn) : 0);
-
     const savedWall = localStorage.getItem(walletKey);
     setWalletBalance((savedWall !== null && savedWall !== "6850") ? Number(savedWall) : 0);
     // Authoritative balance = server wallet ledger (session payouts and Project Review payouts land there)
@@ -678,21 +397,6 @@ function ExpertPage({
         if (r && Number.isFinite(Number(r.balance))) { setWalletBalance(Number(r.balance)); try { localStorage.setItem(walletKey, String(r.balance)); } catch {} }
       }).catch(() => {});
     }
-
-    const savedTrend = localStorage.getItem(trendKey);
-    if (savedTrend) {
-      setTrendData(JSON.parse(savedTrend));
-    } else {
-      setTrendData([
-        { week: "W1", amount: 0 },
-        { week: "W2", amount: 0 },
-        { week: "W3", amount: 0 },
-        { week: "W4", amount: 0 }
-      ]);
-    }
-
-    const currentReqs = getExpertSessionRequests();
-    setRequests(currentReqs);
 
     setReviews(getApprovedPlatformReviews());
     // Authoritative list: approved reviews from the server (PDF 7.6) — the local list above is
@@ -707,7 +411,9 @@ function ExpertPage({
         if (!res.ok) return;
         const json = await res.json();
         if (Array.isArray(json?.reviews)) {
-          setReviews(json.reviews.map((r: any) => ({ id: r.id, from: r.clientName || 'Client', note: r.comment || '', stars: r.rating || 5, date: r.date || '' })));
+          const list = json.reviews.map((r: any) => ({ id: r.id, from: r.clientName || 'Client', note: r.comment || '', stars: r.rating || 5, date: r.date || '' }));
+          setReviews(list);
+          try { localStorage.setItem(serverReviewsCacheKey, JSON.stringify(list)); } catch {}
         }
       } catch {}
     };
@@ -717,34 +423,6 @@ function ExpertPage({
     const handleExpertUpdates = async () => {
       setReviews(getApprovedPlatformReviews());
       loadServerReviews();
-      const localReqs = getExpertSessionRequests();
-      setRequests(prev => {
-        const map = new Map<string, any>();
-        // Preserve all existing requests (including Supabase requests)
-        prev.forEach(r => { if (r && r.id) map.set(r.id, r); });
-        localReqs.forEach(r => { if (r && r.id && !map.has(r.id)) map.set(r.id, r); });
-        return Array.from(map.values());
-      });
-      setAcceptedSessions(getExpertAcceptedSessions());
-
-      // Synchronize expert requests and accepted sessions from MongoDB KV server backend
-      try {
-        const nameKey = (expertProfile?.name || "").toLowerCase().trim();
-        const emailKey = (expertProfile?.email || "").toLowerCase().trim();
-        const idKey = (expertProfile?.id || "").toLowerCase().trim();
-        const keysToCheck = [emailKey, nameKey, idKey].filter(Boolean);
-
-        // ONE batched request for all request/accepted queues (was 6 sequential requests per refresh).
-        await mongoDB.getKvMany(keysToCheck.flatMap(k => [`expert_requests_${k}`, `expert_accepted_sessions_${k}`]));
-        const refreshedLocal = getExpertSessionRequests();
-        setRequests(prev => {
-          const map = new Map<string, any>();
-          prev.forEach(r => { if (r && r.id) map.set(r.id, r); });
-          refreshedLocal.forEach(r => { if (r && r.id && !map.has(r.id)) map.set(r.id, r); });
-          return Array.from(map.values());
-        });
-        setAcceptedSessions(getExpertAcceptedSessions());
-      } catch {}
     };
 
     handleExpertUpdates();
@@ -765,7 +443,7 @@ function ExpertPage({
       window.removeEventListener("expert_documents_updated", handleExpertUpdates);
       expertSyncInterval();
     };
-  }, [expertProfile?.id, expertProfile?.name, expertProfile?.email, earningsKey, walletKey, trendKey, requestsKey, reviewsKey]);
+  }, [expertProfile?.id, expertProfile?.name, expertProfile?.email, walletKey, requestsKey, reviewsKey]);
 
   // Authoritative Supabase Real-time Sync for Expert Requests & Confirmed Sessions
   useEffect(() => {
@@ -779,50 +457,19 @@ function ExpertPage({
     const loadSupabaseExpertBookings = async () => {
       try {
         const rawBookings = await fetchExpertBookings(expId, expEmail, 'all', expertProfile?.user_id);
-        const sbBookings = rawBookings.filter(b => !b.deletedByExpert && !isExpertRoleDeleted(b.id, expEmail));
+        setSessionsLoadError('');
+        const sbBookings = rawBookings.filter(b => !b.deletedByExpert);
         const pending = sbBookings.filter(b => b.status?.toLowerCase().includes('pending') || b.status === 'pending');
-        const confirmed = sbBookings.filter(b => !b.status?.toLowerCase().includes('pending') && b.status !== 'pending' && !b.status?.toLowerCase().includes('reject'));
-
-        if (pending.length > 0) {
-          setRequests(prev => {
-            const map = new Map<string, any>();
-            pending.forEach(b => map.set(b.id, b));
-            prev.forEach(p => {
-              if (p && p.id && !map.has(p.id) && !p.deletedByExpert && !isExpertRoleDeleted(p.id, expEmail) && (p.status?.toLowerCase().includes('pending') || p.status === 'pending')) {
-                map.set(p.id, p);
-              }
-            });
-            const merged = Array.from(map.values());
-            try { localStorage.setItem(requestsKey, JSON.stringify(merged)); } catch {}
-            return merged;
-          });
-        }
-
-        if (confirmed.length > 0) {
-          setAcceptedSessions(prev => {
-            const map = new Map<string, any>();
-            confirmed.forEach(b => {
-              const isDone = b.status?.toLowerCase().includes('complete') || b.completed === true;
-              const isLiveNow = !isDone && (b.status?.toLowerCase().includes('live') || b.isLive === true);
-              map.set(b.id, {
-                ...b,
-                meetUrl: b.meet_link || b.meeting_link || b.meetUrl || '',
-                isLive: isLiveNow,
-                completed: isDone
-              });
-            });
-            prev.forEach(p => {
-              if (p && p.id && !map.has(p.id) && !p.deletedByExpert && !isExpertRoleDeleted(p.id, expEmail)) {
-                map.set(p.id, p);
-              }
-            });
-            const merged = Array.from(map.values());
-            try { localStorage.setItem(acceptedKey, JSON.stringify(merged)); } catch {}
-            return merged;
-          });
-        }
-      } catch (err) {
-        console.warn('[EXPERT PORTAL] Supabase bookings load note:', err);
+        const confirmed = sbBookings.filter(b => !/pending|reject|declin|cancel/i.test(b.status || ''));
+        setRequests(pending);
+        setAcceptedSessions(confirmed.map(b => ({
+          ...b, meetUrl: b.meet_link || b.meeting_link || b.meetUrl || '',
+          completed: /complete/i.test(b.status || '') || b.completed === true,
+          isLive: /live/i.test(b.status || '') || b.isLive === true
+        })));
+      } catch (err: any) {
+        console.warn('[EXPERT PORTAL] bookings could not be loaded:', err);
+        setSessionsLoadError(err?.message || 'Could not load your requests and sessions.');
       }
     };
 
@@ -866,8 +513,11 @@ function ExpertPage({
         let next: any[];
         if (!isStillPending) {
           next = prev.filter(r => r.id !== updatedBooking.id);
-        } else {
+        } else if (prev.some(r => r.id === updatedBooking.id)) {
           next = prev.map(r => r.id === updatedBooking.id ? updatedBooking : r);
+        } else {
+          // B1-4: a client's new paid booking arrives as a live hint; the server re-read proved it is ours.
+          next = [updatedBooking, ...prev];
         }
         try { localStorage.setItem(requestsKey, JSON.stringify(next)); } catch {}
         return next;
@@ -898,6 +548,8 @@ function ExpertPage({
     // 2. Real-time Subscription to Supabase bookings table
     const unsubRealtime = subscribeToBookingsRealtime({
       channelName: 'bookings-realtime-channel',
+      // B1-4: if the live connection is down, refresh every 30 s instead of waiting for the 5-minute timer.
+      onLiveDown: () => { void loadSupabaseExpertBookings(); },
       // Only this expert's bookings (emails are stored lowercase). Without a filter every booking in
       // the whole table was pushed to every expert's browser.
       filter: expEmail ? `expert_email=eq.${expEmail}` : undefined,
@@ -980,9 +632,9 @@ function ExpertPage({
       window.removeEventListener("focus", loadSupabaseExpertBookings);
       periodicExpertSync();
     };
-  }, [resolvedExpertId, expertProfile?.id, expertProfile?.user_id, expertProfile?.email, expertProfile?.name]);
+  }, [resolvedExpertId, expertProfile?.id, expertProfile?.user_id, expertProfile?.email, expertProfile?.name, sessionsRetryTick]);
 
-  const [acceptedSessions, setAcceptedSessions] = useState<any[]>(getExpertAcceptedSessions);
+  const [acceptedSessions, setAcceptedSessions] = useState<any[]>([]);
   const [activeCallSession, setActiveCallSession] = useState<any | null>(null);
   const [meetSetupRequest, setMeetSetupRequest] = useState<any | null>(null);
   const [enteredMeetUrl, setEnteredMeetUrl] = useState<string>("");
@@ -1021,11 +673,13 @@ function ExpertPage({
     async function resolveUuid() {
       const isUuid = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
-      // Check current Supabase Auth user
+      // DATA-03: the signed-in account's own id comes from our API (the browser cannot read the
+      // users table, so the old e-mail lookup there always came back empty).
       try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user?.id && isUuid(user.id)) {
-          if (isMounted) setResolvedExpertUuid(user.id);
+        const r = await fetch('/api/auth/me');
+        const me: any = r.ok ? await r.json().catch(() => null) : null;
+        if (me?.user?.role === 'expert' && me.user.id && isUuid(String(me.user.id))) {
+          if (isMounted) setResolvedExpertUuid(String(me.user.id));
           return;
         }
       } catch {}
@@ -1034,24 +688,6 @@ function ExpertPage({
       if (candidate && isUuid(candidate)) {
         if (isMounted) setResolvedExpertUuid(candidate);
         return;
-      }
-
-      // Check email in users / profiles table
-      const cleanEmail = (expertProfile?.email || '').toLowerCase().trim();
-      if (cleanEmail) {
-        try {
-          const { data: u } = await supabase
-            .from('users')
-            .select('id')
-            .eq('email', cleanEmail)
-            .maybeSingle();
-          if (u?.id && isUuid(u.id)) {
-            if (isMounted) setResolvedExpertUuid(u.id);
-            return;
-          }
-        } catch {}
-
-        // (the 'profiles' table does not exist; that lookup returned 404 on every load)
       }
 
       if (candidate && isMounted) {
@@ -1086,25 +722,6 @@ function ExpertPage({
     }
   }, [resolvedExpertUuid]);
 
-  // Realtime subscription for expert documents table
-  useEffect(() => {
-    if (!resolvedExpertUuid) return;
-    const channel = supabase.channel(`expert-docs-realtime-${resolvedExpertUuid}`)
-      .on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table: 'expert_documents',
-        filter: `expert_id=eq.${resolvedExpertUuid}`
-      }, () => {
-        console.log('[REALTIME] Document change received for expert:', resolvedExpertUuid);
-        loadDocumentsFromDb(resolvedExpertUuid);
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [resolvedExpertUuid]);
 
   const [meetLinkInputs, setMeetLinkInputs] = useState<{ [sessionId: string]: string }>({});
   const [editingMeetSessionId, setEditingMeetSessionId] = useState<string | null>(null);
@@ -1112,116 +729,83 @@ function ExpertPage({
   const [meetLinkSuccess, setMeetLinkSuccess] = useState<{ [sessionId: string]: string }>({});
   const [isSendingMeetLink, setIsSendingMeetLink] = useState<{ [sessionId: string]: boolean }>({});
 
-  // Supabase Realtime synchronization with Admin Document Audit & KYC desk
+  // RT-01: broadcasts on 'admin-kyc-desk' can be sent by anyone who has the public anon key, so
+  // they are only a "your record may have changed" signal. The status shown here always comes from
+  // the server (GET /api/experts/:id gives the owner their own full record). The postgres_changes
+  // listeners never fired for the anon key (RLS) and are removed.
   useEffect(() => {
-    const ch = supabase.channel('admin-kyc-desk', {
-      config: { broadcast: { self: false } }
-    });
+    const myId = String(expertProfile?.id || '').trim();
+    if (!myId) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
-    ch.on('broadcast', { event: 'expert_status_changed' }, (payload: any) => {
-      const p = payload.payload;
-      if (!p) return;
-      const myId = String(expertProfile?.id || '').toLowerCase();
-      const myEmail = String(expertProfile?.email || '').toLowerCase();
-      const targetId = String(p.expertId || '').toLowerCase();
-      const targetEmail = String(p.email || '').toLowerCase();
-
-      if ((targetId && (targetId === myId || targetId === resolvedExpertUuid)) || (targetEmail && targetEmail === myEmail)) {
-        console.log('[EXPERT PORTAL] Real-time status event received:', p);
-        const isApproved = p.status === 'approved' || p.status === 'Verified' || p.isApproved === true;
-        const isRejected = p.status === 'changes_requested' || p.status === 'rejected' || p.status === 'Rejected' || p.isRejected === true;
-
-        const updatedProfile = {
-          ...expertProfile,
-          verified: isApproved,
-          verificationStatus: isApproved ? 'approved' : (isRejected ? 'rejected' : 'pending'),
-          status: isApproved ? 'Verified' : (isRejected ? 'Rejected' : (p.status || 'Pending Review')),
-          rejected: isRejected,
-          rejectionReason: p.rejectionReason || null
-        };
-
-        if (onUpdateExpertProfile) {
-          onUpdateExpertProfile(updatedProfile);
-        }
-
+    const rereadOwnRecord = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
         try {
-          const activeKey = localStorage.getItem("admin_logged_in_expert") ? "admin_logged_in_expert" : "current_logged_in_expert";
-          localStorage.setItem(activeKey, JSON.stringify(updatedProfile));
-        } catch {}
-
-        if (resolvedExpertUuid) {
-          loadDocumentsFromDb(resolvedExpertUuid);
-        }
-      }
-    });
-
-    ch.on('broadcast', { event: 'expert_deleted' }, (payload: any) => {
-      const p = payload.payload;
-      if (!p) return;
-      const myId = String(expertProfile?.id || '').toLowerCase();
-      const targetId = String(p.expertId || '').toLowerCase();
-
-      if (targetId && (targetId === myId || targetId === resolvedExpertUuid)) {
-        console.log('[EXPERT PORTAL] Expert deleted event received, resetting profile');
-        try {
-          localStorage.removeItem("current_logged_in_expert");
-          localStorage.removeItem("admin_logged_in_expert");
-        } catch {}
-        if (onLogout) onLogout();
-      }
-    });
-
-    // PERF (F5): filter on the server by this expert's id. Without the filter Supabase pushed
-    // EVERY experts UPDATE (full row incl. documents, up to 282 KB) to every open expert portal,
-    // and this code then ignored all rows but one. No id yet → no row listener (the broadcast
-    // events above still deliver status changes).
-    const myExpertId = String(expertProfile?.id || '').trim();
-    if (myExpertId) ch.on(
-      'postgres_changes',
-      {
-        event: 'UPDATE',
-        schema: 'public',
-        table: 'experts',
-        filter: `id=eq.${myExpertId}`
-      },
-      (payload: any) => {
-        const newRecord = payload.new;
-        if (!newRecord) return;
-        const myId = String(expertProfile?.id || '').toLowerCase();
-        const myEmail = String(expertProfile?.email || '').toLowerCase();
-        if (newRecord.id === myId || (newRecord.email && newRecord.email.toLowerCase() === myEmail)) {
-          const isApproved = newRecord.verified === true || newRecord.status === 'approved' || newRecord.verification_status === 'approved';
-          const isRejected = newRecord.status === 'rejected' || newRecord.verification_status === 'rejected' || newRecord.rejected === true;
-
+          const res = await fetch(`/api/experts/${encodeURIComponent(myId)}?fresh=${Date.now()}`, { cache: 'no-store' });
+          if (res.status === 404) {
+            // Really gone on the server (not just a message saying so): sign out.
+            try {
+              localStorage.removeItem("current_logged_in_expert");
+              localStorage.removeItem("admin_logged_in_expert");
+            } catch {}
+            if (onLogout) onLogout();
+            return;
+          }
+          if (!res.ok) return; // server busy: the next signal or page load will catch up
+          const rec: any = await res.json().catch(() => null);
+          const row = rec?.expert || rec;
+          if (!row || String(row.id || '') !== myId) return;
+          // KYC state lives in the rejected column and in documents (verificationStatus / rejectionReason).
+          const docs = (row.documents && typeof row.documents === 'object') ? row.documents : {};
+          const docStatus = String(docs.verificationStatus || docs.status || '').toLowerCase();
+          const isRejected = row.rejected === true || docStatus === 'rejected' || docStatus === 'changes_requested';
+          const isApproved = row.verified === true && !isRejected;
           const updatedProfile = {
             ...expertProfile,
             verified: isApproved,
             verificationStatus: isApproved ? 'approved' : (isRejected ? 'rejected' : 'pending'),
-            status: isApproved ? 'Verified' : (isRejected ? 'Rejected' : (newRecord.status || 'Pending Review')),
+            status: isApproved ? 'Verified' : (isRejected ? 'Rejected' : 'Pending Review'),
             rejected: isRejected,
-            rejectionReason: newRecord.rejection_reason || null
+            rejectionReason: docs.rejectionReason || null
           };
-
-          if (onUpdateExpertProfile) {
-            onUpdateExpertProfile(updatedProfile);
-          }
-
+          if (onUpdateExpertProfile) onUpdateExpertProfile(updatedProfile);
           try {
             const activeKey = localStorage.getItem("admin_logged_in_expert") ? "admin_logged_in_expert" : "current_logged_in_expert";
             localStorage.setItem(activeKey, JSON.stringify(updatedProfile));
           } catch {}
-        }
-      }
-    );
+          if (resolvedExpertUuid) loadDocumentsFromDb(resolvedExpertUuid);
+        } catch { /* network: ignore, nothing is changed from an unverified message */ }
+      }, 300);
+    };
 
-    ch.subscribe((status) => {
-      console.log('[EXPERT PORTAL] Realtime channel status:', status);
-    });
+    const aboutMe = (p: any) => {
+      if (!p) return false;
+      const targetId = String(p.expertId || '').toLowerCase();
+      const targetEmail = String(p.email || '').toLowerCase();
+      return (targetId && (targetId === myId.toLowerCase() || targetId === String(resolvedExpertUuid || '').toLowerCase()))
+        || (targetEmail && targetEmail === String(expertProfile?.email || '').toLowerCase());
+    };
+
+    let stopped = false;
+    let removeCh: (() => void) | null = null;
+    getSupabase().then((supabase) => {
+      if (stopped) return;
+      const ch = supabase.channel('admin-kyc-desk', { config: { broadcast: { self: false } } });
+      ch.on('broadcast', { event: 'expert_status_changed' }, (msg: any) => { if (aboutMe(msg?.payload)) rereadOwnRecord(); });
+      ch.on('broadcast', { event: 'expert_deleted' }, (msg: any) => { if (aboutMe(msg?.payload)) rereadOwnRecord(); });
+      ch.on('broadcast', { event: 'document_uploaded' }, (msg: any) => { if (aboutMe(msg?.payload) && resolvedExpertUuid) loadDocumentsFromDb(resolvedExpertUuid); });
+      ch.on('broadcast', { event: 'document_deleted' }, (msg: any) => { if (aboutMe(msg?.payload) && resolvedExpertUuid) loadDocumentsFromDb(resolvedExpertUuid); });
+      ch.subscribe();
+      removeCh = () => { supabase.removeChannel(ch); };
+    }).catch(() => { /* live hints unavailable: the page still refreshes on its timer */ });
 
     return () => {
-      supabase.removeChannel(ch);
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      removeCh?.();
     };
-  }, [expertProfile?.id, expertProfile?.email]);
+  }, [expertProfile?.id, expertProfile?.email, resolvedExpertUuid]);
 
   // Placeholder handler for Accept Booking (as specified in requirements)
   const handleAcceptBooking = async (bookingId: string) => {
@@ -1232,7 +816,8 @@ function ExpertPage({
         userEmail: expertProfile?.email || '',
         userRole: 'expert'
       };
-      await updateBookingStatus(bookingId, 'accepted', {}, callerInfo);
+      const saved = await updateBookingStatus(bookingId, 'accepted', {}, callerInfo);
+      if (!saved.success) { alert(saved.error || 'Could not update the booking.'); return; }
       if (targetReq) {
         handleAcceptRequest(targetReq);
       } else {
@@ -1243,7 +828,7 @@ function ExpertPage({
       broadcastBookingDecision({
         bookingId,
         decision: 'accepted',
-        expertName: expertProfile?.name || targetReq?.expert || 'Senior Expert',
+        expertName: expertProfile?.name || targetReq?.expert || '',
         clientEmail: targetReq?.clientEmail || targetReq?.client_email || '',
         topic: targetReq?.topic || ''
       });
@@ -1266,9 +851,10 @@ function ExpertPage({
         userEmail: expertProfile?.email || '',
         userRole: 'expert'
       };
-      await updateBookingStatus(bookingId, 'rejected', {}, callerInfo);
+      const saved = await updateBookingStatus(bookingId, 'rejected', {}, callerInfo);
+      if (!saved.success) { alert(saved.error || 'Could not update the booking.'); return; }
       if (targetReq) {
-        handleDeclineRequest(targetReq);
+        handleDeclineRequest(targetReq, true);
       } else {
         setRequests(prev => prev.filter(r => r.id !== bookingId));
       }
@@ -1277,7 +863,7 @@ function ExpertPage({
       broadcastBookingDecision({
         bookingId,
         decision: 'rejected',
-        expertName: expertProfile?.name || targetReq?.expert || 'Senior Expert',
+        expertName: expertProfile?.name || targetReq?.expert || '',
         clientEmail: targetReq?.clientEmail || targetReq?.client_email || '',
         topic: targetReq?.topic || ''
       });
@@ -1288,12 +874,6 @@ function ExpertPage({
 
   const handleAcceptRequest = (req: any) => {
     if (!req) return;
-    const callerInfo = {
-      userId: expertProfile?.id || expertProfile?.user_id || '',
-      userEmail: expertProfile?.email || '',
-      userRole: 'expert'
-    };
-    updateBookingStatus(req.id, 'accepted', {}, callerInfo).catch(() => {});
     const basePay = expertProfile?.baseRate || 600;
     const payout = req.type === "Project" ? basePay * 3 : basePay;
 
@@ -1325,15 +905,15 @@ function ExpertPage({
     // 2. Add to acceptedSessions with status "Accepted — Awaiting Google Meet Link" and meetUrl: ""
     const acceptedItem = {
       id: req.id,
-      client: req.client || "Client ABC",
+      client: req.client || "",
       clientEmail: req.clientEmail || "",
       topic: req.topic || "Advisory Session",
-      when: req.when || "Scheduled Time",
+      when: req.when || req.scheduledTime || "",
       type: req.type || "Hourly",
       payout: payout,
       status: "Accepted — Awaiting Google Meet Link",
       completed: false,
-      expert: expertProfile?.name || "Senior Expert",
+      expert: expertProfile?.name || "",
       expertEmail: expertProfile?.email || "",
       meetUrl: ""
     };
@@ -1345,7 +925,6 @@ function ExpertPage({
 
     if (nameKey) {
       localStorage.setItem(`expert_accepted_sessions_${nameKey}`, JSON.stringify(updatedAccepted));
-      mongoDB.syncKv(`expert_accepted_sessions_${nameKey}`, updatedAccepted);
     }
     if (emailKey) {
       localStorage.setItem(`expert_accepted_sessions_${emailKey}`, JSON.stringify(updatedAccepted));
@@ -1411,12 +990,12 @@ function ExpertPage({
     // 4. Sync accepted status to Admin Meeting & Session OPS Desk
     syncSessionToAdminOps({
       id: req.id,
-      client: req.client || "Client ABC",
+      client: req.client || "",
       clientEmail: req.clientEmail || "",
-      expert: expertProfile?.name || "Senior Expert",
+      expert: expertProfile?.name || "",
       expertEmail: expertProfile?.email || "",
       topic: req.topic || "Advisory Session",
-      when: req.when || "Scheduled Time",
+      when: req.when || req.scheduledTime || "",
       type: req.type || "Hourly Consultation",
       rate: req.rate || (payout ? Math.round(payout * 1.25) : 750),
       payout: payout,
@@ -1427,7 +1006,7 @@ function ExpertPage({
       meetCode: ""
     });
 
-    // 5. Send notification to Client ABC
+    // 5. Send notification to the client
     notificationService.add({
       target: "client",
       recipientId: req.clientEmail,
@@ -1451,7 +1030,7 @@ function ExpertPage({
       recipientName: req.client,
       recipientType: "client",
       clientName: req.client,
-      expertName: expertProfile?.name || "Senior Expert",
+      expertName: expertProfile?.name || "",
       meetingDate: req.when?.split(" ")[0] || "Scheduled Date",
       meetingTime: req.when?.split(" ")[1] || "Scheduled Time",
       topic: req.topic,
@@ -1522,7 +1101,7 @@ function ExpertPage({
     setIsSendingMeetLink(prev => ({ ...prev, [sessId]: false }));
 
     if (!updateRes || !updateRes.success) {
-      const errMsg = (updateRes && updateRes.error) || "Failed to update Google Meet link in Supabase. Please try again.";
+      const errMsg = (updateRes && updateRes.error) || "Could not save the Google Meet link. Please try again.";
       setMeetLinkErrors(prev => ({ ...prev, [sessId]: errMsg }));
       alert(`❌ Error sending meeting link:\n${errMsg}`);
       return;
@@ -1568,7 +1147,6 @@ function ExpertPage({
 
     if (nameKey) {
       localStorage.setItem(`expert_accepted_sessions_${nameKey}`, JSON.stringify(updatedAccepted));
-      mongoDB.syncKv(`expert_accepted_sessions_${nameKey}`, updatedAccepted);
     }
     if (emailKey) {
       localStorage.setItem(`expert_accepted_sessions_${emailKey}`, JSON.stringify(updatedAccepted));
@@ -1657,14 +1235,7 @@ function ExpertPage({
           credited = payout; // database migration not installed yet: previous local-only behaviour
         }
       } catch {}
-      if (credited > 0) {
-        const newEarnings = earnings + credited;
-        setEarnings(newEarnings);
-        localStorage.setItem(earningsKey, String(newEarnings));
-        const updatedTrend = trendData.map((t, idx) => (idx === 3 ? { ...t, amount: t.amount + credited } : t));
-        setTrendData(updatedTrend);
-        localStorage.setItem(trendKey, JSON.stringify(updatedTrend));
-      }
+      if (credited > 0) refreshEarnings();
       const newWallet = serverBalance !== null && Number.isFinite(serverBalance) ? serverBalance : walletBalance + credited;
       setWalletBalance(newWallet);
       localStorage.setItem(walletKey, String(newWallet));
@@ -1673,9 +1244,9 @@ function ExpertPage({
     // 4. Sync exact Google Meet link to Admin Meeting & Session OPS Desk
     syncSessionToAdminOps({
       id: sessId,
-      client: session.client || "Client ABC",
+      client: session.client || "",
       clientEmail: session.clientEmail || "",
-      expert: expertProfile?.name || session.expert || "Senior Expert",
+      expert: expertProfile?.name || session.expert || "",
       expertEmail: expertProfile?.email || session.expertEmail || "",
       topic: session.topic,
       when: session.when,
@@ -1700,9 +1271,9 @@ function ExpertPage({
         meeting_link: cleanUrl,
         meeting_link_sent_at: sentAt,
         status: session.isLive || session.status === "live" ? "live" : "accepted",
-        expert_name: expertProfile?.name || session.expert || "Senior Expert",
+        expert_name: expertProfile?.name || session.expert || "",
         expert_email: expertProfile?.email || session.expertEmail || "",
-        client_name: session.client || "Client ABC",
+        client_name: session.client || "",
         client_email: session.clientEmail || "",
         topic: session.topic
       });
@@ -1732,7 +1303,7 @@ function ExpertPage({
       recipientName: session.client,
       recipientType: "client",
       clientName: session.client,
-      expertName: expertProfile?.name || session.expert || "Senior Expert",
+      expertName: expertProfile?.name || session.expert || "",
       meetingDate: session.when?.split(" ")[0] || "Scheduled Date",
       meetingTime: session.when?.split(" ")[1] || "Scheduled Time",
       meetingLink: cleanUrl,
@@ -1790,7 +1361,6 @@ function ExpertPage({
     const emailKey = (expertProfile?.email || "").toLowerCase().trim();
     if (nameKey) {
       localStorage.setItem(`expert_accepted_sessions_${nameKey}`, JSON.stringify(updatedAccepted));
-      mongoDB.syncKv(`expert_accepted_sessions_${nameKey}`, updatedAccepted);
     }
     if (emailKey) {
       localStorage.setItem(`expert_accepted_sessions_${emailKey}`, JSON.stringify(updatedAccepted));
@@ -1944,8 +1514,6 @@ function ExpertPage({
       nameKey ? `expert_accepted_sessions_${nameKey}` : "",
       emailKey ? `expert_accepted_sessions_${emailKey}` : "",
       idKey ? `expert_accepted_sessions_${idKey}` : "",
-      "expert_accepted_sessions_jk",
-      "expert_accepted_sessions_jk@registry.com",
     ]);
 
     checkAcceptedKeys.forEach(k => {
@@ -2043,10 +1611,11 @@ function ExpertPage({
     }
   };
 
-  const handleDeclineRequest = (reqItem: any) => {
+  const handleDeclineRequest = async (reqItem: any, alreadySaved = false) => {
     const reqId = typeof reqItem === "object" ? reqItem.id : reqItem;
-    if (reqId) {
-      updateBookingStatus(reqId, 'rejected').catch(() => {});
+    if (reqId && !alreadySaved) {
+      const saved = await updateBookingStatus(reqId, 'rejected');
+      if (!saved.success) { alert(saved.error || 'Could not decline the request.'); return; }
     }
     const reqTopic = typeof reqItem === "object" ? reqItem.topic : "";
     const reqClient = typeof reqItem === "object" ? reqItem.client : "";
@@ -2055,19 +1624,6 @@ function ExpertPage({
     const nameKey = (expertProfile?.name || "").toLowerCase().trim();
     const emailKey = (expertProfile?.email || "").toLowerCase().trim();
     const idKey = (expertProfile?.id || "").toLowerCase().trim();
-    const declinedKey = `expert_declined_${nameKey || emailKey || idKey || "default"}`;
-
-    // 1. Add to persistent declinedIds list
-    if (reqId) {
-      try {
-        const rawDeclined = localStorage.getItem(declinedKey);
-        const existing = rawDeclined ? JSON.parse(rawDeclined) : [];
-        const next = Array.from(new Set([...existing, reqId]));
-        localStorage.setItem(declinedKey, JSON.stringify(next));
-        mongoDB.syncKv(declinedKey, next);
-      } catch {}
-    }
-
     // 2. Remove from active requests state and requestsKey
     const updatedRequests = requests.filter(r => {
       if (reqId && r.id && r.id === reqId) return false;
@@ -2168,9 +1724,9 @@ function ExpertPage({
     if (reqId) {
       syncSessionToAdminOps({
         id: reqId,
-        client: reqClient || "Client ABC",
+        client: reqClient || "",
         clientEmail: reqClientEmail,
-        expert: expertProfile?.name || "Senior Expert",
+        expert: expertProfile?.name || "",
         expertEmail: expertProfile?.email,
         topic: reqTopic,
         status: "rejected",
@@ -2197,7 +1753,7 @@ function ExpertPage({
       recipientName: reqClient,
       recipientType: "client",
       clientName: reqClient,
-      expertName: expertProfile?.name || "Senior Expert",
+      expertName: expertProfile?.name || "",
       topic: reqTopic,
       bookingId: reqId,
       actionLink: "client"
@@ -2222,27 +1778,36 @@ function ExpertPage({
     }
 
     const withdrawAmt = walletBalance;
-    // Simulated bank transfer (PDF 21 [sim]) recorded as a ledger DEBIT so the server balance agrees.
-    const res = await recordWalletTransaction({
-      userId: String(expertProfile?.id || ''), userEmail: String(expertProfile?.email || ''), userRole: 'expert',
-      amount: withdrawAmt, type: 'DEBIT', description: 'Bank payout (simulated)',
-      idempotencyKey: `withdraw-${Date.now()}`
-    });
-    if (!res.success) { alert(`⚠️ Withdrawal failed: ${res.error || 'server error'}`); return; }
-    setWalletBalance(res.newBalance);
-    localStorage.setItem(walletKey, String(res.newBalance));
+    // Part C-3: a REQUEST. The server holds the amount; an admin sends the bank transfer and marks it paid
+    // (or rejects it and the amount comes back). Nothing here claims the money was already sent.
+    let json: any = {};
+    let ok = false;
+    try {
+      const r = await fetch('/api/wallet/withdrawals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: withdrawAmt })
+      });
+      json = await r.json().catch(() => ({}));
+      ok = r.ok && json?.success;
+    } catch {
+      json = { error: 'Could not reach the server.' };
+    }
+    if (!ok) { alert(`⚠️ Withdrawal request not sent: ${json?.error || 'server error'}. Your wallet was not changed.`); return; }
+    const newBal = Number(json.balance) || 0;
+    setWalletBalance(newBal);
+    localStorage.setItem(walletKey, String(newBal));
 
     notificationService.add({
       target: "expert",
       recipientId: expertProfile?.email || expertProfile?.name,
       type: "wallet",
-      title: "Bank Payout Dispatched",
-      message: `₹${withdrawAmt.toLocaleString("en-IN")} has been dispatched to your registered bank account.`,
+      title: "Withdrawal requested",
+      message: `Your request to withdraw ₹${withdrawAmt.toLocaleString("en-IN")} is waiting for admin approval. You will be notified when the bank transfer is made.`,
       actionLink: "expert"
     });
 
-    confetti({ particleCount: 70, spread: 60, origin: { y: 0.5 } });
-    alert(`✅ Bank Payout Initiated!\n₹${withdrawAmt.toLocaleString("en-IN")} has been transferred to your registered bank account via NEFT/UPI.`);
+    alert(`✅ Withdrawal requested\n₹${withdrawAmt.toLocaleString("en-IN")} is reserved from your wallet. An admin will make the bank transfer and mark it paid; if it is rejected, the amount comes back to your wallet.`);
   };
 
   const handleSelectDocFile = (docType: ExpertDocType, file: File | null) => {
@@ -2339,7 +1904,7 @@ function ExpertPage({
       } catch {}
 
       confetti({ particleCount: 50, spread: 60, origin: { y: 0.5 } });
-      showDocToast("✅ Documents successfully uploaded and synchronized with Supabase database!", "success");
+      showDocToast("✅ Documents uploaded successfully.", "success");
     }
   };
 
@@ -2561,7 +2126,7 @@ function ExpertPage({
                 {expertProfile?.initials || "EX"}
               </div>
               <div className="min-w-0 flex-1">
-                <p style={{ ...display }} className={`text-lg font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>{expertProfile?.name || "Senior Expert"}</p>
+                <p style={{ ...display }} className={`text-lg font-bold truncate ${isLight ? "text-slate-900" : "text-white"}`}>{expertProfile?.name || "—"}</p>
                 <p className={`text-xs truncate ${isLight ? "text-slate-500" : "text-slate-400"}`}>{expertProfile?.field || "Advisory"}</p>
               </div>
             </div>
@@ -2628,7 +2193,7 @@ function ExpertPage({
             </div>
 
             <p className={`text-[11px] leading-relaxed ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-              Upload work experience certificate, offer letter & CV (PDF only, up to 10MB) for Admin audit to earn official Verified Badge.
+              Upload work experience certificate, offer letter & CV (PDF only, up to 10 MB) for Admin audit to earn official Verified Badge.
             </p>
 
             <form onSubmit={handleSaveAllDocs} className="space-y-3 pt-1">
@@ -2698,6 +2263,7 @@ function ExpertPage({
                           <RefreshCw size={12} /> Replace
                           <input
                             type="file"
+                            aria-label={`Replace ${meta.title}`}
                             accept=".pdf,application/pdf"
                             className="hidden"
                             disabled={isSavingDocs}
@@ -2734,7 +2300,7 @@ function ExpertPage({
                       {meta.title}
                     </span>
                     <span className="text-[11px] text-slate-500 block">
-                      {meta.subtitle} (PDF only, max 10MB)
+                      {meta.subtitle} (PDF only, max 10 MB)
                     </span>
 
                     {selectedFile ? (
@@ -2754,6 +2320,7 @@ function ExpertPage({
                     ) : (
                       <input
                         type="file"
+                        aria-label={`Upload ${meta.title}`}
                         accept=".pdf,application/pdf"
                         disabled={isSavingDocs}
                         onChange={(e) => {
@@ -3252,7 +2819,7 @@ function ExpertPage({
                 <IndianRupee size={12} className={isLight ? "text-amber-600" : "text-amber-400"} /> Month Earnings
               </p>
               <p style={{ ...display }} className={`text-3xl mt-1.5 font-extrabold font-mono ${isLight ? "text-slate-900" : "text-white"}`}>
-                ₹{earnings.toLocaleString("en-IN")}
+                {earnings === null ? '—' : '₹' + earnings.toLocaleString('en-IN')}
               </p>
               <span className={`text-[11px] mt-1 block font-medium ${isLight ? "text-emerald-700" : "text-emerald-400"}`}>
                 100% Payout Disbursed
@@ -3272,7 +2839,7 @@ function ExpertPage({
                 ₹{walletBalance.toLocaleString("en-IN")}
               </p>
               <button onClick={handleWithdraw} className={`text-xs font-bold mt-1.5 block cursor-pointer ${isLight ? "text-cyan-700 hover:underline" : "text-cyan-400 hover:underline"}`}>
-                Withdraw to Bank ↗
+                Request withdrawal
               </button>
             </div>
 
@@ -3287,7 +2854,7 @@ function ExpertPage({
               </p>
               <div style={{ height: 46 }}>
                 <Suspense fallback={null}>
-                  <TrendBars data={trendData} />
+                  {trendData.length ? <TrendBars data={trendData} /> : <span>Earnings unavailable</span>}
                 </Suspense>
               </div>
             </div>
@@ -3338,7 +2905,16 @@ function ExpertPage({
               </span>
             </div>
 
-            {requests.length === 0 ? (
+            {sessionsLoadError && (
+              <div role="alert" className={`mb-3 p-3 rounded-xl border text-xs flex items-start gap-2 ${isLight ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-rose-500/10 border-rose-500/30 text-rose-200"}`}>
+                <div className="flex-1">
+                  <p className="font-bold">Client requests could not be loaded</p>
+                  <p className="text-[11px] mt-0.5 leading-relaxed">{sessionsLoadError} Anything listed below is the copy saved in this browser and may be out of date.</p>
+                </div>
+                <button type="button" onClick={() => setSessionsRetryTick((n) => n + 1)} className="px-2.5 py-1 rounded-lg border border-current text-[11px] font-bold">Retry</button>
+              </div>
+            )}
+            {requests.length === 0 && !sessionsLoadError ? (
               <div 
                 className={`p-6 rounded-2xl text-center border space-y-2 shadow-sm ${
                   isLight ? "border-slate-200 bg-white" : "border-white/10 bg-[#0B111A]/80 shadow-md"
@@ -3450,7 +3026,16 @@ function ExpertPage({
               </span>
             </div>
 
-            {acceptedSessions.length === 0 ? (
+            {sessionsLoadError && (
+              <div role="alert" className={`mb-3 p-3 rounded-xl border text-xs flex items-start gap-2 ${isLight ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-rose-500/10 border-rose-500/30 text-rose-200"}`}>
+                <div className="flex-1">
+                  <p className="font-bold">Confirmed sessions could not be loaded</p>
+                  <p className="text-[11px] mt-0.5 leading-relaxed">{sessionsLoadError} Anything listed below is the copy saved in this browser and may be out of date.</p>
+                </div>
+                <button type="button" onClick={() => setSessionsRetryTick((n) => n + 1)} className="px-2.5 py-1 rounded-lg border border-current text-[11px] font-bold">Retry</button>
+              </div>
+            )}
+            {acceptedSessions.length === 0 && !sessionsLoadError ? (
               <div 
                 className={`p-6 rounded-2xl text-center border space-y-2 shadow-sm ${
                   isLight ? "border-slate-200 bg-white" : "border-white/10 bg-[#0B111A]/80 shadow-md"
@@ -3615,7 +3200,7 @@ function ExpertPage({
                                   disabled={Boolean(isSendingMeetLink[s.id])}
                                   onClick={() => handleSendMeetLink(s, meetLinkInputs[s.id])}
                                   className={`py-2 px-4 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer shadow-md transition-all hover:scale-[1.01] shrink-0 ${
-                                    isSendingMeetLink[s.id] ? "bg-emerald-700 opacity-75 cursor-wait" : "bg-emerald-600 hover:bg-emerald-700"
+                                    isSendingMeetLink[s.id] ? "bg-emerald-700 opacity-75 cursor-wait" : "bg-emerald-700 hover:bg-emerald-700"
                                   }`}
                                 >
                                   <Send size={13} /> {isSendingMeetLink[s.id] ? "Sending..." : "Send Meeting Link"}
@@ -3731,7 +3316,7 @@ function ExpertPage({
                             </button>
                             <button
                               onClick={() => handleMarkSessionCompleted(s)}
-                              className="py-1.5 px-3.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 cursor-pointer shadow-md transition-all hover:scale-[1.01]"
+                              className="py-1.5 px-3.5 rounded-lg text-xs font-bold bg-emerald-700 hover:bg-emerald-700 text-white flex items-center gap-1.5 cursor-pointer shadow-md transition-all hover:scale-[1.01]"
                             >
                               <CheckCircle2 size={13} /> Mark Session as Completed ✅
                             </button>
@@ -3813,13 +3398,13 @@ function ExpertPage({
 
       {/* Decline Reason Modal */}
       {declineReasonModalId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+        <ModalSurface onDismiss={() => setDeclineReasonModalId(null)} aria-label="Decline request" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
           <div className={`w-full max-w-md p-6 rounded-2xl border space-y-4 shadow-2xl ${
             isLight ? "bg-white border-slate-200 text-slate-900" : "bg-[#0B111A] border-white/10 text-white"
           }`}>
             <div className="flex justify-between items-center pb-2 border-b border-white/10">
               <h3 className="font-bold text-sm text-red-400">Decline Project Review Request</h3>
-              <button
+              <button aria-label="Close"
                 type="button"
                 onClick={() => setDeclineReasonModalId(null)}
                 className="text-slate-400 hover:text-white"
@@ -3859,7 +3444,7 @@ function ExpertPage({
               </button>
             </div>
           </div>
-        </div>
+        </ModalSurface>
       )}
 
       {/* Dedicated Project Review Workspace Modal (WORKFLOW B) */}

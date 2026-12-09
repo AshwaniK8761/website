@@ -11,10 +11,28 @@
  *  - otherwise we send ONE short HTTP request (no websocket connection, nothing left open).
  * Messages only carry small payloads (ids, status), never whole rows.
  */
-import { supabase } from '../supabaseClient';
+import { getSupabase } from '../supabaseClient';
 
-export async function sendRealtimeBroadcast(topic: string, event: string, payload: Record<string, unknown>): Promise<void> {
+/**
+ * RT-01 / B1-4: anyone with the public anon key can LISTEN on these channels too, so a message may
+ * carry only "what changed" ids, never e-mails, names, Meet links, documents or money values.
+ * Receivers re-read the record from the server (which checks who is asking) and never use more
+ * than these keys.
+ */
+const HINT_KEYS = ['id', 'bookingId', 'expertId', 'docType', 'documentType', 'fieldName'] as const;
+export function hintPayload(payload: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of HINT_KEYS) {
+    const v = payload?.[k];
+    if ((typeof v === 'string' || typeof v === 'number') && /^[\w.@:-]{1,100}$/.test(String(v))) out[k] = String(v);
+  }
+  return out;
+}
+
+export async function sendRealtimeBroadcast(topic: string, event: string, rawPayload: Record<string, unknown>): Promise<void> {
+  const payload = hintPayload(rawPayload);
   try {
+    const supabase = await getSupabase();
     const existing = supabase.getChannels().find((c: any) => c.topic === `realtime:${topic}`) as any;
     if (existing && existing.state === 'joined') {
       await existing.send({ type: 'broadcast', event, payload });

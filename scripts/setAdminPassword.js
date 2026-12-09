@@ -83,7 +83,26 @@ const r2 = await fetch(`${URL_}/rest/v1/users?email=eq.${encodeURIComponent(emai
 });
 if (!r2.ok) { console.error(`users table update failed (HTTP ${r2.status}): ${(await r2.text()).slice(0, 200)}`); process.exit(1); }
 const rows = await r2.json();
-if (rows.length) { console.log('✔ App password (users table) updated'); changed++; } else console.log('• No users-table row for this e-mail (skipped)');
+if (rows.length) {
+  console.log('✔ App password (users table) updated');
+  changed++;
+} else {
+  // QA SEC-02: public sign-up can no longer create admin accounts, so this script is the way to
+  // create the FIRST admin account. It must also be listed in ADMIN_EMAILS on the server.
+  const create = String(await ask('No account exists for this e-mail. Create it as an admin account now? (yes/no): ')).trim().toLowerCase();
+  if (create === 'yes') {
+    const name = String(await ask('Full name for this admin account: ')).trim().slice(0, 80) || 'Admin';
+    const r3 = await fetch(`${URL_}/rest/v1/users`, {
+      method: 'POST', headers: { ...H, Prefer: 'return=representation' },
+      body: JSON.stringify({ email, password_hash: hash, full_name: name, role: 'admin', is_verified: true })
+    });
+    if (!r3.ok) { console.error(`Could not create the account (HTTP ${r3.status}): ${(await r3.text()).slice(0, 200)}`); process.exit(1); }
+    console.log('✔ Admin account created (users table). Make sure this e-mail is in ADMIN_EMAILS on Vercel.');
+    changed++;
+  } else {
+    console.log('• No users-table row for this e-mail (skipped)');
+  }
+}
 
 // 3. Local dev copy (db.json), if present
 try {

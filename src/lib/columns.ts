@@ -18,7 +18,7 @@ export const COLUMNS = {
     'id, user_id, name, field, domain_id, years_of_experience, base_rate, admin_markup, rate, project_rate, rating, total_sessions, verified, initials, title, phone, email, bio, skills, created_at, updated_at',
   /** One expert incl. documents (KYC status lives there). Use for single-row reads only. */
   EXPERT_WITH_DOCUMENTS:
-    'id, user_id, name, field, domain_id, years_of_experience, base_rate, admin_markup, rate, project_rate, rating, total_sessions, verified, initials, title, phone, email, bio, skills, documents, created_at, updated_at',
+    'id, user_id, name, field, domain_id, years_of_experience, base_rate, admin_markup, rate, project_rate, rating, total_sessions, verified, rejected, initials, title, phone, email, bio, skills, documents, created_at, updated_at',
   /** Bookings: every real column (each row is < 1 KB). */
   BOOKING:
     'id, client_id, client_name, client_email, expert_id, expert_name, expert_email, availability_id, booking_date, start_time, end_time, status, price, platform_fee, payment_status, meeting_link, meet_link, meeting_link_sent_at, notes, topic, scheduled_date, scheduled_time, scheduled_start, scheduled_end, duration_minutes, package_type, value, created_at, updated_at',

@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
-import { supabase } from '../supabaseClient';
 import { cached, invalidate } from '../lib/requestCache';
 import type { DomainItem, DomainsContextType } from '../types/domain';
 
@@ -48,17 +47,12 @@ export const DomainsProvider: React.FC<{ children: React.ReactNode }> = ({ child
   // Fetch live expert counts per domain
   const fetchDomainCounts = useCallback(async (currentDomains: DomainItem[]): Promise<DomainItem[]> => {
     try {
+      // QA ALL-003: counts from the server's public (CDN-cached) expert list, never a direct
+      // browser read of the experts table (RLS blocks it for the anon key).
       let experts: any[] | null = null;
-      let { data, error: expErr } = await supabase
-        .from('experts')
-        .select('id, field, domain_id');
-
-      experts = data as any;
-      if (expErr && expErr.message?.includes('domain_id')) {
-        const res = await supabase.from('experts').select('id, field');
-        experts = res.data as any;
-        expErr = null;
-      }
+      let expErr: any = null;
+      const listRes = await fetch('/api/experts/list');
+      if (listRes.ok) experts = await listRes.json(); else expErr = new Error(`HTTP ${listRes.status}`);
 
       if (!expErr && Array.isArray(experts)) {
         const counts: Record<string, number> = {};
@@ -131,18 +125,7 @@ export const DomainsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       } catch {}
 
-      // 2. Server unreachable: read the domain list straight from Supabase
-      if (loaded.length === 0) {
-        try {
-          const { data, error: sbErr } = await supabase
-            .from('domains')
-            .select('id, name, slug, color, sort_order, is_active, created_at')
-            .order('sort_order', { ascending: true });
-          if (!sbErr && Array.isArray(data) && data.length > 0) {
-            loaded = data.filter((d) => d.is_active !== false);
-          }
-        } catch {}
-      }
+      // (ALL-003: no direct browser read of the domains table; the server is the only source.)
 
       // 3. Fallback to default if everything else is empty
       if (loaded.length === 0) {
@@ -247,24 +230,10 @@ export const DomainsProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return { success: true, message: `Domain "${trimmed}" added successfully`, domain: data.domain || data };
         }
 
-        // Direct Supabase fallback
-        const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-        const { data, error: sbErr } = await supabase
-          .from('domains')
-          .insert({
-            name: trimmed,
-            slug,
-            color,
-            sort_order: domains.length + 1,
-            is_active: true
-          })
-          .select()
-          .single();
-
-        if (sbErr) throw sbErr;
-
-        notifyChange();
-        return { success: true, message: `Domain "${trimmed}" added successfully`, domain: data };
+        // QA ALL-003 / ADM-003: the server (admin session + service role) is the only writer;
+        // the browser never writes the domains/experts tables directly (RLS blocks the anon key).
+        const errBody: any = await res.json().catch(() => ({}));
+        return { success: false, error: errBody?.error || `Could not add the domain (HTTP ${res.status}).` };
       } catch (err: any) {
         return { success: false, error: err?.message || 'Failed to add domain' };
       }
@@ -307,36 +276,10 @@ export const DomainsProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return { success: true, message: `Domain renamed to "${trimmed}"`, domain: data.domain || data };
         }
 
-        // Direct Supabase fallback
-        const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-        const { data, error: sbErr } = await supabase
-          .from('domains')
-          .update({ name: trimmed, slug })
-          .eq('id', id)
-          .select()
-          .single();
-
-        if (sbErr) throw sbErr;
-
-        // Propagate name change to tagged experts in Supabase
-        await supabase
-          .from('experts')
-          .update({ field: trimmed, updated_at: new Date().toISOString() })
-          .eq('domain_id', id);
-
-        if (target) {
-          await supabase
-            .from('experts')
-            .update({ field: trimmed, updated_at: new Date().toISOString() })
-            .ilike('field', target.name);
-        }
-
-        if (target && selectedDomain.toLowerCase() === target.name.toLowerCase()) {
-          setSelectedDomain(trimmed);
-        }
-
-        notifyChange();
-        return { success: true, message: `Domain renamed to "${trimmed}"`, domain: data };
+        // QA ALL-003 / ADM-003: the server (admin session + service role) is the only writer;
+        // the browser never writes the domains/experts tables directly (RLS blocks the anon key).
+        const errBody: any = await res.json().catch(() => ({}));
+        return { success: false, error: errBody?.error || `Could not rename the domain (HTTP ${res.status}).` };
       } catch (err: any) {
         return { success: false, error: err?.message || 'Failed to rename domain' };
       }
@@ -367,38 +310,10 @@ export const DomainsProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return { success: true, message: `Domain "${target.name}" deleted successfully` };
         }
 
-        // Fallback: direct Supabase deletion if no experts tagged
-        if (target.expert_count && target.expert_count > 0 && !reassignToDomainId) {
-          return {
-            success: false,
-            error: `Cannot delete: ${target.expert_count} expert(s) are tagged. Please reassign them.`
-          };
-        }
-
-        if (reassignToDomainId) {
-          const dest = domains.find((d) => d.id === reassignToDomainId);
-          if (dest) {
-            await supabase
-              .from('experts')
-              .update({ domain_id: dest.id, field: dest.name, updated_at: new Date().toISOString() })
-              .eq('domain_id', id);
-
-            await supabase
-              .from('experts')
-              .update({ domain_id: dest.id, field: dest.name, updated_at: new Date().toISOString() })
-              .ilike('field', target.name);
-          }
-        }
-
-        const { error: delErr } = await supabase.from('domains').delete().eq('id', id);
-        if (delErr) throw delErr;
-
-        if (selectedDomain.toLowerCase() === target.name.toLowerCase()) {
-          setSelectedDomain('All');
-        }
-
-        notifyChange();
-        return { success: true, message: `Domain "${target.name}" deleted successfully` };
+        // QA ALL-003 / ADM-003: the server (admin session + service role) is the only writer;
+        // the browser never writes the domains/experts tables directly (RLS blocks the anon key).
+        const errBody: any = await res.json().catch(() => ({}));
+        return { success: false, error: errBody?.error || `Could not delete the domain (HTTP ${res.status}).` };
       } catch (err: any) {
         return { success: false, error: err?.message || 'Failed to delete domain' };
       }
@@ -415,21 +330,8 @@ export const DomainsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return { success: true, message: 'Restored default 8 canonical domains' };
       }
 
-      // Direct fallback
-      for (const def of FALLBACK_DOMAINS) {
-        await supabase
-          .from('domains')
-          .upsert({
-            name: def.name,
-            slug: def.slug,
-            color: def.color,
-            sort_order: def.sort_order,
-            is_active: true
-          }, { onConflict: 'name' });
-      }
-
-      notifyChange();
-      return { success: true, message: 'Restored default 8 canonical domains' };
+      const errBody: any = await res.json().catch(() => ({}));
+      return { success: false, error: errBody?.error || `Could not restore the defaults (HTTP ${res.status}).` };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Failed to reset domains' };
     }

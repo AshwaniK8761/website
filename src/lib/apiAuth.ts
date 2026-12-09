@@ -11,7 +11,8 @@
  *  - responses from /api/auth/login and /api/auth/register are read (on a clone) to store the
  *    new sessionToken. Third-party requests (Supabase, Razorpay, …) are never touched.
  */
-import { supabase } from '../supabaseClient';
+import { getSupabase, hasStoredSupabaseSession } from '../supabaseClient';
+import { notifyServiceDown, notifyServiceUp } from './serviceStatus';
 
 const STORAGE_KEY = 'mentora_session_token';
 
@@ -29,6 +30,23 @@ export function setSessionToken(token: string | null | undefined): void {
     else localStorage.removeItem(STORAGE_KEY);
   } catch {
     /* storage blocked (private mode): the Supabase token fallback still works */
+  }
+}
+
+/**
+ * Who this browser's app session belongs to, read from the token's payload WITHOUT verifying it.
+ * Only for deciding what is worth sending; the server verifies every request itself.
+ */
+export function sessionIdentity(): { email: string; sub: string; role: string } | null {
+  const token = getSessionToken();
+  const body = token?.split('.')[1];
+  if (!body) return null;
+  try {
+    const json = JSON.parse(atob(body.replace(/-/g, '+').replace(/_/g, '/')));
+    const email = String(json?.email || '').toLowerCase().trim();
+    return email ? { email, sub: String(json?.sub || '').toLowerCase(), role: String(json?.role || 'client') } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -62,9 +80,9 @@ export function installApiAuth(): void {
     const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
     if (!headers.has('Authorization')) {
       let token = getSessionToken();
-      if (!token) {
+      if (!token && hasStoredSupabaseSession()) {
         try {
-          const { data } = await supabase.auth.getSession();
+          const { data } = await (await getSupabase()).auth.getSession();
           token = data.session?.access_token || null;
         } catch {
           token = null;
@@ -73,7 +91,17 @@ export function installApiAuth(): void {
       if (token) headers.set('Authorization', `Bearer ${token}`);
     }
 
-    const response = await originalFetch(input, { ...init, headers });
+    let response: Response;
+    try {
+      response = await originalFetch(input, { ...init, headers });
+    } catch (err) {
+      notifyServiceDown('network');
+      throw err;
+    }
+    // QA ALL-002: one place decides "service down / back up" for the site-wide banner.
+    // A switched-off feature (X-Feature-Unavailable, e.g. payments not configured) is not an outage.
+    if (response.status >= 500 && response.headers.get('X-Feature-Unavailable') !== '1') notifyServiceDown('api');
+    else if (response.ok) notifyServiceUp();
 
     if (response.ok && (path === '/api/auth/login' || path === '/api/auth/register' || path === '/api/auth' || path === '/api/auth/me' || path === '/api/auth/change-password')) {
       // Store the token BEFORE the caller sees the response: the portals fire wallet/bookings

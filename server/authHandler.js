@@ -125,44 +125,115 @@ async function passwordsMatch(password, user) {
   return false;
 }
 
+/** Password rule shared by register, reset and change-password (QA AUTH-001). */
+export const PASSWORD_MIN_LENGTH = 8;
+export function passwordPolicyError(pw) {
+  const p = String(pw || '');
+  if (p.length < PASSWORD_MIN_LENGTH) return `Password must be at least ${PASSWORD_MIN_LENGTH} characters.`;
+  if (p.length > 128) return 'Password must be at most 128 characters.';
+  // QA AUTH-001: one character repeated (e.g. "aaaaaaaa") or a well-known weak start.
+  if (/^(.)\1+$/s.test(p) || /^(12345678|password|qwerty|11111111|abcdefgh|iloveyou)/i.test(p)) return 'This password is too easy to guess. Please choose another one.';
+  // Control characters (newline, tab, NUL…) cannot be typed in the form; refuse them.
+  if (/[\u0000-\u001f\u007f]/.test(p)) return 'The password contains characters that are not allowed.';
+  return null;
+}
+
+/**
+ * QA SEC-01 / SEC-05: one strict e-mail rule for register, login and profile. Plain addresses
+ * only: no spaces, commas, quotes or brackets (those broke PostgREST filters and let a crafted
+ * address read other people's bookings).
+ */
+const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,24}$/;
+export function isValidEmail(e) {
+  const s = String(e || '');
+  return s.length >= 6 && s.length <= 254 && !s.includes('..') && EMAIL_RE.test(s);
+}
+
+// QA AUTH-004: the version of the Terms/Privacy pages a new account accepts. Must equal the
+// "Last updated" date in src/components/LegalPage.tsx (UPDATED); test_phase2 checks they match.
+export const TERMS_VERSION = '8 December 2026';
+const isMissingConsentColumn = (err) => {
+  const text = `${err?.code || ''} ${err?.message || ''}`;
+  return /42703|PGRST204/.test(text) && /terms_(accepted_at|version)/.test(text);
+};
+
 async function registerUser(payload) {
   const email = String(payload.email || '').toLowerCase().trim();
   const password = String(payload.password || '');
-  const fullName = payload.fullName || payload.full_name || payload.name || '';
+  let fullName = payload.fullName || payload.full_name || payload.name || '';
   const phone = String(payload.phone || '').trim();
   let role = String(payload.role || 'client').toLowerCase();
-  if (isAdminEmail(email)) role = 'admin';
   // PDF 4.4: normal accounts cannot register as admin — a requested 'admin' role is downgraded.
-  else if (role === 'admin') role = 'client';
+  // QA SEC-02: an allow-listed admin e-mail is NOT turned into an admin by public sign-up any
+  // more (nobody proves they own the address). Admin accounts are created by the owner with
+  // scripts/setAdminPassword.js; see the refusal after the duplicate check below.
+  if (role === 'admin') role = 'client';
+  const adminAddress = isAdminEmail(email);
   const baseRate = clampBaseRate(payload.baseRate);
   const projectRate = clampProjectRate(payload.projectRate);
 
   if (!email || !password) {
     return { status: 400, body: { success: false, error: 'Email and password are required', message: 'Email and password are required.' } };
   }
-  if (!['admin', 'expert', 'client'].includes(role)) {
+  if (!isValidEmail(email)) {
+    return { status: 400, body: { success: false, error: 'Please enter a valid email address.', message: 'Please enter a valid email address.' } };
+  }
+  if (!['expert', 'client'].includes(role)) {
     return { status: 400, body: { success: false, error: 'Invalid role', message: 'Invalid role selected.' } };
   }
+  // QA AUTH-001: same password rule everywhere (register, reset, change): 8–128 characters.
+  const pwError = passwordPolicyError(password);
+  if (pwError) return { status: 400, body: { success: false, error: pwError, message: pwError } };
+  // QA AUTH-003: a real name is required; no placeholder identity is ever stored.
+  const cleanName = String(fullName || '').trim();
+  if (cleanName.length < 2 || cleanName.length > 80) {
+    return { status: 400, body: { success: false, error: 'Please enter your full name (2–80 characters).', message: 'Please enter your full name (2–80 characters).' } };
+  }
+  fullName = cleanName;
 
-  // Validate phone format if provided
-  if (phone && phone.replace(/\D/g, '').length < 8) {
-    return { status: 400, body: { success: false, error: 'Invalid phone', message: 'Please enter a valid phone number (at least 8 digits).' } };
+  // QA AUTH-004: the same rules as the sign-up form, enforced here too (the browser checks can be
+  // skipped by calling the API directly). Phone: a 10-digit Indian mobile number, optional +91.
+  const phoneDigits = phone.replace(/\D/g, '');
+  if (!/^(?:91)?[6-9]\d{9}$/.test(phoneDigits)) {
+    const m = 'Please enter a valid 10-digit Indian mobile number (optionally with +91).';
+    return { status: 400, body: { success: false, code: 'invalid_phone', error: m, message: m } };
+  }
+  if (role === 'expert') {
+    const title = String(payload.title || '').trim();
+    if (title.length < 2 || title.length > 120) {
+      const m = 'Please enter your executive title (2–120 characters).';
+      return { status: 400, body: { success: false, code: 'invalid_title', error: m, message: m } };
+    }
+    const yearsRaw = payload.years;
+    const years = Number(yearsRaw);
+    if (yearsRaw === undefined || yearsRaw === null || yearsRaw === '' || !Number.isFinite(years) || years < 0 || years > 60) {
+      const m = 'Experience must be between 0 and 60 years.';
+      return { status: 400, body: { success: false, code: 'invalid_years', error: m, message: m } };
+    }
+  }
+  // Consent: the sign-up form sends acceptedTermsAt (older clients / scripts: acceptedTerms: true).
+  // Only the fact of consent is taken from the request; the stored time is the server's.
+  const consent = payload.acceptedTerms === true || (typeof payload.acceptedTermsAt === 'string' && !Number.isNaN(Date.parse(payload.acceptedTermsAt)));
+  if (!consent) {
+    const m = 'Please accept the Terms of Service and Privacy Policy to create an account.';
+    return { status: 400, body: { success: false, code: 'terms_required', error: m, message: m } };
   }
 
   const passwordHash = await bcrypt.hash(password, 10);
-  const expertId = payload.id || `exp-${Date.now()}`;
+  // QA SEC-01: the account id is ALWAYS made by the server (never taken from the request body),
+  // so nobody can register "into" another person's id and receive a session for it.
   const localRecord = {
-    id: role === 'expert' ? expertId : (payload.id || `usr-${Date.now()}`),
+    id: crypto.randomUUID(),
     email,
     password_hash: passwordHash,
-    name: fullName,
-    full_name: fullName,
+    name: cleanName,
+    full_name: cleanName,
     role,
     phone,
     company: payload.company || '',
-    title: payload.title || (role === 'expert' ? 'Senior Executive Advisor' : ''),
+    title: String(payload.title || '').trim().slice(0, 120),
     field: payload.field || (role === 'expert' ? 'Finance & Taxation' : ''),
-    bio: payload.bio || '',
+    bio: String(payload.bio || '').trim().slice(0, 2000),
     years: Number(payload.years) || 0,
     baseRate: baseRate,
     projectRate: projectRate,
@@ -201,6 +272,17 @@ async function registerUser(payload) {
         }
       };
     }
+    if (adminAddress) {
+      return {
+        status: 403,
+        body: {
+          success: false,
+          code: 'admin_signup_disabled',
+          error: 'Admin accounts cannot be created through sign-up.',
+          message: 'Admin accounts are set up by the site owner. Please contact support if you need access.'
+        }
+      };
+    }
   }
 
   // 2. Check Supabase Auth and remote database
@@ -216,34 +298,55 @@ async function registerUser(payload) {
       authUserId = authCreated.user.id;
       localRecord.id = authUserId;
       localRecord.user_id = authUserId;
-    } else if (authCreateErr && authCreateErr.message?.toLowerCase().includes('already')) {
-      // User already in Supabase Auth
+    } else if (authCreateErr && /already|exists|registered/i.test(String(authCreateErr.message || ''))) {
+      // QA SEC-01: the address already has a Supabase Auth login (older accounts). Never create a
+      // second account next to it: the owner of that login signs in instead.
+      return { status: 409, body: { success: false, error: 'User already exists', message: 'An account with this email address is already registered. Please sign in with your password.' } };
+    } else if (authCreateErr) {
+      // Supabase Auth unavailable: the account still works with the app's own sign-in, under the
+      // server-made id above.
+      console.warn('[auth] Supabase Auth user not created:', authCreateErr.message);
     }
   } catch (authErr) {
-    console.warn('[AUTH] Supabase Auth creation note:', authErr.message);
+    console.warn('[auth] Supabase Auth user not created:', authErr.message);
   }
+  const undoAuthUser = async () => {
+    if (!authUserId) return;
+    try { await supabase.auth.admin.deleteUser(authUserId); } catch { /* best effort */ }
+  };
 
-  // 1. Insert/upsert into users table first so foreign keys (experts_user_id_fkey) are satisfied
-  let userRowCreated = false;
-  try {
-    const { error: sbUserError } = await supabase.from('users').upsert({
-      id: (authUserId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(authUserId)) ? authUserId : undefined,
-      email,
-      password_hash: passwordHash,
-      full_name: fullName,
-      role,
-      phone: phone || null,
-      company: String(payload.company || '').slice(0, 200) || null,
-      is_verified: false
-    }, { onConflict: 'email' });
-    if (sbUserError) {
-      console.error('[AUTH] Supabase users upsert error:', sbUserError);
-    } else {
-      userRowCreated = true;
-    }
-  } catch (sbUserErr) {
-    console.error('[AUTH] Supabase users upsert error:', sbUserErr);
+  // 1. users row first (experts.user_id references it). INSERT, never upsert: an existing row is
+  //    never overwritten. If it cannot be written, NO session is issued (QA SEC-01).
+  const userRow = {
+    id: localRecord.id,
+    email,
+    password_hash: passwordHash,
+    full_name: fullName,
+    role,
+    phone: phone || null,
+    company: String(payload.company || '').slice(0, 200) || null,
+    is_verified: false,
+    // QA AUTH-004 (migration 09): when and which legal version was accepted
+    terms_accepted_at: new Date().toISOString(),
+    terms_version: TERMS_VERSION
+  };
+  let { error: sbUserError } = await supabase.from('users').insert(userRow);
+  if (sbUserError && isMissingConsentColumn(sbUserError)) {
+    // Migration 09 not applied yet: still create the account (consent was checked above), but say
+    // loudly that it is not being recorded, so this cannot go unnoticed.
+    console.error('[auth] users.terms_accepted_at missing: run supabase/migrations/20261208_09_users_terms_consent.sql; consent is NOT being stored');
+    const { terms_accepted_at: _a, terms_version: _v, ...withoutConsent } = userRow;
+    ({ error: sbUserError } = await supabase.from('users').insert(withoutConsent));
   }
+  if (sbUserError) {
+    await undoAuthUser();
+    if (sbUserError.code === '23505') {
+      return { status: 409, body: { success: false, error: 'User already exists', message: 'An account with this email address is already registered. Please sign in with your password.' } };
+    }
+    console.error('[auth] users insert failed:', sbUserError.message);
+    return { status: 503, body: { success: false, error: 'Registration temporarily unavailable', message: 'We could not create your account right now. Please try again in a few minutes.' } };
+  }
+  const userRowCreated = true;
 
   try {
     if (role === 'expert') {
@@ -269,7 +372,7 @@ async function registerUser(payload) {
         is_verified: false,
         verificationStatus: 'pending',
         initials: fullName.split(' ').map((n) => n[0]).join('').toUpperCase().slice(0, 2) || 'EX',
-        title: payload.title || 'Senior Executive Advisor',
+        title: String(payload.title || '').trim().slice(0, 120),
         phone: phone || '',
         email,
         bio: payload.bio || '',
@@ -291,7 +394,7 @@ async function registerUser(payload) {
         phone: phone || '',
         field: payload.field || 'Finance & Taxation',
         company: payload.company || '',
-        title: payload.title || 'Senior Executive Advisor',
+        title: String(payload.title || '').trim().slice(0, 120),
         years: Number(payload.years) || 0,
         baseRate: baseRate,
         projectRate: projectRate,
@@ -307,9 +410,10 @@ async function registerUser(payload) {
       };
 
 
-      try {
-        const targetUserId = (userRowCreated && authUserId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(authUserId)) ? authUserId : null;
-        const { error: sbExpError } = await supabase.from('experts').upsert({
+      {
+        const targetUserId = userRowCreated ? localRecord.id : null;
+        // QA SEC-01: INSERT (not upsert on id) — an existing expert row can never be overwritten.
+        const { error: sbExpError } = await supabase.from('experts').insert({
           id: localRecord.id,
           user_id: targetUserId,
           name: fullName,
@@ -323,7 +427,7 @@ async function registerUser(payload) {
           total_sessions: 0,
           verified: false,
           initials: fullName.split(' ').map((n) => n[0]).join('').toUpperCase().slice(0, 2) || 'EX',
-          title: payload.title || 'Senior Executive Advisor',
+          title: String(payload.title || '').trim().slice(0, 120),
           phone: phone || null,
           email,
           bio: payload.bio || '',
@@ -335,12 +439,14 @@ async function registerUser(payload) {
             company: payload.company || '',
             items: {}
           }
-        }, { onConflict: 'id' });
+        });
         if (sbExpError) {
-          console.error('[AUTH] Supabase experts upsert error:', sbExpError);
+          // Without its experts row the account would be a broken expert: undo and report.
+          console.error('[auth] experts insert failed:', sbExpError.message);
+          await supabase.from('users').delete().eq('id', localRecord.id);
+          await undoAuthUser();
+          return { status: 503, body: { success: false, error: 'Registration temporarily unavailable', message: 'We could not create your account right now. Please try again in a few minutes.' } };
         }
-      } catch (sbExpErr) {
-        console.error('[AUTH] Supabase experts upsert error:', sbExpErr);
       }
     }
 
@@ -426,8 +532,7 @@ async function loginUser(payload) {
   }
   const user = userRes.data;
   if (!user) {
-    // PDF 4.3 / E2: unknown e-mail → HTTP 404 asking the user to register first.
-    return { status: 404, body: { success: false, error: 'MUST REGISTER FIRST', message: 'Account not found. MUST REGISTER FIRST.' } };
+    return { status: 401, body: { success: false, error: 'Invalid credentials', message: 'Invalid credentials' } };
   }
   const hash = String(user.password_hash || '');
   const valid = hash.startsWith('$2')
@@ -456,14 +561,16 @@ export async function handleApiMiddleware(req, res, next) {
   }
 
   try {
-    if (req.method === 'POST' && (pathname === '/api/auth/register' || pathname.endsWith('/register'))) {
+    // QA SEC-04: exact paths only. '/api/auth' and '…/x/register' used to be aliases that the
+    // rate limiter and the account lockout (mounted on these two exact paths) never saw.
+    if (req.method === 'POST' && pathname === '/api/auth/register') {
       const payload = await readBody(req);
       const result = await registerUser(payload);
       sendJson(res, result.status, result.body);
       return;
     }
 
-    if (req.method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth')) {
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
       const payload = await readBody(req);
       const result = await loginUser(payload);
       sendJson(res, result.status, result.body);
@@ -499,7 +606,8 @@ export async function handleApiMiddleware(req, res, next) {
       patch.updated_at = new Date().toISOString();
       const { error } = await supabase.from('users').update(patch).eq('email', caller.email);
       if (error) {
-        sendJson(res, 500, { success: false, error: error.message });
+        console.error('[auth/profile] update failed:', error.message);
+        sendJson(res, 500, { success: false, error: 'Could not save your profile. Please try again.' });
         return;
       }
       sendJson(res, 200, { success: true, message: 'Profile saved.' });
@@ -526,7 +634,7 @@ export async function handleApiMiddleware(req, res, next) {
         }
         try {
           const caller = await resolveCaller({ headers: { authorization: `Bearer ${token}` } });
-          authenticated = Boolean(caller && caller.via === 'supabase-auth' && isAdminEmail(caller.email));
+          authenticated = Boolean(caller && caller.via === 'supabase-auth' && caller.role === 'admin' && isAdminEmail(caller.email));
         } catch {
           // Supabase unreachable: treat as not verified for this token.
         }
@@ -584,7 +692,7 @@ export async function handleApiMiddleware(req, res, next) {
       // L1: the e-mailed link carries only the token; the account is found from the token (an
       // unguessable 64-hex value), so the page does not have to ask for the e-mail again.
       if (!token) { sendJson(res, 400, { success: false, error: 'Reset token is required.' }); return; }
-      if (newPassword.length < 6) { sendJson(res, 400, { success: false, error: 'New password must be at least 6 characters.' }); return; }
+      { const pwErr = passwordPolicyError(newPassword); if (pwErr) { sendJson(res, 400, { success: false, error: pwErr }); return; } }
       if (body.confirmPassword !== undefined && body.confirmPassword !== newPassword) { sendJson(res, 400, { success: false, error: 'Passwords do not match.' }); return; }
       const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
       // single-use: mark used atomically, only if still valid
@@ -603,7 +711,7 @@ export async function handleApiMiddleware(req, res, next) {
       if (!caller?.email) { sendJson(res, 401, { success: false, error: 'Sign in again to change your password.' }); return; }
       const body = await readBody(req);
       const newPassword = String(body.newPassword || '');
-      if (newPassword.length < 6) { sendJson(res, 400, { success: false, error: 'New password must be at least 6 characters.' }); return; }
+      { const pwErr = passwordPolicyError(newPassword); if (pwErr) { sendJson(res, 400, { success: false, error: pwErr }); return; } }
       if (body.confirmPassword !== undefined && body.confirmPassword !== newPassword) { sendJson(res, 400, { success: false, error: 'Passwords do not match.' }); return; }
       const { data: user } = await supabase.from('users').select('id, email, password_hash, role').eq('email', caller.email).maybeSingle();
       if (!user || !(await passwordsMatch(String(body.currentPassword || ''), user))) { sendJson(res, 401, { success: false, error: 'Current password is incorrect.' }); return; }
@@ -615,7 +723,7 @@ export async function handleApiMiddleware(req, res, next) {
     // ---- PDF 3 / 4.5: POST /api/auth/admin-logout (also used for "sign out everywhere") ----
     // Signed tokens are stateless, so logout bumps users.token_version: every token issued
     // before this moment is refused by resolveCaller (immediately on this instance, ≤5 min elsewhere).
-    if (req.method === 'POST' && pathname === '/api/auth/admin-logout') {
+    if (req.method === 'POST' && ['/api/auth/admin-logout', '/api/auth/logout'].includes(pathname)) {
       const caller = await resolveCaller(req);
       if (caller?.email) await bumpTokenVersion(caller.email);
       sendJson(res, 200, { success: true, message: 'Signed out.' });
@@ -682,6 +790,10 @@ export async function handleApiMiddleware(req, res, next) {
 
     sendJson(res, 404, { success: false, error: 'Auth endpoint not found', message: 'Auth endpoint not found' });
   } catch (err) {
-    sendJson(res, 500, { success: false, error: err.message, message: err.message });
+    // QA SEC-18: intended 4xx errors keep their text; anything else is logged, not sent.
+    const st = Number(err?.status) >= 400 && Number(err?.status) < 500 ? Number(err.status) : 500;
+    if (st === 500) console.error('[auth] unexpected error:', err?.stack || err);
+    const msg = st === 500 ? 'Something went wrong. Please try again.' : err.message;
+    sendJson(res, st, { success: false, error: msg, message: msg });
   }
 }

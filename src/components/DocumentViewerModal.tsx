@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
+import { ModalSurface } from './ModalSurface';
 import { 
   X, 
   Download, 
@@ -176,7 +177,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
     if (isImage && blobUrl) {
       const win = window.open("", "_blank");
       if (win) {
-        win.document.write(`<html><head><title>${doc.title}</title></head><body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#000;"><img src="${blobUrl}" style="max-width:100%;max-height:100%;object-fit:contain;" /></body></html>`);
+        win.document.write(`<html><head><title>${doc.title}</title></head><body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#000;"><img loading="lazy" decoding="async" src="${blobUrl}" style="max-width:100%;max-height:100%;object-fit:contain;" /></body></html>`);
         win.document.close();
         win.focus();
         setTimeout(() => { try { win.print(); } catch {} }, 400);
@@ -205,7 +206,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   };
 
   return (
-    <div 
+    <ModalSurface onDismiss={onClose} aria-label="Document viewer" 
       className="fixed inset-0 z-[100] flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-md transition-all duration-200 animate-fadeIn"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -336,7 +337,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
           {blobUrl ? (
             isImage ? (
               <div className="flex-1 w-full flex items-center justify-center p-4 sm:p-6 overflow-auto bg-slate-950/90">
-                <img
+                <img loading="lazy" decoding="async"
                   src={blobUrl}
                   alt={doc.title}
                   className="max-w-full max-h-full object-contain rounded-lg shadow-2xl border border-slate-800"
@@ -377,6 +378,6 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </ModalSurface>
   );
 };

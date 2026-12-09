@@ -1,4 +1,6 @@
+import { ModalSurface } from './ModalSurface';
 import React, { useState } from 'react';
+import { SUPPORT_EMAIL, LINKEDIN_URL, INSTAGRAM_URL } from '../config/site';
 import {
   ArrowUpRight,
   ArrowRight,
@@ -36,18 +38,17 @@ export const Footer: React.FC<FooterProps> = ({
   const [email, setEmail] = useState('');
   const [newsletterStatus, setNewsletterStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [newsletterMessage, setNewsletterMessage] = useState('');
+  const [newsletterConsent, setNewsletterConsent] = useState(false);
+  const [honeypot, setHoneypot] = useState(''); // hidden field; only bots fill it
 
   // Legal modal state
   const [legalModalType, setLegalModalType] = useState<'privacy' | 'terms' | null>(null);
 
-  // Exact Social Media Links
-  const LINKEDIN_URL = 'https://www.linkedin.com/in/ashwani-kushwaha-11998a327';
-  const INSTAGRAM_URL = 'https://www.instagram.com/ashwanikushwaha386';
 
   // Email validation regex (standard RFC 5322 compatible)
   const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/;
 
-  const handleNewsletterSubmit = (e: React.FormEvent) => {
+  const handleNewsletterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = email.trim();
 
@@ -63,15 +64,36 @@ export const Footer: React.FC<FooterProps> = ({
       return;
     }
 
+    if (!newsletterConsent) {
+      setNewsletterStatus('error');
+      setNewsletterMessage('Please tick the box to agree to receive Mentora updates by e-mail.');
+      return;
+    }
+
     setNewsletterStatus('loading');
     setNewsletterMessage('');
 
-    // Isolated client-side submission with clean feedback
-    setTimeout(() => {
-      setNewsletterStatus('success');
-      setNewsletterMessage("Thank you for subscribing! You're now connected to Mentora updates.");
-      setEmail('');
-    }, 600);
+    // QA FOOT-001: stored on the server as "pending" (double opt-in, migration 11).
+    try {
+      const r = await fetch('/api/newsletter/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: trimmed, consent: true, website: honeypot }),
+      });
+      const d = await r.json().catch(() => ({} as any));
+      if (r.ok && d.success) {
+        setNewsletterStatus('success');
+        setNewsletterMessage(d.message || 'Thanks! Please check your inbox to confirm.');
+        setEmail('');
+        setNewsletterConsent(false);
+      } else {
+        setNewsletterStatus('error');
+        setNewsletterMessage(r.status === 429 ? 'Too many attempts. Please wait a few minutes and try again.' : (d.error || 'Could not save your subscription. Please try again.'));
+      }
+    } catch {
+      setNewsletterStatus('error');
+      setNewsletterMessage('Could not reach Mentora. Check your connection and try again.');
+    }
   };
 
   const smoothScrollTo = (elementId: string) => {
@@ -85,6 +107,20 @@ export const Footer: React.FC<FooterProps> = ({
       }, 150);
     }
   };
+
+  // QA LEGAL-001 / FOOT-002: legal pages are real URLs (/privacy, /terms, /refund-policy, /contact).
+  // In-app navigation when the app router is available; otherwise the plain link is followed.
+  const goLegal = (e: React.MouseEvent, page: string) => {
+    if (setPage) { e.preventDefault(); setPage(page); window.scrollTo({ top: 0 }); }
+  };
+
+  // Real links that still use the in-app action on a plain left click (new tab / middle click keep the href).
+  const inApp = (e: React.MouseEvent, action: () => void) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e as any).button === 1) return;
+    e.preventDefault();
+    action();
+  };
+  const footLinkClass = `group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${isLight ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1' : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'}`;
 
   const handleFindExpert = () => {
     if (userRole === 'client' && setPage) {
@@ -249,6 +285,7 @@ export const Footer: React.FC<FooterProps> = ({
         style={{
           backgroundColor: isLight ? '#F5F1EA' : '#05080E',
         }}
+        role="img"
         aria-label="Interactive flowing wave animation"
       >
         <style>{`
@@ -471,7 +508,7 @@ export const Footer: React.FC<FooterProps> = ({
                 }}
                 aria-label="Mentora Home"
               >
-                <img
+                <img width={501} height={112}
                   src={isLight ? mentoraLogoHorizontalLight : mentoraLogoHorizontalDark}
                   alt="Mentora — Empowering Future Leaders"
                   className="h-9 sm:h-10 w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
@@ -579,6 +616,35 @@ export const Footer: React.FC<FooterProps> = ({
                     </button>
                   </div>
 
+                  {/* Bots fill every field; people never see this one */}
+                  <input
+                    type="text"
+                    name="website"
+                    value={honeypot}
+                    onChange={(e) => setHoneypot(e.target.value)}
+                    tabIndex={-1}
+                    autoComplete="off"
+                    aria-hidden="true"
+                    className="absolute -left-[9999px] w-px h-px opacity-0"
+                  />
+
+                  <label className={`flex items-start gap-2 text-[11px] leading-snug cursor-pointer ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                    <input
+                      type="checkbox"
+                      checked={newsletterConsent}
+                      onChange={(e) => {
+                        setNewsletterConsent(e.target.checked);
+                        if (newsletterStatus === 'error') { setNewsletterStatus('idle'); setNewsletterMessage(''); }
+                      }}
+                      disabled={newsletterStatus === 'loading'}
+                      className="mt-0.5 accent-amber-500 shrink-0"
+                    />
+                    <span>
+                      I agree to receive Mentora updates by e-mail. Unsubscribe any time. See our{' '}
+                      <a href="/privacy" className="underline hover:text-amber-500">Privacy Policy</a>.
+                    </span>
+                  </label>
+
                   {/* Feedback Message */}
                   {newsletterStatus === 'error' && (
                     <div
@@ -676,6 +742,8 @@ export const Footer: React.FC<FooterProps> = ({
             <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-8 items-start">
               
               {/* COLUMN 2: EXPLORE */}
+              {/* FOOT-002: the 7 Dec change removed these 13 links; they are restored as real <a href>
+                  links (crawlable, open-in-new-tab works). A normal click keeps the in-app behaviour. */}
               <div className="space-y-4">
                 <h3
                   className={`text-xs font-black uppercase tracking-wider ${
@@ -685,76 +753,11 @@ export const Footer: React.FC<FooterProps> = ({
                   Explore
                 </h3>
                 <ul className="space-y-2.5 text-xs">
-                  <li>
-                    <button
-                      type="button"
-                      onClick={() => smoothScrollTo('how')}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>How It Works</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={() => smoothScrollTo('organizations')}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>For Organizations</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={() => smoothScrollTo('stories')}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Stories & Impact</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (setPage) setPage('about');
-                        else if (setActiveTab) setActiveTab('stories');
-                      }}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>About Mentora</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (setPage) setPage('blogs');
-                      }}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Blogs & Articles</span>
-                    </button>
-                  </li>
+                  <li><a href="/#how" onClick={(e) => inApp(e, () => smoothScrollTo('how'))} className={footLinkClass}><span>How It Works</span></a></li>
+                  <li><a href="/#organizations" onClick={(e) => inApp(e, () => smoothScrollTo('organizations'))} className={footLinkClass}><span>For Organizations</span></a></li>
+                  <li><a href="/#stories" onClick={(e) => inApp(e, () => smoothScrollTo('stories'))} className={footLinkClass}><span>Stories &amp; Impact</span></a></li>
+                  <li><a href="/about" onClick={(e) => inApp(e, () => { if (setPage) setPage('about'); else if (setActiveTab) setActiveTab('stories'); })} className={footLinkClass}><span>About Mentora</span></a></li>
+                  <li><a href="/blogs" onClick={(e) => inApp(e, () => { if (setPage) setPage('blogs'); })} className={footLinkClass}><span>Blogs &amp; Articles</span></a></li>
                 </ul>
               </div>
 
@@ -768,71 +771,11 @@ export const Footer: React.FC<FooterProps> = ({
                   For Clients
                 </h3>
                 <ul className="space-y-2.5 text-xs">
-                  <li>
-                    <button
-                      type="button"
-                      onClick={handleFindExpert}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Find an Expert</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={handleBrowseExperts}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Browse Advisors</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={handleFindExpert}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Book a Session</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={handleFindExpert}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Project Review</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={handleClientPortal}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Client Portal</span>
-                    </button>
-                  </li>
+                  <li><a href="/client" onClick={(e) => inApp(e, handleFindExpert)} className={footLinkClass}><span>Find an Expert</span></a></li>
+                  <li><a href="/#featured-advisors" onClick={(e) => inApp(e, handleBrowseExperts)} className={footLinkClass}><span>Browse Advisors</span></a></li>
+                  <li><a href="/client" onClick={(e) => inApp(e, handleFindExpert)} className={footLinkClass}><span>Book a Session</span></a></li>
+                  <li><a href="/client" onClick={(e) => inApp(e, handleFindExpert)} className={footLinkClass}><span>Project Review</span></a></li>
+                  <li><a href="/client" onClick={(e) => inApp(e, handleClientPortal)} className={footLinkClass}><span>Client Portal</span></a></li>
                 </ul>
               </div>
 
@@ -846,58 +789,10 @@ export const Footer: React.FC<FooterProps> = ({
                   For Experts
                 </h3>
                 <ul className="space-y-2.5 text-xs">
-                  <li>
-                    <button
-                      type="button"
-                      onClick={handleBecomeExpert}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Become an Expert</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={handleExpertSignIn}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Expert Sign In</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={handleExpertPortal}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Expert Portal</span>
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      onClick={() => smoothScrollTo('how')}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
-                        isLight
-                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
-                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
-                      }`}
-                    >
-                      <span>Advisory Guidelines</span>
-                    </button>
-                  </li>
+                  <li><a href="/expert" onClick={(e) => inApp(e, handleBecomeExpert)} className={footLinkClass}><span>Become an Expert</span></a></li>
+                  <li><a href="/login" onClick={(e) => inApp(e, handleExpertSignIn)} className={footLinkClass}><span>Expert Sign In</span></a></li>
+                  <li><a href="/expert" onClick={(e) => inApp(e, handleExpertPortal)} className={footLinkClass}><span>Expert Portal</span></a></li>
+                  <li><a href="/terms#conduct" onClick={(e) => goLegal(e, 'terms')} className={footLinkClass}><span>Code of Conduct</span></a></li>
                 </ul>
               </div>
 
@@ -912,11 +807,9 @@ export const Footer: React.FC<FooterProps> = ({
                 </h3>
                 <ul className="space-y-2.5 text-xs">
                   <li>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (setPage) setPage('about');
-                      }}
+                    <a
+                      href="/about"
+                      onClick={(e) => { if (setPage) { e.preventDefault(); setPage('about'); } }}
                       className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
                         isLight
                           ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
@@ -924,14 +817,12 @@ export const Footer: React.FC<FooterProps> = ({
                       }`}
                     >
                       <span>Our Mission</span>
-                    </button>
+                    </a>
                   </li>
                   <li>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (setPage) setPage('blogs');
-                      }}
+                    <a
+                      href="/blogs"
+                      onClick={(e) => { if (setPage) { e.preventDefault(); setPage('blogs'); } }}
                       className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
                         isLight
                           ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
@@ -939,11 +830,11 @@ export const Footer: React.FC<FooterProps> = ({
                       }`}
                     >
                       <span>Knowledge Hub</span>
-                    </button>
+                    </a>
                   </li>
                   <li>
                     <a
-                      href="mailto:support@mentora.com"
+                      href={`mailto:${SUPPORT_EMAIL}`}
                       className={`group inline-flex items-center gap-1.5 transition-all duration-150 ${
                         isLight
                           ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
@@ -955,9 +846,9 @@ export const Footer: React.FC<FooterProps> = ({
                     </a>
                   </li>
                   <li>
-                    <button
-                      type="button"
-                      onClick={() => setLegalModalType('privacy')}
+                    <a
+                      href="/privacy"
+                      onClick={(e) => goLegal(e, 'privacy')}
                       className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
                         isLight
                           ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
@@ -965,12 +856,12 @@ export const Footer: React.FC<FooterProps> = ({
                       }`}
                     >
                       <span>Privacy Policy</span>
-                    </button>
+                    </a>
                   </li>
                   <li>
-                    <button
-                      type="button"
-                      onClick={() => setLegalModalType('terms')}
+                    <a
+                      href="/terms"
+                      onClick={(e) => goLegal(e, 'terms')}
                       className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
                         isLight
                           ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
@@ -978,23 +869,25 @@ export const Footer: React.FC<FooterProps> = ({
                       }`}
                     >
                       <span>Terms & Conditions</span>
-                    </button>
+                    </a>
                   </li>
                   <li>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        window.location.href = '/?portal=admin';
-                      }}
-                      className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer opacity-75 hover:opacity-100 ${
+                    <a href="/refund-policy" onClick={(e) => goLegal(e, 'refund-policy')} className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
                         isLight
-                          ? 'text-slate-500 hover:text-amber-700'
-                          : 'text-slate-400 hover:text-amber-400'
-                      }`}
-                    >
-                      <Lock size={11} />
-                      <span>Executive Desk</span>
-                    </button>
+                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
+                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
+                      }`}>
+                      <span>Refund & Cancellation</span>
+                    </a>
+                  </li>
+                  <li>
+                    <a href="/contact" onClick={(e) => goLegal(e, 'contact')} className={`group inline-flex items-center gap-1.5 transition-all duration-150 cursor-pointer ${
+                        isLight
+                          ? 'text-slate-600 hover:text-amber-600 hover:translate-x-1'
+                          : 'text-slate-400 hover:text-amber-400 hover:translate-x-1'
+                      }`}>
+                      <span>Contact Us</span>
+                    </a>
                   </li>
                 </ul>
               </div>
@@ -1025,27 +918,27 @@ export const Footer: React.FC<FooterProps> = ({
                 isLight ? 'text-slate-500' : 'text-slate-400'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => setLegalModalType('privacy')}
+              <a
+                href="/privacy"
+                onClick={(e) => goLegal(e, 'privacy')}
                 className={`transition-colors cursor-pointer ${
                   isLight ? 'hover:text-slate-900' : 'hover:text-white'
                 }`}
               >
                 Privacy Policy
-              </button>
+              </a>
               <span className="opacity-30" aria-hidden="true">
                 •
               </span>
-              <button
-                type="button"
-                onClick={() => setLegalModalType('terms')}
+              <a
+                href="/terms"
+                onClick={(e) => goLegal(e, 'terms')}
                 className={`transition-colors cursor-pointer ${
                   isLight ? 'hover:text-slate-900' : 'hover:text-white'
                 }`}
               >
                 Terms & Conditions
-              </button>
+              </a>
             </div>
           </div>
         </div>
@@ -1055,7 +948,7 @@ export const Footer: React.FC<FooterProps> = ({
           5. ACCESSIBLE LEGAL POLICY MODAL (Privacy Policy & Terms)
       -------------------------------------------------------------- */}
       {legalModalType && (
-        <div
+        <ModalSurface onDismiss={() => setLegalModalType(null)} aria-label="Legal information"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn"
           role="dialog"
           aria-modal="true"
@@ -1118,8 +1011,8 @@ export const Footer: React.FC<FooterProps> = ({
                 </h4>
                 <p>
                   Inquiries regarding your stored information can be directed to{' '}
-                  <a href="mailto:support@mentora.com" className="text-amber-600 underline font-semibold">
-                    support@mentora.com
+                  <a href={`mailto:${SUPPORT_EMAIL}`} className="text-amber-600 underline font-semibold">
+                    {SUPPORT_EMAIL}
                   </a>
                   .
                 </p>
@@ -1170,7 +1063,7 @@ export const Footer: React.FC<FooterProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </ModalSurface>
       )}
     </footer>
   );

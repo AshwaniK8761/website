@@ -1,5 +1,16 @@
 import { useEffect } from "react";
-import { animate } from "framer-motion";
+// B2-10: framer-motion's animate() is loaded on the first hover, not with the landing page.
+type AnimateFn = typeof import("framer-motion")["animate"];
+let animateFn: AnimateFn | null = null;
+let animateLoading: Promise<void> | null = null;
+function ensureAnimate() {
+  if (!animateFn && !animateLoading) animateLoading = import("framer-motion").then((m) => { animateFn = m.animate; }).catch(() => {});
+}
+const noop = { stop: () => {} };
+const animate = ((...args: Parameters<AnimateFn>) => {
+  if (!animateFn) { ensureAnimate(); return noop; }
+  return (animateFn as any)(...args);
+}) as unknown as AnimateFn;
 
 /**
  * GlobalButtonMagnification

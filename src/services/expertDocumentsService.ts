@@ -1,6 +1,4 @@
-import { supabase } from '../supabaseClient';
 import { sendRealtimeBroadcast } from '../lib/realtimeBroadcast';
-import { COLUMNS } from '../lib/columns';
 
 export type ExpertDocType = 'work_experience_cert' | 'offer_relieving_letter' | 'executive_cv';
 
@@ -42,11 +40,8 @@ export const DOC_TYPE_META: Record<ExpertDocType, { title: string; subtitle: str
   }
 };
 
-export const MAX_PDF_SIZE_BYTES = 10 * 1024 * 1024; // 10MB limit
+export const MAX_PDF_SIZE_BYTES = 10 * 1024 * 1024;
 
-/**
- * Client-side validation: PDF only, max 10MB
- */
 export function validateDocumentFile(file: File): { valid: boolean; error?: string } {
   if (!file) {
     return { valid: false, error: 'No file selected.' };
@@ -64,7 +59,7 @@ export function validateDocumentFile(file: File): { valid: boolean; error?: stri
     const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
     return {
       valid: false,
-      error: `File size (${sizeMb} MB) exceeds maximum allowed limit of 10 MB.`
+      error: `File size (${sizeMb} MB) exceeds maximum allowed size of 10 MB.`
     };
   }
 
@@ -111,9 +106,7 @@ export function cleanupLegacyExpertDocsLocalStorage(): void {
 }
 
 /**
- * Upload single document to Supabase Storage and upsert into expert_documents table.
- * If direct client storage upload is blocked by RLS policy, automatically delegates
- * to the backend service role endpoint to guarantee successful upload into expert-documents bucket.
+ * Request an owner-scoped upload URL and confirm the stored PDF with the API.
  */
 export async function uploadSingleExpertDocument(
   expertId: string,
@@ -127,137 +120,24 @@ export async function uploadSingleExpertDocument(
   }
 
   try {
-    const timestamp = Date.now();
-    const sanitizedName = file.name
-      .replace(/[^a-zA-Z0-9._-]/g, '_')
-      .replace(/\.pdf$/i, '');
-    const cleanFileName = `${sanitizedName}.pdf`;
-    const storagePath = `${expertId}/${docType}/${timestamp}_${cleanFileName}`;
-
-    // 1. Delete previous file from storage if replacing
-    if (oldFilePath && oldFilePath !== storagePath) {
-      try {
-        console.log(`[STORAGE] Removing previous document version: ${oldFilePath}`);
-        await supabase.storage.from('expert-documents').remove([oldFilePath]);
-      } catch (removeErr) {
-        console.warn('[STORAGE] Note deleting old file:', removeErr);
-      }
-    }
-
-    // 2. Try direct upload to Supabase Storage bucket: expert-documents
-    let directUploadSucceeded = false;
-    let storageError = '';
-    try {
-      console.log(`[STORAGE] Uploading ${storagePath} (${file.size} bytes)...`);
-      const { data: uploadData, error: uploadErr } = await supabase.storage
-        .from('expert-documents')
-        .upload(storagePath, file, {
-          upsert: true,
-          contentType: 'application/pdf'
-        });
-
-      if (!uploadErr && uploadData?.path) {
-        directUploadSucceeded = true;
-      } else if (uploadErr) {
-        storageError = uploadErr.message;
-        console.warn('[STORAGE] Client-side upload returned error:', uploadErr.message);
-      }
-    } catch (e: any) {
-      storageError = e?.message || 'Client upload exception';
-      console.warn('[STORAGE] Client-side upload threw:', e);
-    }
-
-    // 3. If direct client upload was blocked (e.g. RLS policy violation), delegate to backend service role!
-    if (!directUploadSucceeded) {
-      console.log('[STORAGE] Direct client upload blocked or failed, delegating to backend service role...');
-      try {
-        const resp = await fetch('/api/expert-documents/upload', {
-          method: 'POST',
-          headers: {
-            'x-expert-id': expertId,
-            'x-doc-type': docType,
-            'x-file-name': encodeURIComponent(file.name),
-            'x-old-file-path': encodeURIComponent(oldFilePath || ''),
-            'Content-Type': 'application/pdf'
-          },
-          body: file
-        });
-
-        if (!resp.ok) {
-          const errData = await resp.json().catch(() => ({}));
-          throw new Error(errData.error || `Server upload returned HTTP ${resp.status}`);
-        }
-
-        const resData = await resp.json();
-        if (!resData.success || !resData.document) {
-          throw new Error(resData.error || 'Server upload failed');
-        }
-
-        // Broadcast realtime update
-        try {
-          await sendRealtimeBroadcast('admin-kyc-desk', 'document_uploaded', {
-              expertId,
-              docType,
-              document: resData.document,
-              fileName: file.name,
-              status: resData.status || 'Pending Review',
-              timestamp: new Date().toISOString()
-            });
-        } catch {}
-
-        return { success: true, document: resData.document as ExpertDocumentItem };
-      } catch (serverErr: any) {
-        console.error('[SERVICE] Both direct and server upload failed:', serverErr);
-        return { success: false, error: serverErr?.message || storageError || 'Document upload failed' };
-      }
-    }
-
-    // 4. Upsert record into expert_documents table (direct upload succeeded path)
-    const payload = {
-      expert_id: expertId,
-      doc_type: docType,
-      file_path: storagePath,
-      file_name: file.name,
-      file_size: file.size,
-      mime_type: 'application/pdf',
-      status: 'pending' as const,
-      admin_remark: null,
-      updated_at: new Date().toISOString()
-    };
-
-    // Metadata row through the server (session-checked: own folder only). The browser no longer
-    // writes the expert_documents table directly.
-    let docRecord: ExpertDocumentItem | null = null;
-
-    {
-      try {
-        const syncRes = await fetch('/api/expert-documents/sync-record', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-        const sJson = await syncRes.json().catch(() => ({}));
-        if (!syncRes.ok || !sJson.success || !sJson.document) {
-          return { success: false, error: sJson.error || `Document record could not be saved (HTTP ${syncRes.status})` };
-        }
-        docRecord = sJson.document as ExpertDocumentItem;
-      } catch (e: any) {
-        return { success: false, error: e?.message || 'Document record could not be saved' };
-      }
-    }
-
-    // Broadcast realtime update to Admin Governance desk
-    try {
-      await sendRealtimeBroadcast('admin-kyc-desk', 'document_uploaded', {
-          expertId,
-          docType,
-          document: docRecord,
-          fileName: file.name,
-          timestamp: new Date().toISOString()
-        });
-    } catch {}
-
-    return { success: true, document: docRecord };
+    const prepare = await fetch('/api/expert-documents/prepare', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expertId, docType, size: file.size, mimeType: 'application/pdf' })
+    });
+    const ticket = await prepare.json();
+    if (!prepare.ok) throw new Error(ticket.error || 'Could not start upload.');
+    const upload = await fetch(ticket.signedUrl, {
+      method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: file, credentials: 'omit'
+    });
+    if (!upload.ok) throw new Error('The PDF upload failed. Please try again.');
+    const confirm = await fetch('/api/expert-documents/sync-record', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expertId, docType, filePath: ticket.path, file_name: file.name, oldFilePath })
+    });
+    const result = await confirm.json();
+    if (!confirm.ok || !result.document) throw new Error(result.error || 'Could not save document.');
+    await sendRealtimeBroadcast('admin-kyc-desk', 'document_uploaded', { expertId, docType }).catch(() => {});
+    return { success: true, document: result.document };
   } catch (err: any) {
     console.error('[SERVICE] Unexpected upload error:', err);
     return { success: false, error: err?.message || 'Unexpected upload error' };
@@ -321,33 +201,22 @@ export async function deleteExpertDocument(
   filePath: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    // 1. Try direct storage remove
-    if (filePath) {
-      console.log(`[STORAGE] Deleting document file: ${filePath}`);
-      try {
-        await supabase.storage.from('expert-documents').remove([filePath]);
-      } catch (removeErr) {
-        console.warn('[STORAGE] Client remove note:', removeErr);
-      }
-    }
-
-    // 2. Try direct DB delete
+    // ALL-003: the server (service role, owner/admin check) deletes the file and the row. The old
+    // direct storage remove was refused for the anon key, and success was reported even when the
+    // server call failed.
+    let res: Response;
     try {
-      console.log(`[DATABASE] Deleting document record: ${expertId} / ${docType}`);
-      // (the table row is deleted by the server route below)
-    } catch (dbErr) {
-      console.warn('[DATABASE] Client delete note:', dbErr);
-    }
-
-    // 3. Guarantee deletion via backend service role
-    try {
-      await fetch('/api/expert-documents/delete', {
+      res = await fetch('/api/expert-documents/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ expertId, docType, filePath })
       });
-    } catch (e) {
-      console.warn('[SERVICE] Backend delete note:', e);
+    } catch {
+      return { success: false, error: 'Could not reach the server. The document was not deleted.' };
+    }
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || json?.success === false) {
+      return { success: false, error: json?.error || `The document was not deleted (error ${res.status}).` };
     }
 
     // 4. Broadcast deletion event to Admin queue
@@ -375,23 +244,12 @@ export async function getDocumentSignedUrl(
 ): Promise<string> {
   if (!filePath) throw new Error('File path is required');
 
-  console.log(`[STORAGE] Generating signed URL for: ${filePath} (expires in ${expiresInSeconds}s)`);
-  const { data, error } = await supabase.storage
-    .from('expert-documents')
-    .createSignedUrl(filePath, expiresInSeconds);
-
-  if (error || !data?.signedUrl) {
-    console.warn('[STORAGE] Client-side createSignedUrl note:', error?.message);
-    // Fallback: server API endpoint with service role
-    const sRes = await fetch(`/api/documents/signed-url?filePath=${encodeURIComponent(filePath)}`);
-    if (sRes.ok) {
-      const sData = await sRes.json();
-      if (sData.signedUrl) return sData.signedUrl;
-    }
-    throw error || new Error('Could not generate signed URL for document');
-  }
-
-  return data.signedUrl;
+  // ALL-003: the server checks that the caller owns the file (or is admin) and signs the link.
+  void expiresInSeconds;
+  const sRes = await fetch(`/api/documents/signed-url?filePath=${encodeURIComponent(filePath)}`);
+  const sData: any = await sRes.json().catch(() => ({}));
+  if (sRes.ok && sData?.signedUrl) return sData.signedUrl;
+  throw new Error(sData?.error || `Could not open the document (error ${sRes.status}).`);
 }
 
 /**

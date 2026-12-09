@@ -18,7 +18,7 @@ export function generateOfficialDocPdf(params: {
   status?: string;
 }): string {
   const expertName = params.expertName || "Senior Professional";
-  const expertEmail = params.expertEmail || "expert@registry.com";
+  const expertEmail = params.expertEmail || "";
   const expertField = params.expertField || "Senior Advisory";
   const dateStr = params.date || new Date().toISOString().split("T")[0];
   const docTitle = params.title || "Official Verification Document";
@@ -105,7 +105,7 @@ export function generateOfficialDocPdf(params: {
     "0 -15 Td",
     "(   board-level consultation, and direct client project delivery.) Tj",
     "0 -22 Td",
-    `(${escapePdfText(`4. Audit Timestamp: ${dateStr} · Single Source of Truth verified in MongoDB Database.`)}) Tj`,
+    `(${escapePdfText(`4. Report generated on ${dateStr}.`)}) Tj`,
     "ET",
 
     // Decorative Official Seal Box at Bottom

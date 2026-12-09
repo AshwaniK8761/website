@@ -497,7 +497,11 @@ export async function handleDomainApiMiddleware(req, res, next) {
 
     sendJsonResponse(res, 404, { success: false, error: 'Endpoint not found' });
   } catch (err) {
-    sendJsonResponse(res, 400, { success: false, error: err.message, message: err.message });
+    // QA SEC-18: domain validation errors are short and intended; database/internal errors are not sent.
+    const internal = !err || err.code || /relation|column|syntax|violates|ECONN|fetch failed|timeout/i.test(String(err.message));
+    if (internal) console.error('[domains] failed:', err?.stack || err);
+    const msg = internal ? 'Could not complete the domain request.' : err.message;
+    sendJsonResponse(res, internal ? 500 : 400, { success: false, error: msg, message: msg });
   }
 }
 

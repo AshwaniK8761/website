@@ -27,17 +27,12 @@ import {
   Copy,
   AlertTriangle
 } from 'lucide-react';
-import {
-  BLOG_ARTICLES,
-  FEATURED_ARTICLE,
-  BLOG_CATEGORIES,
-  BlogArticle,
-  getAllArticles,
-  getArticleBySlug,
-  getRelatedArticles
-} from '../data/blogArticles';
+import { BLOG_CATEGORIES, type BlogArticle } from '../data/blogArticles';
 import { BlogArticleRecord } from '../types';
 import { mongoDB } from '../mongoDBService';
+import { setPageMeta } from '../lib/pageMeta';
+import { articleLd } from '../seo/structuredData.js';
+import { SITE_URL, SITE_NAME } from '../config/site';
 
 import mentoraLogoHorizontalLight from '../assets/mentora-logo-horizontal-light.webp';
 import mentoraLogoHorizontalDark from '../assets/mentora-logo-horizontal-dark.webp';
@@ -69,10 +64,29 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
   // Dynamic MongoDB database state
   const [dbArticles, setDbArticles] = useState<BlogArticleRecord[]>([]);
   const [dbCategories, setDbCategories] = useState<string[]>([]);
+  const [listError, setListError] = useState(false);
   const [loadingDb, setLoadingDb] = useState<boolean>(true);
   const [currentArticle, setCurrentArticle] = useState<BlogArticleRecord | BlogArticle | null>(null);
   const [relatedArticles, setRelatedArticles] = useState<(BlogArticleRecord | BlogArticle)[]>([]);
+  const [articleError, setArticleError] = useState(false);
   const [notFound, setNotFound] = useState<boolean>(false);
+
+  // QA BLOG-001: each article gets its own title / description / OG image; a missing one is noindex.
+  useEffect(() => {
+    if (!selectedSlug) return;
+    if (notFound) { setPageMeta({ title: 'Article not found', noindex: true, path: `/blogs/${encodeURIComponent(selectedSlug)}` }); return; }
+    if (!currentArticle) return;
+    const a: any = currentArticle;
+    const img = a.coverImage || a.image;
+    setPageMeta({
+      title: a.title,
+      description: a.excerpt || a.summary || undefined,
+      path: `/blogs/${encodeURIComponent(selectedSlug)}`,
+      image: typeof img === 'string' && /^https:\/\//.test(img) ? img : undefined,
+      type: 'article',
+      jsonLd: articleLd(SITE_URL, SITE_NAME, { ...a, slug: selectedSlug })
+    });
+  }, [selectedSlug, currentArticle, notFound]);
 
   // Filter & Search state
   const [activeCategory, setActiveCategory] = useState<string>('All');
@@ -90,8 +104,9 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
   const fetchDbArticles = async () => {
     try {
       setLoadingDb(true);
+      setListError(false);
       const res = await mongoDB.getPublicBlogs();
-      if (res.success && Array.isArray(res.articles) && res.articles.length > 0) {
+      if (res.success && Array.isArray(res.articles)) {
         setDbArticles(res.articles);
         if (Array.isArray(res.categories) && res.categories.length > 0) {
           setDbCategories(['All', ...res.categories.map((c: any) => c.name)]);
@@ -100,14 +115,12 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
           setDbCategories(['All', ...uniqueCats]);
         }
       } else {
-        // Fallback to seeded blog articles if fresh startup
-        setDbArticles(getAllArticles() as any);
-        setDbCategories([...BLOG_CATEGORIES]);
+        throw new Error('Public articles unavailable');
       }
-    } catch (e) {
-      console.warn('MongoDB fetch error, fallback to initial cache:', e);
-      setDbArticles(getAllArticles() as any);
-      setDbCategories([...BLOG_CATEGORIES]);
+    } catch {
+      setListError(true);
+      setDbArticles([]);
+      setDbCategories(['All']);
     } finally {
       setLoadingDb(false);
     }
@@ -131,6 +144,9 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
       setNotFound(false);
       return;
     }
+    setCurrentArticle(null);
+    setNotFound(false);
+    setArticleError(false);
     let isCancelled = false;
     const fetchSingle = async () => {
       try {
@@ -141,29 +157,11 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
           setRelatedArticles(res.relatedArticles || []);
           setNotFound(false);
         } else {
-          // Check local fallback
-          const fallback = getArticleBySlug(selectedSlug);
-          if (fallback) {
-            setCurrentArticle(fallback);
-            setRelatedArticles(getRelatedArticles(fallback.slug, fallback.category, 3));
-            setNotFound(false);
-          } else {
-            setCurrentArticle(null);
-            setNotFound(true);
-          }
+          setCurrentArticle(null);
+          setNotFound(true);
         }
       } catch {
-        if (!isCancelled) {
-          const fallback = getArticleBySlug(selectedSlug);
-          if (fallback) {
-            setCurrentArticle(fallback);
-            setRelatedArticles(getRelatedArticles(fallback.slug, fallback.category, 3));
-            setNotFound(false);
-          } else {
-            setCurrentArticle(null);
-            setNotFound(true);
-          }
-        }
+        if (!isCancelled) setArticleError(true);
       }
     };
     fetchSingle();
@@ -224,6 +222,10 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
         surfaceSecondary: '#F9F1E2',
         surfaceHover: '#FFF9F0',
         primary: '#601D22',
+
+        // B2-6: primary used as TEXT (4.5:1 on every surface; #A94B55 was 3.3:1 on dark)
+
+        primaryText: '#601D22',
         primaryHover: '#72232B',
         accentGold: '#B45309',
         accentGoldBg: 'rgba(180, 83, 9, 0.08)',
@@ -249,6 +251,10 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
       surfaceSecondary: '#251A1C',
       surfaceHover: '#2A1F21',
       primary: '#A94B55',
+
+      // B2-6: primary used as TEXT (4.5:1 on every surface; #A94B55 was 3.3:1 on dark)
+
+      primaryText: '#D97782',
       primaryHover: '#C15B66',
       accentGold: '#F59E0B',
       accentGoldBg: 'rgba(245, 158, 11, 0.10)',
@@ -275,7 +281,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
     letterSpacing: '-0.02em',
   };
   const sansBody: React.CSSProperties = {
-    fontFamily: "'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    fontFamily: "'Inter Variable', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
   };
 
   // Safe helper extractors for polymorphic database/mock records
@@ -299,7 +305,11 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
 
   const getArticleDate = (art: any): string => {
     if (!art) return '';
-    return art.publishedAt || art.date || '';
+    // CMS rows carry an ISO timestamp ("2026-10-05T10:35:30.299+00:00"); show it as a readable date.
+    const raw = art.publishedAt || art.date || '';
+    const t = Date.parse(raw);
+    if (!raw || !Number.isFinite(t) || !/^\d{4}-\d{2}-\d{2}/.test(String(raw))) return raw;
+    return new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
   };
 
   const getArticleExcerpt = (art: any): string => {
@@ -312,7 +322,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
     if (dbArticles.length > 0) {
       return dbArticles.find(a => a.featured) || dbArticles[0];
     }
-    return FEATURED_ARTICLE;
+    return null;
   }, [dbArticles]);
 
   // Standard articles excluding the primary featured article
@@ -321,7 +331,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
       if (!featuredArticle) return dbArticles;
       return dbArticles.filter(a => a.id !== featuredArticle.id);
     }
-    return BLOG_ARTICLES;
+    return [];
   }, [dbArticles, featuredArticle]);
 
   const filteredArticles = useMemo(() => {
@@ -464,7 +474,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-90 transition-opacity flex items-center gap-2 group"
               title="Return to Mentora Home"
             >
-              <img
+              <img width={501} height={112}
                 src={isLight ? mentoraLogoHorizontalLight : mentoraLogoHorizontalDark}
                 alt="Mentora — Empowering Future Leaders"
                 className="h-9 sm:h-10 w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
@@ -506,7 +516,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               onClick={() => setPage('landing')}
               className="transition-colors cursor-pointer"
               style={{ color: palette.textMuted }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = palette.primary)}
+              onMouseEnter={(e) => (e.currentTarget.style.color = palette.primaryText)}
               onMouseLeave={(e) => (e.currentTarget.style.color = palette.textMuted)}
             >
               Home
@@ -521,7 +531,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               }}
               className="transition-colors cursor-pointer"
               style={{ color: palette.textMuted }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = palette.primary)}
+              onMouseEnter={(e) => (e.currentTarget.style.color = palette.primaryText)}
               onMouseLeave={(e) => (e.currentTarget.style.color = palette.textMuted)}
             >
               How it works
@@ -536,7 +546,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               }}
               className="transition-colors cursor-pointer"
               style={{ color: palette.textMuted }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = palette.primary)}
+              onMouseEnter={(e) => (e.currentTarget.style.color = palette.primaryText)}
               onMouseLeave={(e) => (e.currentTarget.style.color = palette.textMuted)}
             >
               Stories
@@ -546,7 +556,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               onClick={() => setPage('about')}
               className="transition-colors cursor-pointer"
               style={{ color: palette.textMuted }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = palette.primary)}
+              onMouseEnter={(e) => (e.currentTarget.style.color = palette.primaryText)}
               onMouseLeave={(e) => (e.currentTarget.style.color = palette.textMuted)}
             >
               About
@@ -557,7 +567,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               <span
                 className="font-extrabold flex items-center gap-1.5"
                 style={{
-                  color: palette.primary,
+                  color: palette.primaryText,
                 }}
               >
                 <BookOpen className="w-3.5 h-3.5" />
@@ -720,7 +730,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                   backToBlogs();
                 }}
                 className="py-2 text-left cursor-pointer flex items-center justify-between font-bold"
-                style={{ color: palette.primary }}
+                style={{ color: palette.primaryText }}
               >
                 <span className="flex items-center gap-2">
                   <BookOpen className="w-4 h-4" />
@@ -754,7 +764,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
       {/* ============================================================== */}
       {/* 2. DEDICATED ARTICLE DETAIL VIEW / 404 NOT FOUND               */}
       {/* ============================================================== */}
-      {selectedSlug && notFound ? (
+      {selectedSlug && (notFound || articleError) ? (
         <main className="max-w-2xl mx-auto px-4 py-24 text-center">
           <div
             className="p-10 rounded-3xl border shadow-xl"
@@ -767,7 +777,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               className="w-16 h-16 rounded-full mx-auto flex items-center justify-center mb-6"
               style={{
                 backgroundColor: palette.badgeBg,
-                color: palette.primary,
+                color: palette.primaryText,
               }}
             >
               <AlertTriangle className="w-8 h-8" />
@@ -776,10 +786,10 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               className="text-3xl font-extrabold mb-3"
               style={{ color: palette.text, ...serifHeading }}
             >
-              Article Not Found
+              {articleError ? 'Article could not be loaded' : 'Article Not Found'}
             </h1>
             <p className="text-sm leading-relaxed mb-8" style={{ color: palette.textMuted }}>
-              The article you are looking for may have been unpublished, removed, or the link has changed.
+              {articleError ? 'Please refresh to try again.' : 'The article may have been unpublished or its link may have changed.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3">
               <button
@@ -814,7 +824,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               style={{
                 borderColor: palette.border,
                 backgroundColor: palette.surface,
-                color: palette.primary,
+                color: palette.primaryText,
               }}
             >
               <ArrowLeft className="w-4 h-4 transition-transform group-hover:-translate-x-1" />
@@ -903,7 +913,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                 className="w-12 h-12 rounded-full flex items-center justify-center font-bold text-lg flex-shrink-0"
                 style={{
                   backgroundColor: palette.badgeBg,
-                  color: palette.primary,
+                  color: palette.primaryText,
                   border: `1px solid ${palette.border}`,
                 }}
               >
@@ -927,7 +937,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                 maxHeight: '520px',
               }}
             >
-              <img
+              <img width={1200} height={675} decoding="async"
                 src={getArticleImage(currentArticle)}
                 alt={currentArticle.title}
                 className="w-full h-[320px] sm:h-[420px] md:h-[480px] object-cover"
@@ -956,7 +966,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                 <div className="flex items-center gap-2.5 mb-4">
                   <div
                     className="p-1.5 rounded-lg"
-                    style={{ backgroundColor: palette.badgeBg, color: palette.primary }}
+                    style={{ backgroundColor: palette.badgeBg, color: palette.primaryText }}
                   >
                     <Award className="w-5 h-5" />
                   </div>
@@ -972,7 +982,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                     <li key={i} className="flex items-start gap-3 text-sm sm:text-base leading-relaxed">
                       <CheckCircle2
                         className="w-5 h-5 mt-0.5 flex-shrink-0"
-                        style={{ color: palette.primary }}
+                        style={{ color: palette.primaryText }}
                       />
                       <span style={{ color: palette.text }}>{takeaway}</span>
                     </li>
@@ -1008,12 +1018,12 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                         color: palette.text,
                       }}
                     >
-                      <Quote className="w-7 h-7 mb-2 opacity-30" style={{ color: palette.primary }} />
+                      <Quote className="w-7 h-7 mb-2 opacity-30" style={{ color: palette.primaryText }} />
                       <p className="text-lg sm:text-xl font-medium leading-relaxed mb-3">
                         "{textContent}"
                       </p>
                       {(section.quotee || section.author) && (
-                        <cite className="not-italic text-xs sm:text-sm font-bold uppercase tracking-wider block" style={{ color: palette.primary }}>
+                        <cite className="not-italic text-xs sm:text-sm font-bold uppercase tracking-wider block" style={{ color: palette.primaryText }}>
                           — {section.quotee || section.author}
                         </cite>
                       )}
@@ -1031,7 +1041,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                         color: palette.text,
                       }}
                     >
-                      <Sparkles className="w-6 h-6 flex-shrink-0 mt-0.5" style={{ color: palette.primary }} />
+                      <Sparkles className="w-6 h-6 flex-shrink-0 mt-0.5" style={{ color: palette.primaryText }} />
                       <p className="text-sm sm:text-base font-semibold leading-relaxed">
                         {textContent}
                       </p>
@@ -1087,7 +1097,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                   style={{
                     borderColor: palette.border,
                     backgroundColor: palette.surface,
-                    color: palette.primary,
+                    color: palette.primaryText,
                   }}
                 >
                   ← Back to All Articles
@@ -1111,7 +1121,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
             <section className="mt-20 pt-12 border-t" style={{ borderColor: palette.border }}>
               <div className="flex items-center justify-between mb-8">
                 <div>
-                  <span className="text-xs font-bold uppercase tracking-widest" style={{ color: palette.primary }}>
+                  <span className="text-xs font-bold uppercase tracking-widest" style={{ color: palette.primaryText }}>
                     Keep Learning
                   </span>
                   <h3
@@ -1124,7 +1134,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                 <button
                   onClick={backToBlogs}
                   className="text-xs sm:text-sm font-bold hover:underline cursor-pointer flex items-center gap-1"
-                  style={{ color: palette.primary }}
+                  style={{ color: palette.primaryText }}
                 >
                   <span>View all</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -1153,7 +1163,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                   >
                     <div>
                       <div className="relative rounded-xl overflow-hidden aspect-[16/10] mb-3">
-                        <img
+                        <img width={1200} height={675} decoding="async"
                           src={getArticleImage(rel)}
                           alt={rel.title}
                           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
@@ -1161,7 +1171,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                           loading="lazy"
                         />
                       </div>
-                      <span className="text-[11px] font-bold uppercase tracking-wider block mb-1" style={{ color: palette.primary }}>
+                      <span className="text-[11px] font-bold uppercase tracking-wider block mb-1" style={{ color: palette.primaryText }}>
                         {rel.category} • {rel.readTime}
                       </span>
                       <h4
@@ -1174,7 +1184,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
 
                     <div className="mt-4 pt-3 border-t flex items-center justify-between text-xs" style={{ borderColor: palette.border }}>
                       <span style={{ color: palette.textSubtle }}>{getArticleDate(rel)}</span>
-                      <span className="font-bold flex items-center gap-1" style={{ color: palette.primary }}>
+                      <span className="font-bold flex items-center gap-1" style={{ color: palette.primaryText }}>
                         Read <ArrowRight className="w-3 h-3 transition-transform group-hover:translate-x-1" />
                       </span>
                     </div>
@@ -1218,7 +1228,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               }}
             >
               Experience worth sharing.{' '}
-              <span style={{ color: palette.primary }}>Knowledge worth passing on.</span>
+              <span style={{ color: palette.primaryText }}>Knowledge worth passing on.</span>
             </h1>
 
             {/* Supporting Text */}
@@ -1322,7 +1332,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                   onMouseEnter={() => setIsHoveringImage(true)}
                   onMouseLeave={() => setIsHoveringImage(false)}
                 >
-                  <img
+                  <img width={1200} height={675} decoding="async"
                     src={getArticleImage(featuredArticle)}
                     alt={featuredArticle.title}
                     className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-[1.04]"
@@ -1342,7 +1352,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                       className="px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider backdrop-blur-md shadow-md"
                       style={{
                         backgroundColor: isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(18, 13, 14, 0.90)',
-                        color: palette.primary,
+                        color: palette.primaryText,
                         border: `1px solid ${palette.border}`,
                       }}
                     >
@@ -1407,7 +1417,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
 
                     <div
                       className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold group-hover:underline"
-                      style={{ color: palette.primary }}
+                      style={{ color: palette.primaryText }}
                     >
                       <span>Read Article</span>
                       <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-1" />
@@ -1434,7 +1444,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               <button
                 onClick={() => setSearchQuery('')}
                 className="text-xs font-semibold hover:underline cursor-pointer"
-                style={{ color: palette.primary }}
+                style={{ color: palette.primaryText }}
               >
                 Clear Search Filter
               </button>
@@ -1478,7 +1488,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                       onMouseEnter={() => setIsHoveringImage(true)}
                       onMouseLeave={() => setIsHoveringImage(false)}
                     >
-                      <img
+                      <img width={1200} height={675} decoding="async"
                         src={getArticleImage(article)}
                         alt={article.title}
                         className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
@@ -1490,7 +1500,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                           className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider backdrop-blur-md shadow-sm"
                           style={{
                             backgroundColor: isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(28, 20, 21, 0.92)',
-                            color: palette.primary,
+                            color: palette.primaryText,
                             border: `1px solid ${palette.border}`,
                           }}
                         >
@@ -1544,7 +1554,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                     <span style={{ color: palette.textSubtle }}>{getAuthorRole(article).split('&')[0]}</span>
                     <span
                       className="flex items-center gap-1 transition-colors group-hover:underline"
-                      style={{ color: palette.primary }}
+                      style={{ color: palette.primaryText }}
                     >
                       Read Article
                       <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-1" />
@@ -1566,19 +1576,20 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                 className="w-16 h-16 rounded-full mx-auto flex items-center justify-center mb-4"
                 style={{
                   backgroundColor: palette.badgeBg,
-                  color: palette.primary,
+                  color: palette.primaryText,
                 }}
               >
                 <Search className="w-7 h-7" />
               </div>
               <h4 className="text-xl font-bold mb-2" style={{ color: palette.text, ...serifHeading }}>
-                No insights found
+                {loadingDb ? 'Loading articles…' : listError ? 'Articles could not be loaded' : dbArticles.length ? 'No insights found' : 'No articles have been published yet'}
               </h4>
               <p className="text-sm max-w-md mx-auto mb-6" style={{ color: palette.textMuted }}>
-                Try another keyword or explore a different category.
+                {listError ? 'Please try again.' : dbArticles.length ? 'Try another keyword or explore a different category.' : ''}
               </p>
               <button
                 onClick={() => {
+                  if (listError) void fetchDbArticles();
                   setSearchQuery('');
                   setActiveCategory('All');
                 }}
@@ -1589,7 +1600,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                   color: '#FFFFFF',
                 }}
               >
-                Reset All Filters
+                {listError ? 'Retry' : 'Reset All Filters'}
               </button>
             </div>
           )}
@@ -1606,7 +1617,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                   style={{
                     borderColor: palette.borderHover,
                     backgroundColor: palette.surface,
-                    color: palette.primary,
+                    color: palette.primaryText,
                   }}
                 >
                   Load More Articles ({filteredArticles.length - visibleCount} remaining)
@@ -1635,7 +1646,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               style={{
                 borderColor: palette.border,
                 backgroundColor: palette.surface,
-                color: palette.primary,
+                color: palette.primaryText,
               }}
             >
               <ArrowLeft className="w-4 h-4" />
