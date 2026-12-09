@@ -1,3 +1,4 @@
+import { ModalSurface } from './ModalSurface';
 import { startVisibleInterval } from '../lib/polling'; // egress-safe polling (skips hidden tabs)
 import React, { useState } from 'react';
 import { X, ShieldCheck, FileText, Send, Sparkles, AlertCircle, Clock, CheckCircle2 } from 'lucide-react';
@@ -120,18 +121,23 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
       return;
     }
 
+    // AUTH-003: the request belongs to the signed-in account; no invented id, name or e-mail.
+    const clientEmail = String(clientProfile?.email || '').toLowerCase().trim();
+    if (!clientEmail || !expert.id) {
+      setErrorMessage('Please sign in again before requesting a project review. Nothing was charged.');
+      return;
+    }
+    const clientId = clientProfile?.id || clientEmail;
+    const clientName = clientProfile?.name || '';
+
     setIsSubmitting(true);
 
     try {
-      const clientId = clientProfile?.id || `cli-${Date.now()}`;
-      const clientName = clientProfile?.name || 'Enterprise Client';
-      const clientEmail = (clientProfile?.email || 'client@example.com').toLowerCase().trim();
-
       const result = await mongoDB.requestProjectReview({
         clientId,
         clientName,
         clientEmail,
-        expertId: expert.id || 'exp-1',
+        expertId: expert.id,
         expertName: expert.name || 'Expert',
         expertEmail: (expert.email || '').toLowerCase().trim(),
         expectedScope,
@@ -151,7 +157,7 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
           recipientId: expert.email || expert.name,
           type: 'booking',
           title: 'New Dedicated Project Review Request!',
-          message: `${clientName} requested a Dedicated Project Review (${reviewType}) for ₹${expertCharge.toLocaleString('en-IN')}.`,
+          message: `${clientName || clientEmail} requested a Dedicated Project Review (${reviewType}) for ₹${expertCharge.toLocaleString('en-IN')}.`,
           actionLink: 'expert'
         });
 
@@ -168,7 +174,7 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
           target: 'admin',
           type: 'booking',
           title: 'New Project Review Request',
-          message: `${clientName} requested Project Review from ${expert.name} (Total: ₹${totalAmount.toLocaleString('en-IN')}, Platform Fee: ₹${platformFee.toLocaleString('en-IN')}). Escrow funded.`,
+          message: `${clientName || clientEmail} requested Project Review from ${expert.name} (Total: ₹${totalAmount.toLocaleString('en-IN')}, Platform Fee: ₹${platformFee.toLocaleString('en-IN')}). Escrow funded.`,
           actionLink: 'owner'
         });
 
@@ -185,7 +191,7 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn overflow-y-auto">
+    <ModalSurface onDismiss={onClose} aria-label="Request a project review" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn overflow-y-auto">
       <div
         className={`w-full max-w-xl rounded-2xl border shadow-2xl overflow-hidden transition-all duration-300 max-h-[90vh] flex flex-col my-auto ${
           isLight
@@ -399,6 +405,6 @@ export const ProjectReviewRequestModal: React.FC<ProjectReviewRequestModalProps>
           </div>
         </form>
       </div>
-    </div>
+    </ModalSurface>
   );
 };

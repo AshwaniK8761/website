@@ -21,11 +21,22 @@ const appPromise = import('../server.js')
     return null;
   });
 
+// Names (never values) of the settings the API cannot start without. Shown ONLY on /api/health so
+// the owner can see at a glance which Vercel environment variable is missing (QA ALL-001).
+function missingSettings() {
+  const missing = [];
+  if (!process.env.SUPABASE_URL && !process.env.VITE_SUPABASE_URL) missing.push('SUPABASE_URL');
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  return missing;
+}
+
 export default async function handler(req, res) {
   const app = await appPromise;
   if (app) return app(req, res);
 
-  console.error('[startup] request refused, API not started:', startupError && startupError.message);
+  const missing = missingSettings();
+  console.error('[startup] request refused, API not started:', startupError && startupError.message, missing.length ? `(missing: ${missing.join(', ')})` : '');
+  const isHealth = String(req.url || '').split('?')[0].replace(/\/$/, '') === '/api/health';
   res.statusCode = 503;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
@@ -33,6 +44,7 @@ export default async function handler(req, res) {
   res.end(JSON.stringify({
     success: false,
     error: 'The service is temporarily unavailable. Please try again in a few minutes.',
-    code: 'SERVER_NOT_CONFIGURED'
+    code: 'SERVER_NOT_CONFIGURED',
+    ...(isHealth ? { missing_settings: missing, hint: missing.length ? 'Add these in Vercel → Settings → Environment Variables (Production), then redeploy.' : 'See the function logs for the start-up error.' } : {})
   }));
 }

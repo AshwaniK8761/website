@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import { register, auth, j, SB } from './lib.mjs';
+
+const expert = await register('expert', { name: 'Document QA' });
+const headers = auth(expert.token);
+const doc = { expertId: expert.id, docType: 'executive_cv', mimeType: 'application/pdf', size: 5 * 1024 * 1024 };
+const { b: ticket, s: status } = await j('POST', '/api/expert-documents/prepare', doc, headers);
+assert.equal(status, 200, ticket.error);
+assert.equal(new URL(ticket.signedUrl).origin, SB);
+const bytes = Buffer.alloc(doc.size);
+bytes.write('%PDF-1.4');
+const upload = await fetch(ticket.signedUrl, {method:'PUT',headers:{'Content-Type':'application/pdf'},body:bytes});
+assert.equal(upload.status, 200);
+const save = await j('POST', '/api/expert-documents/sync-record', {...doc, filePath:ticket.path, file_name:'QA.pdf'}, headers);
+assert.equal(save.s, 200, save.b.error);
+assert.equal(save.b.document.file_size, doc.size);
+assert.equal(save.b.document.status, 'pending');
+const removed = await j('POST', '/api/expert-documents/delete', {...doc,filePath:ticket.path},headers);
+assert.equal(removed.b.success,true,removed.b.error);
+console.log('PASS signed 5 MiB PDF, server verification, persisted size and owner deletion');

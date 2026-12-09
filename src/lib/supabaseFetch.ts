@@ -152,7 +152,7 @@ export const supabaseFetch: typeof fetch = async (input, init) => {
   //    Auth token refresh is allowed through so the session is not lost.
   if (isSupabaseUnavailable() && !url.pathname.startsWith('/auth/')) {
     return new Response(
-      JSON.stringify({ message: `Supabase temporarily unavailable: ${breakerReason}`, code: 'SERVICE_UNAVAILABLE' }),
+      JSON.stringify({ message: 'The service is temporarily unavailable. Please try again in a few minutes.', reason: breakerReason, code: 'SERVICE_UNAVAILABLE' }),
       { status: 503, headers: { 'Content-Type': 'application/json' } }
     );
   }
@@ -160,7 +160,7 @@ export const supabaseFetch: typeof fetch = async (input, init) => {
   // 2) Per-minute request cap (egress safety net). See checkRateCap below.
   if (!checkRateCap(method, url)) {
     return new Response(
-      JSON.stringify({ message: 'Too many identical reads from this tab in the last minute (egress guard)', code: 'EGRESS_GUARD' }),
+      JSON.stringify({ message: 'Too many requests from this tab. Please wait a minute and try again.', code: 'EGRESS_GUARD' }),
       { status: 429, headers: { 'Content-Type': 'application/json' } }
     );
   }

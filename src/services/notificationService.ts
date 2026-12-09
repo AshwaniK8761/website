@@ -3,76 +3,8 @@ import { AppNotification, NotificationTarget, NotificationType, NotificationChan
 const STORAGE_KEY = 'app_platform_notifications';
 export const NOTIFICATION_EVENT_NAME = 'app_platform_notification_event';
 
-const INITIAL_NOTIFICATIONS: AppNotification[] = [
-  {
-    id: 'notif-1',
-    senderId: 'admin',
-    target: 'all',
-    audienceType: 'all',
-    recipientType: 'all',
-    type: 'announcement',
-    title: 'Welcome to Mentora!',
-    message: 'Connect with India\'s elite retired CXO leaders, IAS officers & executive advisors.',
-    timestamp: 'Just now',
-    createdAt: '2026-09-01T08:00:00.000Z',
-    read: false,
-    status: 'delivered',
-    actionLink: 'landing',
-    channel: 'in_app',
-    channels: ['in_app', 'email', 'push']
-  },
-  {
-    id: 'notif-2',
-    senderId: 'admin',
-    target: 'expert',
-    audienceType: 'expert',
-    recipientType: 'expert',
-    type: 'verification',
-    title: 'Document Audit Queue Active',
-    message: 'Admin Governance Desk is reviewing uploaded work certificates & relieving letters.',
-    timestamp: '10 mins ago',
-    createdAt: '2026-09-01T08:10:00.000Z',
-    read: false,
-    status: 'delivered',
-    actionLink: 'expert',
-    channel: 'in_app',
-    channels: ['in_app', 'email', 'push']
-  },
-  {
-    id: 'notif-3',
-    senderId: 'admin',
-    target: 'client',
-    audienceType: 'client',
-    recipientType: 'client',
-    type: 'booking',
-    title: 'Advisory Consultation Slots Available',
-    message: 'Expert JK & Sunita Rao have opened morning and evening slots for virtual teleconsults.',
-    timestamp: '25 mins ago',
-    createdAt: '2026-09-01T08:20:00.000Z',
-    read: false,
-    status: 'delivered',
-    actionLink: 'client',
-    channel: 'in_app',
-    channels: ['in_app', 'email', 'push']
-  },
-  {
-    id: 'notif-4',
-    senderId: 'admin',
-    target: 'admin',
-    audienceType: 'admin',
-    recipientType: 'admin',
-    type: 'review',
-    title: 'Review Moderation Desk Ready',
-    message: 'Audit new consultation feedback and approve featured testimonials for the main homepage.',
-    timestamp: '1 hour ago',
-    createdAt: '2026-09-01T08:30:00.000Z',
-    read: false,
-    status: 'delivered',
-    actionLink: 'owner',
-    channel: 'in_app',
-    channels: ['in_app', 'email', 'push']
-  }
-];
+// No sample notifications: visitors only see real ones from the server (QA: placeholder identities).
+const INITIAL_NOTIFICATIONS: AppNotification[] = [];
 
 let isFetching = false;
 const lastSyncAt: Record<string, number> = {};

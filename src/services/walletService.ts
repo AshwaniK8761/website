@@ -69,21 +69,9 @@ export async function fetchWalletBalance(
         return { balance, transactions };
       }
 
-      // No server-side history yet → one-time migration of a legacy local balance.
-      const legacy = typeof localFallback === 'number' && localFallback > 0 ? localFallback : 0;
-      if (legacy > 0) {
-        const migrated = await recordWalletTransaction({
-          userId: cleanId || cleanEmail,
-          userEmail: cleanEmail || cleanId,
-          userRole: 'client',
-          amount: legacy,
-          type: 'CREDIT',
-          description: 'Opening Balance (Migrated from Previous Session)'
-        });
-        if (migrated.success) {
-          return { balance: migrated.newBalance, transactions: migrated.transaction ? [migrated.transaction] : [] };
-        }
-      }
+      // Part C-1: the server ledger is the only balance. A number kept in this browser is never turned
+      // into a credit (the old "opening balance" migration let any browser create money).
+      cacheBalanceLocally(cleanEmail, balance);
       return { balance, transactions };
     }
     console.error('[WALLET] balance request failed:', json?.error || `HTTP ${res.status}`);

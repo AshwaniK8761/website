@@ -385,6 +385,8 @@ class NotificationEngine {
   private logs: NotificationLog[] = [];
   private scheduled: ScheduledNotification[] = [];
   private configLoad: Promise<boolean> | null = null;
+  /** true once the server stores one row per rule (migration 10); then rules are saved one at a time. */
+  private rulesPerRow = false;
 
   constructor() {
     void this.ensureConfig();
@@ -394,12 +396,23 @@ class NotificationEngine {
   public ensureConfig(): Promise<boolean> {
     if (typeof window === 'undefined') return Promise.resolve(false);
     // signed-out visitors use the built-in defaults (the endpoint needs a session: no 401 noise)
-    if (!getSessionToken() && !localStorage.getItem('admin_session_token')) return Promise.resolve(false);
+    // (B2-11: only the token the API wrapper actually sends counts; an admin_session_token alone made a 401)
+    const token = getSessionToken();
+    if (!token) return Promise.resolve(false);
     if (!this.configLoad) {
-      this.configLoad = fetch('/api/notification-config').then(async (r) => {
+      // The engine is created at import time, before main.tsx installs the fetch wrapper that adds the
+      // session header, so the header is set here explicitly (it was a 401 on every page load).
+      this.configLoad = fetch('/api/notification-config', { headers: { Authorization: `Bearer ${token}` } }).then(async (r) => {
         if (!r.ok) throw new Error(String(r.status));
         const d = await r.json();
-        if (Array.isArray(d.rules)) this.rules = d.rules;
+        this.rulesPerRow = d.rulesPerRow === true;
+        if (Array.isArray(d.rules)) {
+          // ADM-003: server rules win; built-in defaults the server does not have yet are kept (version 0 = new)
+          const byId = new Map((d.rules as NotificationRule[]).map((r) => [r.id, r]));
+          const merged = DEFAULT_RULES.map((r) => byId.get(r.id) || { ...r, version: 0 });
+          for (const r of d.rules as NotificationRule[]) if (!DEFAULT_RULES.some((x) => x.id === r.id)) merged.push(r);
+          this.rules = merged;
+        }
         if (Array.isArray(d.templates)) this.templates = d.templates;
         if (d.settings && typeof d.settings === 'object') this.settings = { ...DEFAULT_SETTINGS, ...d.settings };
         this.dispatchUpdate();
@@ -477,14 +490,49 @@ class NotificationEngine {
     return this.rules;
   }
 
-  public updateRule(ruleId: string, updates: Partial<NotificationRule>): void {
-    this.rules = this.rules.map(r => r.id === ruleId ? { ...r, ...updates } : r);
-    void this.saveConfig({ rules: this.rules });
+  public updateRule(ruleId: string, updates: Partial<NotificationRule>): Promise<boolean> {
+    const before = this.rules.find(r => r.id === ruleId);
+    this.rules = this.rules.map(r => r.id === ruleId ? { ...r, ...updates, version: before?.version } : r);
+    return this.saveRule(ruleId);
   }
 
-  public toggleRule(ruleId: string): void {
+  public toggleRule(ruleId: string): Promise<boolean> {
     this.rules = this.rules.map(r => r.id === ruleId ? { ...r, enabled: !r.enabled } : r);
-    void this.saveConfig({ rules: this.rules });
+    return this.saveRule(ruleId);
+  }
+
+  /** ADM-003: saves ONE rule with the version it was edited from. If another admin saved it in
+   *  between, the server answers 409 with its copy: that copy is shown and the admin is told. */
+  private async saveRule(ruleId: string): Promise<boolean> {
+    const rule = this.rules.find(r => r.id === ruleId);
+    if (!rule) return false;
+    if (!this.rulesPerRow) return this.saveConfig({ rules: this.rules.map(({ version: _v, ...r }) => r as NotificationRule) });
+    this.dispatchUpdate();
+    const { version, ...body } = rule;
+    try {
+      const r = await fetch(`/api/admin/notification-rules/${encodeURIComponent(ruleId)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rule: body, expectedVersion: version || 0, position: this.rules.findIndex(x => x.id === ruleId) })
+      });
+      const d = await r.json().catch(() => ({} as any));
+      if (r.ok && d.rule) {
+        this.rules = this.rules.map(x => x.id === ruleId ? d.rule : x);
+        this.dispatchUpdate();
+        return true;
+      }
+      if (r.status === 409 && d.current) {
+        this.rules = this.rules.map(x => x.id === ruleId ? d.current : x);
+        this.dispatchUpdate();
+        alert(d.error || 'Another admin changed this rule. The latest version has been loaded; please make your change again.');
+        return false;
+      }
+      alert(`Could not save this rule: ${d.error || r.status}`);
+    } catch {
+      alert('Could not save this rule. Check your connection and try again.');
+    }
+    this.configLoad = null; // show what the server really has
+    await this.ensureConfig();
+    return false;
   }
 
   // --- Templates ---

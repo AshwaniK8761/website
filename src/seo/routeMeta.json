@@ -1,0 +1,69 @@
+{
+  "_note": "QA SEO-002/005 + BLOG-001: ONE list of public page titles, descriptions and canonical paths. Used by the app (setPageMeta) and by scripts/build-seo.mjs (pre-rendered <head>). legalUpdated must equal UPDATED in src/components/LegalPage.tsx.",
+  "legalUpdated": "2026-12-08",
+  "pages": {
+    "landing": {
+      "path": "/",
+      "title": "",
+      "description": "Mentora connects veteran senior executives, board leaders and industry experts with ambitious enterprises for one-hour advisory sessions and dedicated project reviews."
+    },
+    "about": {
+      "path": "/about",
+      "title": "About us",
+      "description": "Why Mentora exists: putting India's experienced senior professionals back to work as advisors to growing enterprises."
+    },
+    "blogs": {
+      "path": "/blogs",
+      "title": "Insights & Articles",
+      "description": "Articles and insights from Mentora's senior advisors on finance, compliance, leadership, operations and more."
+    },
+    "privacy": {
+      "path": "/privacy",
+      "title": "Privacy Policy",
+      "description": "What personal data Mentora collects, why it is used, who can see it, how long it is kept, your rights and how to raise a grievance.",
+      "legal": true
+    },
+    "terms": {
+      "path": "/terms",
+      "title": "Terms of Service",
+      "description": "The rules for using Mentora: the service, accounts, bookings and payments, code of conduct and liability.",
+      "legal": true
+    },
+    "refund-policy": {
+      "path": "/refund-policy",
+      "title": "Refund & Cancellation Policy",
+      "description": "How cancelling a Mentora session works, what happens with missed or unsatisfactory sessions and project reviews, and refund timelines.",
+      "legal": true
+    },
+    "contact": {
+      "path": "/contact",
+      "title": "Contact Us",
+      "description": "How to reach Mentora customer support and the Grievance Officer."
+    },
+    "not-found": {
+      "path": "/404",
+      "title": "Page not found",
+      "noindex": true
+    },
+    "login": {
+      "path": "/login",
+      "title": "Sign in",
+      "noindex": true
+    },
+    "client": {
+      "path": "/client",
+      "title": "Client portal",
+      "noindex": true
+    },
+    "expert": {
+      "path": "/expert",
+      "title": "Expert portal",
+      "noindex": true
+    },
+    "owner": {
+      "path": "/admin",
+      "title": "Admin",
+      "noindex": true
+    }
+  }
+}

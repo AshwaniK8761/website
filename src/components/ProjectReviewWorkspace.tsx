@@ -1,5 +1,6 @@
 import { startVisibleInterval } from '../lib/polling'; // egress-safe polling (skips hidden tabs)
 import React, { useState, useEffect, useRef } from 'react';
+import { ModalSurface } from './ModalSurface';
 import {
   X, ShieldCheck, FileText, Send, Calendar, Clock, Video, CheckCircle2,
   AlertCircle, ExternalLink, Download, Upload, MessageSquare, History,
@@ -444,7 +445,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
   }
 
   return (
-    <div id="project-review-workspace-root" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md animate-fadeIn">
+    <ModalSurface onDismiss={onClose} aria-label="Project review workspace" id="project-review-workspace-root" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md animate-fadeIn">
       <div
         className={`w-full max-w-5xl h-[92vh] flex flex-col rounded-3xl border shadow-2xl overflow-hidden transition-all duration-300 ${
           isLight
@@ -482,7 +483,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
             >
               <RefreshCw size={16} />
             </button>
-            <button
+            <button aria-label="Close"
               onClick={onClose}
               className={`p-2 rounded-xl border transition-all cursor-pointer ${
                 isLight ? 'border-slate-200 hover:bg-slate-100 text-slate-500' : 'border-white/10 hover:bg-white/5 text-slate-400 hover:text-white'
@@ -1294,14 +1295,14 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
 
               {/* Expert Google Meet Link Modal */}
               {activeMeetModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+                <ModalSurface onDismiss={() => setActiveMeetModal(null)} aria-label="Meeting link" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
                   <div className="w-full max-w-lg p-6 rounded-2xl border border-white/10 bg-[#0B111A] text-white space-y-4">
                     <div className="flex items-center justify-between border-b border-white/10 pb-3">
                       <h4 className="font-bold text-sm flex items-center gap-2">
                         <Video size={16} className="text-amber-400" />
                         Send Google Meet Link (Meeting #{activeMeetModal.meetingNumber})
                       </h4>
-                      <button onClick={() => setActiveMeetModal(null)} className="text-slate-400 hover:text-white">
+                      <button aria-label="Close" onClick={() => setActiveMeetModal(null)} className="text-slate-400 hover:text-white">
                         <X size={16} />
                       </button>
                     </div>
@@ -1348,7 +1349,7 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
                       </div>
                     </form>
                   </div>
-                </div>
+                </ModalSurface>
               )}
             </div>
           )}
@@ -1594,6 +1595,6 @@ export const ProjectReviewWorkspace: React.FC<ProjectReviewWorkspaceProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </ModalSurface>
   );
 };

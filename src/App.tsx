@@ -1,3 +1,4 @@
+import { ModalSurface } from './components/ModalSurface';
 import React, { useState, useRef, useEffect, useMemo, Suspense, lazy } from "react";
 import { ExpertAvailability } from "./types";
 import {
@@ -12,10 +13,15 @@ import {
 // canvas-confetti loads on the first celebration only (not part of the first download)
 const confetti = (o: Record<string, unknown>) => { import("canvas-confetti").then((m) => m.default(o)).catch(() => {}); };
 
-import { supabase } from "./supabaseClient";
+import { getSupabase, hasStoredSupabaseSession } from "./supabaseClient";
+import ROUTE_META from "./seo/routeMeta.json";
+import { organizationLd, breadcrumbLd } from "./seo/structuredData.js";
 import { sendRealtimeBroadcast } from "./lib/realtimeBroadcast";
 import { clearSessionToken } from "./lib/apiAuth";
-import { mongoDB, ExpertDoc, ExpertDocumentsRecord, ExpertDocumentItem, getDocFile } from "./mongoDBService";
+import { useServiceDown, isServiceDown } from "./lib/serviceStatus";
+import { setPageMeta } from "./lib/pageMeta";
+import { SITE_URL, SITE_NAME } from "./config/site";
+import { mongoDB, ExpertDoc, ExpertDocumentsRecord, ExpertDocumentItem, getDocFile, sortSlots } from "./mongoDBService";
 import type { DocumentViewerItem } from "./components/DocumentViewerModal";
 import {
   ExpertDocType,
@@ -30,7 +36,6 @@ import {
   deleteExpertDocument,
   getDocumentSignedUrl
 } from "./services/expertDocumentsService";
-import { processRazorpayPayment } from "./services/razorpayService";
 import { MetalButton } from "./components/ui/metal-button";
 import { NotificationCenter } from "./components/NotificationCenter";
 import { PasswordResetPanel, ChangePasswordForm } from "./components/PasswordResetPanel";
@@ -53,6 +58,8 @@ const DocumentViewerModal = lazyNamed(() => import("./components/DocumentViewerM
 const ExpertAvailabilityManager = lazyNamed(() => import("./components/ExpertAvailabilityManager"), "ExpertAvailabilityManager");
 const ProjectReviewRequestModal = lazyNamed(() => import("./components/ProjectReviewRequestModal"), "ProjectReviewRequestModal");
 const ProjectReviewWorkspace = lazyNamed(() => import("./components/ProjectReviewWorkspace"), "ProjectReviewWorkspace");
+const LegalPage = lazy(() => import("./components/LegalPage"));
+type LegalDoc = "privacy" | "terms" | "refund-policy" | "contact" | "not-found";
 const AdminGovernancePortal = lazy(() => import("./components/AdminGovernancePortal").then((m) => ({ default: m.AdminGovernancePortal })));
 const MentoraAboutPage = lazy(() => import("./components/MentoraAboutPage").then((m) => ({ default: m.MentoraAboutPage })));
 const FeatureAccordionShowcase = lazyNamed(() => import("./components/FeatureAccordionShowcase"), "FeatureAccordionShowcase");
@@ -66,10 +73,10 @@ import { PremiumNavigationDock, NavItemConfig } from "./components/PremiumNaviga
 import { fetchExpertDynamicStats } from "./services/reviewService";
 import { FlowWallpaper } from "./components/FlowWallpaper";
 import { ExpertBackgroundVideo } from "./components/ExpertBackgroundVideo";
-import { motion } from "framer-motion";
+import { m as motion } from "framer-motion"; // B2-10: light `m` component; features via LazyMotion
+import { initialsAvatar } from "./lib/avatar";
 import { GlobalButtonMagnification } from "./components/GlobalButtonMagnification";
 import {
-  createConsultationBooking,
   fetchClientBookings,
   fetchExpertBookings,
   fetchAllBookingsForAdmin,
@@ -151,27 +158,18 @@ const T = {
   gradientCard: "linear-gradient(145deg, rgba(17, 26, 39, 0.9) 0%, rgba(11, 17, 26, 0.95) 100%)",
 };
 
-export const display = { fontFamily: "'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif", fontWeight: 700 };
-export const body = { fontFamily: "'Inter', system-ui, -apple-system, sans-serif" };
+export const display = { fontFamily: "'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif", fontWeight: 700 };
+export const body = { fontFamily: "'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif" };
 
-const DEFAULT_AVATARS: Record<string, string> = {
-  "exp-1": "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=300&auto=format&fit=crop&q=80",
-  "exp-2": "https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=300&auto=format&fit=crop&q=80",
-  "exp-3": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80",
-  "exp-4": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80",
-  "exp-5": "https://images.unsplash.com/photo-1580894732413-80c749a0a033?w=300&auto=format&fit=crop&q=80",
-  "exp-6": "https://images.unsplash.com/photo-1560250097-0b93528c311a?w=300&auto=format&fit=crop&q=80",
-};
-
+// AUTH-003: no stock photo of a stranger for an expert without a photo; an initials badge instead.
 function getExpertPhoto(exp: any): string {
   if (exp?.img && typeof exp.img === "string" && exp.img.trim().length > 10) return exp.img.trim();
-  if (exp?.id && DEFAULT_AVATARS[exp.id]) return DEFAULT_AVATARS[exp.id];
-  return "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=300&auto=format&fit=crop&q=80";
+  return initialsAvatar(exp?.name);
 }
 
 function handleImgError(e: React.SyntheticEvent<HTMLImageElement, Event>) {
   e.currentTarget.onerror = null;
-  e.currentTarget.src = "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=300&auto=format&fit=crop&q=80";
+  e.currentTarget.src = initialsAvatar(e.currentTarget.alt);
 }
 
 export function sanitizeBookings(items: any[]): any[] {
@@ -197,94 +195,6 @@ export function sanitizeBookings(items: any[]): any[] {
 }
 
 const INITIAL_UPCOMING_CLIENT: any[] = [];
-
-const INITIAL_REQUESTS_EXPERT = [
-  { id: "req-1", client: "Northwind Retail Pvt Ltd", topic: "Inventory cost audit", when: "Fri, 2:00 PM", type: "Project" },
-  { id: "req-2", client: "Rohan Bhatia", topic: "Career mentorship, 1 hour", when: "Sat, 10:00 AM", type: "Hourly" },
-];
-
-const EARNINGS_TREND = [
-  { week: "W1", amount: 4200 }, { week: "W2", amount: 5100 }, { week: "W3", amount: 4700 }, { week: "W4", amount: 6300 },
-];
-
-const REVIEWS = [
-  { from: "Priya S.", note: "Explained our tax exposure clearly, no jargon. Booked her again the same week.", stars: 5 },
-  { from: "Northwind Retail", note: "Brought thirty years of shop-floor sense to a problem our own team was stuck on.", stars: 5 },
-];
-
-const REVENUE_STREAMS = [
-  { name: "Platform Rate Markup", value: 412000 },
-  { name: "Subscriptions (₹499/₹999)", value: 186000 },
-  { name: "Corporate Partnerships", value: 265000 },
-  { name: "Digital Training Upsell", value: 74000 },
-  { name: "Sponsored Listings", value: 38000 },
-];
-
-const GROWTH = [
-  { month: "Mar", professionals: 320, clients: 540 },
-  { month: "Apr", professionals: 410, clients: 690 },
-  { month: "May", professionals: 505, clients: 890 },
-  { month: "Jun", professionals: 640, clients: 1120 },
-  { month: "Jul", professionals: 790, clients: 1430 },
-  { month: "Aug", professionals: 980, clients: 1810 },
-];
-
-const INITIAL_PENDING_VERIFICATION = [
-  { 
-    id: "ver-1", 
-    name: "Deepak Nair", 
-    field: "Civil Engineering", 
-    years: 33, 
-    applied: "2 days ago",
-    company: "L&T Infrastructure Construction",
-    role: "Chief Project Engineer",
-    documents: {
-      expCert: "LT_Construction_Experience_33yrs.pdf",
-      offerLetter: "LT_Relieving_Letter_Offer.pdf",
-      resume: "Deepak_Nair_Civil_CV.pdf"
-    }
-  },
-  { 
-    id: "ver-2", 
-    name: "Lakshmi Pillai", 
-    field: "Banking & Credit", 
-    years: 30, 
-    applied: "3 days ago",
-    company: "State Bank of India (SBI)",
-    role: "Chief General Manager Credit",
-    documents: {
-      expCert: "SBI_Service_Certificate_30yrs.pdf",
-      offerLetter: "SBI_Executive_Appointment.pdf",
-      resume: "Lakshmi_Pillai_Banking_CV.pdf"
-    }
-  },
-  { 
-    id: "ver-3", 
-    name: "George Thomas", 
-    field: "Textile Manufacturing", 
-    years: 26, 
-    applied: "5 days ago",
-    company: "Arvind Mills Ltd",
-    role: "VP Plant Operations",
-    documents: {
-      expCert: "Arvind_Mills_Ops_Cert.pdf",
-      offerLetter: "Arvind_Relieving_Deed.pdf",
-      resume: "George_Thomas_Textile_CV.pdf"
-    }
-  },
-];
-
-const TRANSACTIONS = [
-  { id: "TXN-8841", desc: "Sunita Rao — GST review", amount: 750, cut: 150, expertPay: 600, date: "31 Aug" },
-  { id: "TXN-8840", desc: "Meera Chatterjee — Strategy session", amount: 850, cut: 150, expertPay: 700, date: "31 Aug" },
-  { id: "TXN-8839", desc: "Anjali Menon — Maths tuition ×4", amount: 1600, cut: 400, expertPay: 1200, date: "30 Aug" },
-];
-
-const TRAINING_COURSES = [
-  { id: "tc-1", title: "Remote Workspace Mastery (Zoom & Slack)", price: 0, category: "Remote Tools", duration: "2 Hours" },
-  { id: "tc-2", title: "AI Prompt Engineering for Advisory Reports", price: 399, category: "AI Productivity", duration: "3 Hours" },
-  { id: "tc-3", title: "Effective Teleconsulting & Pitching for Executives", price: 299, category: "Communication", duration: "1.5 Hours" },
-];
 
 /* ---------------------------------------------------------------
    Shared Visual Components
@@ -317,7 +227,7 @@ export function Logo({
 
   return (
     <div className={`inline-flex items-center group select-none ${className}`}>
-      <img
+      <img width={variant === "horizontal" ? 501 : 112} height={112}
         src={src}
         alt="Mentora — Empowering Future Leaders"
         className={`${heightClass} w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]`}
@@ -551,12 +461,34 @@ export function Button3D({
 const loadThree = () => import("./components/ThreeGraphics");
 const lazyThree = <K extends "NetworkGraphic" | "ParticleField" | "GlobeGraphic" | "TrophyGraphic" | "VaultGraphic">(k: K) => {
   const C = lazy(() => loadThree().then((m) => ({ default: m[k] as React.ComponentType<any> })));
-  return (props: any) => (
-    <Suspense fallback={<div style={{ width: "100%", height: "100%" }} />}>
-      <C {...props} />
-    </Suspense>
-  );
+  return (props: any) => {
+    // QA PERF-002: three.js (~527 KB) is decoration only. Load it after the page is idle, and never
+    // on phones, with Data Saver / slow links, or when the visitor prefers reduced motion.
+    const [ready, setReady] = useState(false);
+    useEffect(() => {
+      if (!threeAllowed()) return;
+      const w: any = window;
+      const id = w.requestIdleCallback ? w.requestIdleCallback(() => setReady(true), { timeout: 2500 }) : window.setTimeout(() => setReady(true), 1200);
+      return () => { if (w.cancelIdleCallback && w.requestIdleCallback) w.cancelIdleCallback(id); else window.clearTimeout(id); };
+    }, []);
+    const blank = <div style={{ width: "100%", height: "100%" }} />;
+    if (!ready) return blank;
+    return (
+      <Suspense fallback={blank}>
+        <C {...props} />
+      </Suspense>
+    );
+  };
 };
+function threeAllowed(): boolean {
+  try {
+    const conn: any = (navigator as any).connection;
+    if (conn && (conn.saveData === true || /(^|-)2g$|^3g$/.test(String(conn.effectiveType || "")))) return false;
+    if (window.matchMedia("(max-width: 767px)").matches) return false;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+    return true;
+  } catch { return false; }
+}
 const NetworkGraphic = lazyThree("NetworkGraphic");
 const ParticleField = lazyThree("ParticleField");
 export const GlobeGraphic = lazyThree("GlobeGraphic");
@@ -635,7 +567,7 @@ function ProtoBar({ page, setPage, userRole, recipientId, onOpenMongoModal, them
   ];
   return (
     <div
-      className={`w-full flex items-center justify-between gap-3 py-2 px-4 sm:px-6 sticky top-0 z-50 backdrop-blur-xl border-b shadow-2xl transition-colors duration-300 ${
+      className={`w-full flex items-center justify-between gap-2 sm:gap-3 py-2 px-3 sm:px-6 sticky top-0 z-50 backdrop-blur-xl border-b shadow-2xl transition-colors duration-300 ${
         isLight ? "bg-white/90 border-slate-200" : "bg-[#05080E]/85 border-white/10"
       }`}
       style={{ ...body }}
@@ -682,7 +614,8 @@ function ProtoBar({ page, setPage, userRole, recipientId, onOpenMongoModal, them
 
       </div>
 
-      <div className="flex items-center gap-2">
+      {/* B1-1 retest: at 375 px the dock + bell were 13 px wider than the screen; tighter spacing on phones only. */}
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
         <PremiumNavigationDock
           activeTab={page}
           onSelectTab={setPage}
@@ -690,9 +623,11 @@ function ProtoBar({ page, setPage, userRole, recipientId, onOpenMongoModal, them
           isLight={isLight}
         />
 
-        <div className={`ml-1 pl-2 border-l ${isLight ? "border-slate-300" : "border-white/15"}`}>
-          <NotificationCenter role={userRole} recipientId={recipientId} darkTheme={!isLight} onNavigate={setPage} />
-        </div>
+        {userRole && (
+          <div className={`ml-0.5 pl-1.5 sm:ml-1 sm:pl-2 border-l ${isLight ? "border-slate-300" : "border-white/15"}`}>
+            <NotificationCenter role={userRole} recipientId={recipientId} darkTheme={!isLight} onNavigate={setPage} />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -722,7 +657,7 @@ function AIChatbotWidget({
   const [messages, setMessages] = useState<{ sender: "ai" | "user"; text: string; experts?: ExpertDoc[] }[]>([
     {
       sender: "ai",
-      text: "Hello! I am your AI Advisory Assistant. Ask me any question (e.g. 'Need a tax expert for GST audit' or 'Looking for HR POSH compliance leader'). I search our MongoDB database and rank experts strictly by Highest Rating ⭐ and Lowest Price 💰!"
+      text: "Hello! I am your AI Advisory Assistant. Ask me any question (e.g. 'Need a tax expert for GST audit' or 'Looking for HR POSH compliance leader'). I search our verified expert directory and rank experts strictly by Highest Rating ⭐ and Lowest Price 💰!"
     }
   ]);
 
@@ -748,12 +683,14 @@ function AIChatbotWidget({
       const rankedExperts = await mongoDB.searchAndRankExperts(userText);
       setLoading(false);
 
-      if (rankedExperts.length === 0) {
+      if (rankedExperts.length === 0 && isServiceDown()) {
+        setMessages(prev => [...prev, { sender: "ai", text: "I can't reach the expert directory right now. Please try again in a few minutes.", experts: [] }]);
+      } else if (rankedExperts.length === 0) {
         setMessages(prev => [
           ...prev,
           {
             sender: "ai",
-            text: `⚠️ Not available in our expert directory: Currently, no verified expert is registered for "${userText}". Would you like our Admin Governance Desk to onboard a senior professional in this field?`,
+            text: `No verified expert in our directory matches "${userText}" yet. Would you like our Admin Governance Desk to onboard a senior professional in this field?`,
             experts: []
           }
         ]);
@@ -807,7 +744,7 @@ function AIChatbotWidget({
                 <p className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>Ranked by Highest Rating ⭐ & Lowest Price 💰</p>
               </div>
             </div>
-            <button 
+            <button aria-label="Close" 
               onClick={() => setIsOpen(false)} 
               className={`p-1.5 rounded-full cursor-pointer transition-colors ${
                 isLight ? "bg-slate-100 text-slate-500 hover:text-slate-900 hover:bg-slate-200" : "bg-white/10 text-slate-400 hover:text-white"
@@ -935,6 +872,7 @@ function AIChatbotWidget({
               type="text"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
+              aria-label="Ask a question about finding an expert"
               placeholder="Ask anything (e.g. Need finance expert for audit)..."
               className={`flex-1 px-3 py-2 text-xs rounded-xl outline-none border transition-colors ${
                 isLight 
@@ -975,14 +913,14 @@ function SupabaseSetupModal({ onClose }: { onClose: () => void }) {
   };
   useEffect(() => { testConnection(); }, []);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+    <ModalSurface onDismiss={onClose} aria-label="Connection settings" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
       <div className="w-full max-w-xl p-6 rounded-2xl shadow-2xl space-y-5 border border-white/15 backdrop-blur-2xl bg-[#0B111A] text-white" style={{ ...body }}>
         <div className="flex justify-between items-center pb-3 border-b border-white/10">
           <div className="flex items-center gap-2">
             <Database size={20} className="text-amber-400" />
-            <span style={{ ...display }} className="text-xl font-bold text-white">Supabase Connection</span>
+            <span style={{ ...display }} className="text-xl font-bold text-white">Database Connection</span>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-full bg-white/10 text-slate-400 hover:text-white cursor-pointer"><X size={16} /></button>
+          <button aria-label="Close" onClick={onClose} className="p-1.5 rounded-full bg-white/10 text-slate-400 hover:text-white cursor-pointer"><X size={16} /></button>
         </div>
         <div className={`p-3.5 rounded-xl text-xs flex items-center justify-between border ${status.state === 'ok' ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300' : status.state === 'fail' ? 'bg-red-950/40 border-red-500/30 text-red-300' : 'bg-white/5 border-white/10 text-slate-300'}`}>
           <span className="font-semibold flex items-center gap-1.5">
@@ -1000,7 +938,7 @@ function SupabaseSetupModal({ onClose }: { onClose: () => void }) {
           <RefreshCw size={14} /> Test Connection
         </Button3D>
       </div>
-    </div>
+    </ModalSurface>
   );
 }
 
@@ -1117,14 +1055,14 @@ function AdminDocInspectionModal({ item, onClose, onApprove }: { item: any; onCl
 
   return (
     <>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+      <ModalSurface onDismiss={onClose} aria-label="Document inspection" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
         <div className="w-full max-w-xl p-6 rounded-2xl shadow-2xl space-y-5 border border-white/15 backdrop-blur-2xl bg-[#0B111A] text-white" style={{ ...body }}>
           <div className="flex justify-between items-center pb-3 border-b border-white/10">
             <div>
               <span style={{ ...display }} className="text-xl font-bold text-white block">Document Verification Audit</span>
               <span className="text-xs text-slate-400">Applicant: {item.name} ({item.field} · {item.years} Years Experience)</span>
             </div>
-            <button onClick={onClose} className="p-1.5 rounded-full bg-white/10 text-slate-400 hover:text-white cursor-pointer"><X size={16} /></button>
+            <button aria-label="Close" onClick={onClose} className="p-1.5 rounded-full bg-white/10 text-slate-400 hover:text-white cursor-pointer"><X size={16} /></button>
           </div>
 
           <div className="space-y-3">
@@ -1193,7 +1131,7 @@ function AdminDocInspectionModal({ item, onClose, onApprove }: { item: any; onCl
             </Button3D>
           </div>
         </div>
-      </div>
+      </ModalSurface>
 
       {viewerDoc && (
         <DocumentViewerModal
@@ -1212,12 +1150,12 @@ function AdminDocInspectionModal({ item, onClose, onApprove }: { item: any; onCl
 
 export function EditClientProfileModal({ profile, onClose, onSave, theme = "dark" }: { profile: any; onClose: () => void; onSave: (p: any) => void; theme?: "dark" | "light" }) {
   const isLight = theme === "light";
-  const [name, setName] = useState(profile?.name || "Vikramaditya Singh");
-  const [company, setCompany] = useState(profile?.company || "Northwind Retail Pvt Ltd");
-  const [email, setEmail] = useState(profile?.email || "vikram@northwindretail.com");
-  const [phone, setPhone] = useState(profile?.phone || "+91 98123 45678");
-  const [field, setField] = useState(profile?.field || "Retail & E-commerce");
-  const [bio, setBio] = useState(profile?.bio || "Managing Director seeking advisory for GST compliance, supply chain optimization, and POSH audits.");
+  const [name, setName] = useState(profile?.name || "");
+  const [company, setCompany] = useState(profile?.company || "");
+  const [email, setEmail] = useState(profile?.email || "");
+  const [phone, setPhone] = useState(profile?.phone || "");
+  const [field, setField] = useState(profile?.field || "");
+  const [bio, setBio] = useState(profile?.bio || "");
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1237,7 +1175,7 @@ export function EditClientProfileModal({ profile, onClose, onSave, theme = "dark
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+    <ModalSurface onDismiss={onClose} aria-label="Edit client profile" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
       <div 
         className={`w-full max-w-md p-6 rounded-2xl shadow-2xl space-y-4 border backdrop-blur-2xl transition-all ${
           isLight ? "bg-white border-slate-200 text-slate-900 shadow-2xl" : "bg-[#0B111A] border-white/15 text-white"
@@ -1249,7 +1187,7 @@ export function EditClientProfileModal({ profile, onClose, onSave, theme = "dark
             <Edit3 size={18} className="text-amber-500" />
             <span style={{ ...display }} className={`text-xl font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Edit Client Profile Details</span>
           </div>
-          <button 
+          <button aria-label="Close" 
             onClick={onClose} 
             className={`p-1.5 rounded-full cursor-pointer transition-colors ${
               isLight ? "bg-slate-100 text-slate-500 hover:text-slate-900 hover:bg-slate-200" : "bg-white/10 text-slate-400 hover:text-white"
@@ -1355,7 +1293,7 @@ export function EditClientProfileModal({ profile, onClose, onSave, theme = "dark
         </form>
         <ChangePasswordForm />
       </div>
-    </div>
+    </ModalSurface>
   );
 }
 
@@ -1363,10 +1301,10 @@ export function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark
   const isLight = theme === "light";
   const { domains, getDomainName } = useDomains();
   const availableFields = useMemo(() => domains.filter(d => d.is_active !== false).map(d => d.name), [domains]);
-  const [name, setName] = useState(profile?.name || "Sunita Rao");
-  const [title, setTitle] = useState(profile?.title || "Former Chief Financial Officer (Ex-CFO)");
+  const [name, setName] = useState(profile?.name || "");
+  const [title, setTitle] = useState(profile?.title || "");
   const [field, setField] = useState(profile?.field ? getDomainName(profile.field) : (availableFields[0] || "Finance & Taxation"));
-  const [years, setYears] = useState(profile?.years || 34);
+  const [years, setYears] = useState(profile?.years || 0);
 
   useEffect(() => {
     if (availableFields.length > 0 && !availableFields.includes(field)) {
@@ -1375,10 +1313,10 @@ export function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark
   }, [availableFields, field]);
   const [baseRate, setBaseRate] = useState(profile?.baseRate || 600);
   const [projectRate, setProjectRate] = useState(typeof profile?.projectRate === "number" ? profile.projectRate : 1000);
-  const [email, setEmail] = useState(profile?.email || "sunita.rao@registry.com");
-  const [phone, setPhone] = useState(profile?.phone || "+91 98765 43210");
-  const [bio, setBio] = useState(profile?.bio || "Ex-CFO with 34 years in corporate tax audits, ESOP design, valuation readiness, and M&A compliance.");
-  const [img, setImg] = useState(profile?.img || "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=300&auto=format&fit=crop&q=80");
+  const [email, setEmail] = useState(profile?.email || "");
+  const [phone, setPhone] = useState(profile?.phone || "");
+  const [bio, setBio] = useState(profile?.bio || "");
+  const [img, setImg] = useState(profile?.img || "");
   const [isUploadingImg, setIsUploadingImg] = useState(false);
   const [imgUploadError, setImgUploadError] = useState<string | null>(null);
 
@@ -1410,7 +1348,7 @@ export function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+    <ModalSurface onDismiss={onClose} aria-label="Edit expert profile" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
       <div 
         className={`w-full max-w-lg p-6 rounded-2xl shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto border backdrop-blur-2xl transition-all ${
           isLight ? "bg-white border-slate-200 text-slate-900 shadow-2xl" : "bg-[#0B111A] border-white/15 text-white"
@@ -1422,7 +1360,7 @@ export function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark
             <Edit3 size={18} className="text-amber-500" />
             <span style={{ ...display }} className={`text-xl font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Edit Senior Professional Profile</span>
           </div>
-          <button 
+          <button aria-label="Close" 
             onClick={onClose} 
             className={`p-1.5 rounded-full cursor-pointer transition-colors ${
               isLight ? "bg-slate-100 text-slate-500 hover:text-slate-900 hover:bg-slate-200" : "bg-white/10 text-slate-400 hover:text-white"
@@ -1438,7 +1376,7 @@ export function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark
             <label className={`text-[11px] font-bold uppercase tracking-wider block ${isLight ? "text-slate-600" : "text-slate-400"}`}>Executive Profile Photo (Upload or Paste Image URL)</label>
             <div className="flex items-center gap-3 mt-1.5">
               {img ? (
-                <img src={img} alt={name} className="w-12 h-12 rounded-xl object-cover border-2 border-amber-400/80 shadow-md shrink-0" />
+                <img width={48} height={48} loading="lazy" decoding="async" src={img || initialsAvatar(name)} alt={name} className="w-12 h-12 rounded-xl object-cover border-2 border-amber-400/80 shadow-md shrink-0" />
               ) : (
                 <div className={`w-12 h-12 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 border ${
                   isLight ? "bg-slate-100 text-amber-700 border-slate-200" : "bg-slate-800 text-amber-300 border-white/10"
@@ -1677,7 +1615,7 @@ export function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark
         </form>
         <ChangePasswordForm />
       </div>
-    </div>
+    </ModalSurface>
   );
 }
 
@@ -1730,7 +1668,7 @@ export function ExpertProfileModal({ expert, onClose, onBook, theme = "dark" }: 
   }, [expert.id, expert.email, expert.name]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+    <ModalSurface onDismiss={onClose} aria-label="Expert dossier" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
       <div 
         className={`w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl shadow-2xl space-y-6 p-7 border transition-all ${
           isLight ? "bg-white border-slate-200 text-slate-900 shadow-2xl" : "bg-[#0B111A] border-white/15 text-white"
@@ -1875,12 +1813,32 @@ export function ExpertProfileModal({ expert, onClose, onBook, theme = "dark" }: 
         {/* Action CTAs */}
         <div className={`pt-4 border-t flex items-center justify-between gap-3 ${isLight ? "border-slate-100" : "border-white/10"}`}>
           <button
-            onClick={() => alert(`Simulated PDF Download: Verified Dossier for ${expert.name}.pdf`)}
+            onClick={() => {
+              const view = window.open('', '_blank');
+              if (!view) { alert('Allow the print window to open and try again.'); return; }
+              view.opener = null;
+              view.document.title = `${expert.name || 'Expert'} — Mentora dossier`;
+              const heading = view.document.createElement('h1');
+              heading.textContent = expert.name || 'Expert profile';
+              view.document.body.append(heading);
+              for (const [label, value] of Object.entries({
+                Title: expert.title, Domain: expert.field, Company: expert.company,
+                Experience: expert.years == null ? null : `${expert.years} years`, Biography: expert.bio,
+                Verification: expert.verified ? 'Verified' : 'Pending'
+              })) {
+                if (value == null || value === '') continue;
+                const row = view.document.createElement('p');
+                row.textContent = `${label}: ${value}`;
+                view.document.body.append(row);
+              }
+              view.focus();
+              view.print();
+            }}
             className={`text-xs px-4 py-2.5 rounded-xl border font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
               isLight ? "border-slate-200 text-slate-700 hover:bg-slate-100" : "border-white/15 text-slate-300 hover:text-white hover:bg-white/10"
             }`}
           >
-            <Download size={14} /> Download Dossier PDF
+            <Download size={14} /> Print or save dossier as PDF
           </button>
 
           <div className="flex gap-2">
@@ -1899,7 +1857,7 @@ export function ExpertProfileModal({ expert, onClose, onBook, theme = "dark" }: 
         </div>
 
       </div>
-    </div>
+    </ModalSurface>
   );
 }
 
@@ -1941,9 +1899,9 @@ export const syncSessionToAdminOps = (sessionItem: {
         const merged = {
           ...existing,
           ...sessionItem,
-          client: sessionItem.client || existing.client || "Client ABC",
-          clientEmail: sessionItem.clientEmail || existing.clientEmail || "client@company.com",
-          expert: sessionItem.expert || existing.expert || "Senior Expert",
+          client: sessionItem.client || existing.client || "",
+          clientEmail: sessionItem.clientEmail || existing.clientEmail || "",
+          expert: sessionItem.expert || existing.expert || "",
           expertEmail: sessionItem.expertEmail || existing.expertEmail || "",
           meetUrl: sessionItem.meetUrl !== undefined ? sessionItem.meetUrl : (existing.meetUrl || ""),
           meetCode: sessionItem.meetCode !== undefined ? sessionItem.meetCode : (existing.meetCode || "")
@@ -1953,12 +1911,12 @@ export const syncSessionToAdminOps = (sessionItem: {
       } else {
         const newItem = {
           id: sessionItem.id,
-          client: sessionItem.client || "Client ABC",
-          clientEmail: sessionItem.clientEmail || "client@company.com",
-          expert: sessionItem.expert || "Senior Expert",
+          client: sessionItem.client || "",
+          clientEmail: sessionItem.clientEmail || "",
+          expert: sessionItem.expert || "",
           expertEmail: sessionItem.expertEmail || "",
-          topic: sessionItem.topic || "Executive Advisory Consultation",
-          when: sessionItem.when || "Scheduled Time",
+          topic: sessionItem.topic || "",
+          when: sessionItem.when || "",
           type: sessionItem.type || "Hourly Consultation",
           rate: sessionItem.rate || 600,
           payout: sessionItem.payout || Math.round((sessionItem.rate || 600) * 0.85),
@@ -2005,6 +1963,7 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
 
   const [expertAvailabilities, setExpertAvailabilities] = useState<ExpertAvailability[]>([]);
   const [isLoadingAvailabilities, setIsLoadingAvailabilities] = useState(true);
+  const [availabilityError, setAvailabilityError] = useState('');
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [selectedSlotId, setSelectedSlotId] = useState<string>("");
   const [topic, setTopic] = useState("");
@@ -2015,11 +1974,14 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
   const loadAvailabilities = async () => {
     if (!expert) return;
     setIsLoadingAvailabilities(true);
+    setAvailabilityError('');
     try {
       const data = await mongoDB.getAvailabilities(expert.id);
       setExpertAvailabilities(data);
-    } catch {
-      setExpertAvailabilities(mongoDB.getLocalAvailabilities(expert.id));
+    } catch (err: any) {
+      // ALL-002 / ALL-003: say so instead of showing an old copy from this browser.
+      setExpertAvailabilities([]);
+      setAvailabilityError(err?.message || 'Could not load the schedule.');
     } finally {
       setIsLoadingAvailabilities(false);
     }
@@ -2152,9 +2114,8 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
   // 3. Configured slots for current selectedDate
   const slotsOnDate = useMemo(() => {
     if (!selectedDate) return [];
-    return upcomingSlots
-      .filter(s => s.availabilityDate === selectedDate)
-      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+    // clock-time order; the old text sort put "02:00 PM" before "10:00 AM"
+    return sortSlots(upcomingSlots.filter(s => s.availabilityDate === selectedDate));
   }, [upcomingSlots, selectedDate]);
 
   // Available (unbooked, active, non-past) slots
@@ -2212,8 +2173,8 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
 
     setIsSubmitting(true);
     const bookingId = `book-${Date.now()}`;
-    const clientId = clientProfile?.id || clientProfile?.email || "client-1";
-    const clientName = clientProfile?.name || "Client ABC";
+    // AUTH-003: no placeholder name; the server uses the signed-in account's name when this is empty.
+    const clientName = clientProfile?.name || "";
 
     try {
       // One atomic server call: slot lock + authoritative price + wallet debit + booking row
@@ -2231,27 +2192,26 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
         setIsSubmitting(false);
         alert(`Insufficient Wallet Balance (Required: ₹${checkout.required ?? price}, Available: ₹${checkout.balance ?? walletBalance}). Please top up your wallet.`);
         return;
-      } else if (checkout.code !== 'migration_missing') {
+      } else {
+        // Checkout is atomic: when it fails nothing was locked or charged, so there is nothing to undo.
+        // There is no second "lock without paying" path any more (DATA-01 / SEC-13).
         setIsSubmitting(false);
-        setConflictError(checkout.error || "Time slot clash: This slot was just booked by another client. Please select another slot.");
+        const status = Number(checkout.status || 0);
+        setConflictError(
+          checkout.code === 'network' ? "We could not reach the server. Nothing was booked and no money was taken. Please check your connection and try again."
+          : checkout.code === 'migration_missing' || status >= 500 ? (checkout.error || "Booking is not available right now. Nothing was booked and no money was taken. Please try again later.")
+          : status === 401 ? "Please sign in again to book this session."
+          : (checkout.error || "This slot was just booked by another client. Please select another slot.")
+        );
         await loadAvailabilities();
         return;
-      } else {
-        // Database migration not installed yet: previous two-step path (lock, then pay).
-        const bookRes = await mongoDB.bookAvailability(chosenSlot.id, { bookingId, clientId, clientName, expertId: expert.id });
-        if (!bookRes.success) {
-          setIsSubmitting(false);
-          setConflictError(bookRes.error || "Time slot clash: This slot was just booked by another client. Please select another slot.");
-          await loadAvailabilities();
-          return;
-        }
       }
 
       const slotStr = `${chosenSlot.startTime} - ${chosenSlot.endTime}`;
       const newBooking = {
         id: bookingId,
         client: clientName,
-        clientEmail: clientProfile?.email || "client@company.com",
+        clientEmail: clientProfile?.email || "",
         expert: expert.name,
         expertEmail: expert.email,
         expertId: expert.id,
@@ -2267,35 +2227,23 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
         availabilitySlotId: chosenSlot.id
       };
 
-      // FIX 2: Await persistence in onBookSuccess before closing modal or triggering confetti!
-      const bookSuccessResult = await onBookSuccess(
-        paidOnServer ? { ...newBooking, rate: Number(paidOnServer.booking?.price ?? price) } : newBooking,
-        paidOnServer ? Number(paidOnServer.booking?.price ?? price) : price,
-        paidOnServer || undefined
-      );
-      if (bookSuccessResult && bookSuccessResult.success === false) {
-        setIsSubmitting(false);
-        setConflictError(bookSuccessResult.error || "Booking failed to save. Please choose another time.");
-        if (chosenSlot?.id) {
-          try {
-            await mongoDB.releaseAvailability(chosenSlot.id, bookingId);
-          } catch {}
-        }
-        await loadAvailabilities();
-        return;
+      // The booking is now saved and paid on the server. onBookSuccess only updates this page
+      // (lists, notifications); it must never undo or re-create the booking (DATA-01).
+      const paidPrice = Number(paidOnServer?.booking?.price ?? price);
+      try {
+        await onBookSuccess({ ...newBooking, rate: paidPrice }, paidPrice, paidOnServer);
+      } catch (uiErr) {
+        console.warn('[booking] saved on the server, but the page could not refresh:', uiErr);
+        alert("Your session is booked and paid. The page could not refresh its lists; please reload to see it.");
       }
 
       setIsSubmitting(false);
       confetti({ particleCount: 70, spread: 60, origin: { y: 0.6 } });
       onClose();
     } catch (err: any) {
+      // Only reached before or during the checkout call itself, so nothing was booked or charged.
       setIsSubmitting(false);
-      setConflictError(err.message || "Failed to confirm booking due to concurrency conflict.");
-      if (chosenSlot?.id) {
-        try {
-          await mongoDB.releaseAvailability(chosenSlot.id, bookingId);
-        } catch {}
-      }
+      setConflictError(err?.message ? `Booking failed: ${err.message}. Nothing was booked and no money was taken.` : "Booking failed. Nothing was booked and no money was taken.");
       await loadAvailabilities();
     }
   };
@@ -2303,7 +2251,7 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
   if (!expert) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl overflow-y-auto">
+    <ModalSurface onDismiss={onClose} aria-label="Book a session" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl overflow-y-auto">
       <div 
         className={`w-full max-w-lg p-7 rounded-2xl space-y-5 shadow-2xl border transition-all max-h-[90vh] overflow-y-auto my-auto ${
           isLight ? "bg-white border-slate-200 text-slate-900 shadow-2xl" : "bg-[#0B111A] border-white/15 text-white"
@@ -2542,9 +2490,19 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
             </div>
           </div>
         )}
+        {availabilityError && !isLoadingAvailabilities && (
+          <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-semibold flex items-start gap-2">
+            <AlertCircle size={16} className="text-rose-400 shrink-0 mt-0.5" />
+            <div className="flex-1">
+              <p className="font-bold">The schedule could not be loaded</p>
+              <p className={`text-[11px] mt-0.5 leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>{availabilityError} Nothing was booked.</p>
+            </div>
+            <button type="button" onClick={() => loadAvailabilities()} className="px-2.5 py-1 rounded-lg border border-rose-400/40 text-[11px] font-bold hover:bg-rose-500/10">Retry</button>
+          </div>
+        )}
 
         {/* No Availability Notice Banner */}
-        {availableDates.length === 0 && !isLoadingAvailabilities && (
+        {availableDates.length === 0 && !isLoadingAvailabilities && !availabilityError && (
           <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-semibold flex items-start gap-2">
             <AlertCircle size={16} className="text-amber-400 shrink-0 mt-0.5" />
             <div>
@@ -2635,7 +2593,7 @@ export function BookingModal({ expert, onClose, onBookSuccess, walletBalance, th
             : `Confirm & Pay ₹${price} via Smart Wallet`}
         </Button3D>
       </div>
-    </div>
+    </ModalSurface>
   );
 }
 
@@ -2677,7 +2635,7 @@ export function UPIPaymentGatewayModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(10,15,22,0.85)", backdropFilter: "blur(8px)" }}>
+    <ModalSurface onDismiss={onClose} aria-label="Booking confirmed" className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(10,15,22,0.85)", backdropFilter: "blur(8px)" }}>
       <div className="w-full max-w-sm p-6 rounded-sm space-y-5 shadow-2xl text-center relative bg-white border" style={{ borderColor: T.line, ...body }}>
         
         <div className="flex justify-between items-center pb-2 border-b" style={{ borderColor: T.line }}>
@@ -2687,7 +2645,7 @@ export function UPIPaymentGatewayModal({
             </div>
             <span className="text-xs font-bold text-slate-800">{app.name} Instant UPI</span>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700 cursor-pointer"><X size={16} /></button>
+          <button aria-label="Close" onClick={onClose} className="text-slate-400 hover:text-slate-700 cursor-pointer"><X size={16} /></button>
         </div>
 
         {status === "processing" ? (
@@ -2701,7 +2659,7 @@ export function UPIPaymentGatewayModal({
               {upiId && <p className="text-[11px] font-mono mt-1 text-slate-600">VPA: {upiId}</p>}
             </div>
             <div className="p-3 rounded bg-slate-50 border text-[11px] text-slate-600 space-y-1">
-              <p className="font-semibold text-slate-800">NPCI Fast Track Settlement</p>
+              <p className="font-semibold text-slate-800">Demo payment: no real money moves</p>
               <p className="text-[11px]">Reference: UPI/{Date.now().toString().slice(-8)}</p>
             </div>
           </div>
@@ -2720,7 +2678,7 @@ export function UPIPaymentGatewayModal({
           </div>
         )}
       </div>
-    </div>
+    </ModalSurface>
   );
 }
 
@@ -2774,6 +2732,12 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
     });
   };
 
+  const apiDown = useServiceDown();
+  // QA LAND-001: average of REAL ratings only (experts that have been rated); none → no number.
+  const avgRating = (() => {
+    const rated = (experts || []).filter((e: any) => e?.verified && Number(e.rating) > 0);
+    return rated.length ? rated.reduce((sum: number, e: any) => sum + Number(e.rating), 0) / rated.length : 0;
+  })();
   const FEATURED_ADVISORS: (ExpertDoc | { id: string; name: string; title: string; field: string; years: number; rate: number; rating: number; sessions: number; img: string; company?: string })[] = (experts && experts.length > 0)
     ? experts.filter(e => 
         e.verified === true && 
@@ -2796,7 +2760,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
 
   return (
     <div 
-      className="relative overflow-hidden transition-colors duration-300 min-h-screen"
+      className="relative overflow-clip transition-colors duration-300 min-h-screen"
       style={{ 
         background: isLight ? "#F8FAFC" : "#05080E", 
         color: isLight ? "#0F172A" : "#F8FAFC", 
@@ -2838,16 +2802,16 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
 
       {/* Sticky Navigation Header */}
       <header
-        className="sticky top-0 z-30 flex items-center justify-between px-8 md:px-14 py-4.5 border-b backdrop-blur-xl transition-all shadow-lg"
+        className="sticky top-0 z-30 flex items-center justify-between gap-3 px-4 sm:px-8 md:px-14 py-4.5 border-b backdrop-blur-xl transition-all shadow-lg"
         style={{
           borderColor: isLight ? "rgba(0, 0, 0, 0.08)" : "rgba(255, 255, 255, 0.08)",
           background: isLight ? "rgba(255, 255, 255, 0.92)" : "rgba(5, 8, 14, 0.85)"
         }}
       >
-        <button onClick={() => setPage("landing")} className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-95 transition-opacity">
+        <button onClick={() => setPage("landing")} aria-label="Mentora home" className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-95 transition-opacity">
           <Logo theme={theme} />
         </button>
-        <nav className={`hidden md:flex items-center gap-6 lg:gap-8 text-sm font-semibold ${isLight ? "text-slate-700" : "text-slate-300"}`}>
+        <nav className={`hidden lg:flex items-center gap-6 xl:gap-8 text-sm font-semibold whitespace-nowrap ${isLight ? "text-slate-700" : "text-slate-300"}`}>
           <a
             href="#how"
             onClick={(e) => {
@@ -2885,7 +2849,8 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
           {onToggleTheme && (
             <ThemeToggle theme={theme} onToggle={onToggleTheme} />
           )}
-          <NotificationCenter role="landing" recipientId={undefined} darkTheme={!isLight} onNavigate={setPage} />
+          {/* QA LAND-002: one bell only — signed-out visitors already have the dock's bell. */}
+          {userRole && <NotificationCenter role="landing" recipientId={undefined} darkTheme={!isLight} onNavigate={setPage} />}
           {userRole ? (
             <div className="flex items-center gap-2">
               <Button3D variant="ghost" onClick={() => setPage(userRole === "client" ? "client" : (userRole === "expert" ? "expert" : "owner"))}>
@@ -2909,7 +2874,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
               </button>
             </div>
           ) : (
-            <div className="hidden sm:flex items-center gap-2">
+            <div className="hidden sm:flex items-center gap-2 whitespace-nowrap">
               <Button3D variant="ghost" onClick={() => onOpenAuth("login")}>Sign in</Button3D>
               <Button3D variant="brass" onClick={() => onOpenAuth("signup", "expert")}>Register as expert</Button3D>
             </div>
@@ -2918,7 +2883,8 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
           {/* Mobile Menu Button */}
           <button
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className={`md:hidden p-2 rounded-xl border transition-colors cursor-pointer ${
+            aria-expanded={mobileMenuOpen}
+            className={`lg:hidden p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
               isLight ? "bg-slate-100 border-slate-300 text-slate-700" : "bg-white/5 border-white/10 text-white"
             }`}
             aria-label="Toggle navigation menu"
@@ -2931,7 +2897,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
       {/* Mobile Drawer Menu */}
       {mobileMenuOpen && (
         <div
-          className={`md:hidden px-6 py-4 border-b space-y-3 backdrop-blur-xl transition-all ${
+          className={`lg:hidden sticky top-[72px] z-30 w-full px-6 py-4 border-b space-y-3 backdrop-blur-xl transition-all ${
             isLight ? "bg-white/95 border-slate-200" : "bg-[#05080E]/95 border-white/10"
           }`}
         >
@@ -3195,9 +3161,11 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
           {/* Floating Executive Card 1 (Admin Top Hero Spotlight) */}
           {(() => {
             const card1 = experts?.find(e => e.verified && e.heroSpotlight && e.heroPosition === "top") 
-              || experts?.find(e => e.verified && e.id === "exp-6") 
-              || { name: "Ravi Subramaniam", field: "Legal & Compliance", years: 38, rate: 950, rating: 4.8, id: "exp-6" };
-            
+              || experts?.find(e => e.verified && e.id === "exp-6")
+              || [...(experts || [])].filter(e => e.verified).sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))[0];
+            // QA LAND-001: no made-up person with a made-up rating — no verified expert, no card.
+            if (!card1) return null;
+
             return (
               <div
                 className="absolute right-4 top-6 w-72 p-4 rounded-2xl backdrop-blur-xl shadow-2xl transition-all border"
@@ -3212,7 +3180,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
                 }}
               >
                 <div className="flex items-center gap-3">
-                  <img
+                  <img width={48} height={48} loading="lazy" decoding="async"
                     src={getExpertPhoto(card1)}
                     onError={handleImgError}
                     alt={card1.name}
@@ -3229,8 +3197,12 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
 
                 <div className={`mt-3 pt-2.5 border-t ${isLight ? "border-slate-100" : "border-white/10"} flex items-center justify-between text-xs`}>
                   <div className="flex items-center gap-1.5">
-                    <Stars n={card1.rating || 0} />
-                    <span className="font-bold text-xs" style={{ color: isLight ? "#0F172A" : "#FFFFFF" }}>{(Number(card1.rating) || 0).toFixed(1)}</span>
+                    {Number(card1.rating) > 0 ? (<>
+                    <Stars n={Number(card1.rating)} />
+                    <span className="font-bold text-xs" style={{ color: isLight ? "#0F172A" : "#FFFFFF" }}>{Number(card1.rating).toFixed(1)}</span>
+                    </>) : (
+                    <span className="font-bold text-[11px] uppercase tracking-wider" style={{ color: isLight ? "#047857" : "#34D399" }}>New advisor</span>
+                    )}
                   </div>
                   <span className="font-bold font-mono text-sm" style={{ color: isLight ? "#B45309" : "#FBBF24" }}>₹{card1.rate}/hr</span>
                 </div>
@@ -3241,8 +3213,9 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
           {/* Floating Executive Card 2 (Admin Bottom Hero Spotlight) */}
           {(() => {
             const card2 = experts?.find(e => e.verified && e.heroSpotlight && e.heroPosition === "bottom") 
-              || experts?.find(e => e.verified && e.id === "exp-5") 
-              || { name: "Anjali Menon", field: "School Mathematics", years: 27, rate: 400, rating: 0, id: "exp-5" };
+              || experts?.find(e => e.verified && e.id === "exp-5")
+              || [...(experts || [])].filter(e => e.verified).sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))[1];
+            if (!card2) return null;
 
             return (
               <div
@@ -3258,7 +3231,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
                 }}
               >
                 <div className="flex items-center gap-3">
-                  <img
+                  <img width={48} height={48} loading="lazy" decoding="async"
                     src={getExpertPhoto(card2)}
                     onError={handleImgError}
                     alt={card2.name}
@@ -3275,8 +3248,12 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
 
                 <div className={`mt-3 pt-2.5 border-t ${isLight ? "border-slate-100" : "border-white/10"} flex items-center justify-between text-xs`}>
                   <div className="flex items-center gap-1.5">
-                    <Stars n={card2.rating || 0} />
-                    <span className="font-bold text-xs" style={{ color: isLight ? "#0F172A" : "#FFFFFF" }}>{(Number(card2.rating) || 0).toFixed(1)}</span>
+                    {Number(card2.rating) > 0 ? (<>
+                    <Stars n={Number(card2.rating)} />
+                    <span className="font-bold text-xs" style={{ color: isLight ? "#0F172A" : "#FFFFFF" }}>{Number(card2.rating).toFixed(1)}</span>
+                    </>) : (
+                    <span className="font-bold text-[11px] uppercase tracking-wider" style={{ color: isLight ? "#047857" : "#34D399" }}>New advisor</span>
+                    )}
                   </div>
                   <span className="font-bold font-mono text-sm" style={{ color: isLight ? "#0284C7" : "#38BDF8" }}>₹{card2.rate}/hr</span>
                 </div>
@@ -3552,7 +3529,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
             >
               <div className="space-y-3.5 flex-1 flex flex-col">
                 <div className={`relative overflow-hidden rounded-xl h-48 border ${isLight ? "border-slate-200/80" : "border-white/15"}`}>
-                  <img
+                  <img width={1200} height={675} decoding="async"
                     src={getExpertPhoto(adv)}
                     onError={handleImgError}
                     alt={adv.name}
@@ -3599,10 +3576,14 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
               <div className={`pt-3.5 mt-4 border-t space-y-3 ${isLight ? "border-slate-100" : "border-white/10"}`}>
                 <div className="flex items-center justify-between text-xs">
                   <div className="flex items-center gap-1.5">
-                    <Stars n={adv.rating || 0} />
+                    {Number(adv.rating) > 0 ? (<>
+                    <Stars n={Number(adv.rating)} />
                     <span className={`font-bold text-xs ${isLight ? "text-slate-800" : "text-white"}`}>
-                      {adv.rating && Number(adv.rating) > 0 ? Number(adv.rating).toFixed(1) : "0.0"}
+                      {Number(adv.rating).toFixed(1)}
                     </span>
+                    </>) : (
+                    <span className={`font-bold text-[11px] uppercase tracking-wider ${isLight ? "text-emerald-700" : "text-emerald-400"}`}>New advisor</span>
+                    )}
                   </div>
                   <div className="flex items-baseline gap-0.5 font-mono">
                     <span className={`text-xs font-bold ${isLight ? "text-amber-600" : "text-amber-400"}`}>₹</span>
@@ -3637,6 +3618,22 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
             </div>
           ))}
         </div>
+        {/* QA ALL-002: never a silent blank grid — error, loading or empty, each with its own text. */}
+        {filteredAdvisors.length === 0 && (
+          <div role={apiDown ? "alert" : "status"} className={`mt-2 p-6 rounded-2xl border text-center text-sm ${isLight ? "border-slate-200 text-slate-600" : "border-white/10 text-slate-300"}`}>
+            {apiDown ? (
+              <>
+                <p className="font-semibold">We can't load experts right now.</p>
+                <p className="text-xs mt-1 opacity-80">Please try again in a few minutes.</p>
+                <button type="button" onClick={() => window.location.reload()} className="mt-3 px-4 py-1.5 rounded-lg text-xs font-bold bg-amber-500 text-black">Retry</button>
+              </>
+            ) : experts === undefined ? (
+              <p>Loading experts…</p>
+            ) : (
+              <p>{activeCategory === "All" ? "Our verified experts will appear here soon." : `No experts in ${activeCategory} yet.`}</p>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Statistics Section with Embedded 3D Spinning Globe Graphic */}
@@ -3828,7 +3825,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
               }}
             >
               <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.6)]"></span>
-              <span>4.9 / 5.0 Average Rating</span>
+              <span>{avgRating ? `${avgRating.toFixed(1)} / 5.0 average rating` : "Ratings appear after the first sessions"}</span>
             </div>
             <div 
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border backdrop-blur-md shadow-xs"
@@ -3839,7 +3836,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
               }}
             >
               <span className="w-2 h-2 rounded-full bg-amber-500 shadow-[0_0_6px_rgba(245,158,11,0.6)]"></span>
-              <span>100% Verified Engagements</span>
+              <span>Every advisor document-verified</span>
             </div>
             <div 
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border backdrop-blur-md shadow-xs"
@@ -3928,8 +3925,8 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
                     className="flex items-center gap-3 pt-3.5 mt-4 border-t transition-colors"
                     style={{ borderColor: isLight ? "#F1F5F9" : "rgba(255, 255, 255, 0.1)" }}
                   >
-                    <img 
-                      src={rev.clientAvatar || rev.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80'} 
+                    <img width={40} height={40} loading="lazy" decoding="async" 
+                      src={rev.clientAvatar || rev.avatar || initialsAvatar(rev.clientName || rev.from)} 
                       className="w-10 h-10 rounded-full object-cover border-2 shadow-xs shrink-0" 
                       style={{ borderColor: isLight ? "#FCD34D" : "rgba(245, 158, 11, 0.5)" }}
                       alt={rev.clientName || rev.from} 
@@ -3941,7 +3938,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
                       <p className="text-[11px] font-semibold truncate flex items-center gap-1 mt-0.5" style={{ color: isLight ? "#B45309" : "#FBBF24" }}>
                         <span>Advisory Client for</span>
                         <span className="font-bold underline decoration-amber-500/40 underline-offset-2">
-                          {rev.expertName || 'Senior Expert'}
+                          {rev.expertName || '—'}
                         </span>
                       </p>
                     </div>
@@ -3967,6 +3964,19 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
 /* ---------------------------------------------------------------
    AUTHENTICATION MODAL / PAGE (Strict MongoDB Registration First Flow)
 ---------------------------------------------------------------- */
+/** QA AUTH-005: turn raw server / Supabase error text into plain, non-technical sentences. */
+function friendlyAuthError(raw?: string | null): string {
+  const m = String(raw || "").trim();
+  if (!m) return "Please try again.";
+  if (/invalid (login )?credentials|wrong password|incorrect password/i.test(m)) return "The email or password is incorrect.";
+  if (/must register first|not found|no account/i.test(m)) return "No account exists for this email. Please register first.";
+  if (/already (registered|exists)|duplicate/i.test(m)) return "An account with this email already exists. Please sign in instead.";
+  if (/too many|rate limit|429/i.test(m)) return "Too many attempts. Please wait a few minutes and try again.";
+  if (/failed to fetch|network|503|500|unavailable|timeout/i.test(m)) return "The service is temporarily unavailable. Please try again in a few minutes.";
+  if (/[{}<>]|supabase|postgres|sql|stack|exception/i.test(m)) return "Please try again.";
+  return m.length > 160 ? "Please try again." : m;
+}
+
 function normalizeRole(r?: string | null): "client" | "expert" | "admin" {
   if (!r) return "client";
   const clean = String(r).trim().toLowerCase();
@@ -3999,6 +4009,8 @@ function AuthPage({
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [acceptTerms, setAcceptTerms] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   // PDF 4.5 / 27-C1: forgot-password screen; opened directly by the e-mailed /reset-password?token=… link
   const resetToken = typeof window !== "undefined" && window.location.pathname === "/reset-password" ? new URLSearchParams(window.location.search).get("token") || undefined : undefined;
@@ -4029,16 +4041,32 @@ function AuthPage({
       alert("Please enter your email address and password.");
       return;
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      alert("Please enter a valid email address.");
+      return;
+    }
 
     try {
       if (mode === "signup") {
         const cleanRole = normalizeRole(role);
+        // QA AUTH-001 / AUTH-003 / AUTH-004: validate before anything is sent.
+        const cleanName = name.trim();
+        if (cleanName.length < 2 || cleanName.length > 80) { alert("Please enter your full name (2–80 characters)."); return; }
+        if (password.length < 8) { alert("Password must be at least 8 characters."); return; }
+        if (password.length > 128) { alert("Password must be at most 128 characters."); return; }
+        if (password !== confirmPassword) { alert("The two passwords do not match."); return; }
+        const phoneDigits = phone.replace(/\D/g, "");
+        if (!phoneDigits) { alert("Please enter your phone number."); return; }
+        if (!/^(?:91)?[6-9]\d{9}$/.test(phoneDigits)) { alert("Please enter a valid 10-digit Indian mobile number (optionally with +91)."); return; }
         if (cleanRole === "expert") {
+          if (title.trim().length < 2) { alert("Please enter your executive title."); return; }
+          if (!Number.isFinite(years) || years < 0 || years > 60) { alert("Experience must be between 0 and 60 years."); return; }
           if (!Number.isFinite(baseRate) || baseRate < 0 || baseRate > 1000) {
-            alert("⚠️ Base Hourly Rate must be between ₹0 and ₹1,000.");
+            alert("Base hourly rate must be between ₹0 and ₹1,000.");
             return;
           }
         }
+        if (!acceptTerms) { alert("Please accept the Terms of Service and Privacy Policy to create an account."); return; }
         const safeBaseRate = Math.max(0, Math.min(1000, Number(baseRate) || 0));
 
         // 1. REGISTER FLOW IN MONGODB / BACKEND
@@ -4046,26 +4074,27 @@ function AuthPage({
           role: cleanRole as any,
           email: email.trim().toLowerCase(),
           password,
-          name: name || (cleanRole === "client" ? "Northwind Client" : "Sunita Rao"),
-          phone: phone || "",
-          company: company || (cleanRole === "client" ? "Northwind Retail Pvt Ltd" : ""),
-          title: title || (cleanRole === "expert" ? "Senior Executive Advisor" : ""),
+          name: cleanName,
+          phone: phone.trim(),
+          company: company.trim(),
+          title: cleanRole === "expert" ? title.trim() : "",
           field,
           years,
           baseRate: safeBaseRate,
-          bio: bio || (cleanRole === "client" ? "Seeking corporate advisory." : "Decades of executive expertise.")
+          bio: bio.trim(),
+          acceptedTermsAt: new Date().toISOString()
         });
 
         if (!res.success) {
           const errMsg = res.message || res.error || 'Unable to register';
           console.error("Registration error:", errMsg, res);
-          alert(`❌ Registration Error: ${errMsg}`);
+          alert(`Could not create your account: ${friendlyAuthError(errMsg)}`);
           return;
         }
 
         // Establish Supabase session in browser if available
         try {
-          await supabase.auth.signInWithPassword({
+          await (await getSupabase()).auth.signInWithPassword({
             email: email.trim().toLowerCase(),
             password
           });
@@ -4073,7 +4102,7 @@ function AuthPage({
           console.warn("Supabase session note after signup:", supaErr);
         }
 
-        alert(`✅ ${res.message || 'Account registered successfully.'}`);
+        alert((res as any).alreadyRegistered ? "Welcome back! You are signed in." : "Your account has been created.");
         confetti({ particleCount: 60, spread: 60, origin: { y: 0.5 } });
         
         const assignedRole = normalizeRole(res.user?.role || cleanRole);
@@ -4129,7 +4158,7 @@ function AuthPage({
 
         if (!userProfile) {
           try {
-            const supaRes = await supabase.auth.signInWithPassword({
+            const supaRes = await (await getSupabase()).auth.signInWithPassword({
               email: cleanEmail,
               password
             });
@@ -4144,7 +4173,7 @@ function AuthPage({
         if (error) {
           const errMsg = error.message || 'Invalid login credentials';
           console.error("Sign-In failed:", error);
-          alert(`⚠️ Sign-In Failed: ${errMsg}`);
+          alert(`Sign-in failed: ${friendlyAuthError(errMsg)}`);
           return;
         }
 
@@ -4199,25 +4228,28 @@ function AuthPage({
           userProfile = {
             id: data?.user?.id || `usr-${Date.now()}`,
             email: cleanEmail,
-            name: data?.user?.user_metadata?.full_name || data?.user?.user_metadata?.name || (isUserAdmin ? "Ashwani Kushwaha" : assignedRole === "client" ? "Northwind Client" : "Sunita Rao"),
-            full_name: data?.user?.user_metadata?.full_name || data?.user?.user_metadata?.name || (isUserAdmin ? "Ashwani Kushwaha" : assignedRole === "client" ? "Northwind Client" : "Sunita Rao"),
+            // QA AUTH-003: only what the account really has; never a placeholder identity.
+            name: data?.user?.user_metadata?.full_name || data?.user?.user_metadata?.name || "",
+            full_name: data?.user?.user_metadata?.full_name || data?.user?.user_metadata?.name || "",
             role: assignedRole,
             phone: data?.user?.user_metadata?.phone || "",
-            company: data?.user?.user_metadata?.company || (assignedRole === "client" ? "Northwind Retail Pvt Ltd" : ""),
-            title: data?.user?.user_metadata?.title || (assignedRole === "expert" ? "Senior Executive Advisor" : ""),
-            field: data?.user?.user_metadata?.field || (assignedRole === "expert" ? field : "Finance & Taxation"),
-            bio: data?.user?.user_metadata?.bio || (assignedRole === "client" ? "Seeking corporate advisory." : "Decades of executive expertise.")
+            company: data?.user?.user_metadata?.company || "",
+            title: data?.user?.user_metadata?.title || "",
+            field: data?.user?.user_metadata?.field || "",
+            bio: data?.user?.user_metadata?.bio || ""
           };
 
           // (no browser-side users insert: accounts are created only by the server, POST /api/auth/register)
         }
 
-        alert(`✅ Welcome Back! Signed in successfully.`);
-        confetti({ particleCount: 50, spread: 50, origin: { y: 0.5 } });
-
         if (assignedRole === "admin") {
-          const token = userProfile?.token || (data?.session as any)?.access_token || (data?.user as any)?.token || "admin-session-token";
-          if (token) {
+          // QA ALL-008: never invent a token. No server token = the admin sign-in failed.
+          const token = userProfile?.token || (data?.session as any)?.access_token || (data?.user as any)?.token || "";
+          if (!token) {
+            alert("Sign-in failed: the server did not return an admin session. Please try again.");
+            return;
+          }
+          {
             try {
               localStorage.setItem("admin_token", token);
               sessionStorage.setItem("admin_token", token);
@@ -4245,16 +4277,18 @@ function AuthPage({
             }
           } catch {}
         }
+        alert("Welcome back! You are signed in.");
+        confetti({ particleCount: 50, spread: 50, origin: { y: 0.5 } });
         onSuccessLogin(assignedRole, { ...userProfile, role: assignedRole });
       }
     } catch (err: any) {
       console.error("Auth submit error:", err);
-      alert(`❌ Authentication Error: ${err?.message || 'An unexpected error occurred. Please try again.'}`);
+      alert("Something went wrong. Please try again in a few minutes.");
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+    <ModalSurface onDismiss={onClose} aria-label="Account access" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
       <div className={`w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl relative max-h-[92vh] overflow-y-auto border ${isLight ? "border-slate-200" : "border-white/15"}`} style={{ background: isLight ? "#FFFFFF" : "#0B111A", ...body }}>
         
         <div className={`relative h-28 p-6 flex flex-col justify-between overflow-hidden border-b ${isLight ? "border-slate-200" : "border-white/10"}`} style={{ background: isLight ? "linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 100%)" : "linear-gradient(180deg, #111A27 0%, #0B111A 100%)" }}>
@@ -4267,7 +4301,7 @@ function AuthPage({
           </div>
           <p className="relative z-10 text-xs font-semibold flex items-center gap-1.5" style={{ color: isLight ? "#B45309" : "#FCD34D" }}>
             <span className={`w-2 h-2 rounded-full animate-pulse ${isLight ? "bg-amber-500" : "bg-amber-400"}`}></span>
-            {mode === "signup" ? "Step 1: Register Account into Supabase Database" : "Step 2: Sign In with Verified Credentials"}
+            {mode === "signup" ? "Create your account" : "Sign in to your account"}
           </p>
         </div>
 
@@ -4297,8 +4331,8 @@ function AuthPage({
             </button>
           </div>
 
-          <div className="space-y-2">
-            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Select Platform Role</label>
+          <fieldset className="space-y-2">
+            <legend className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Select Platform Role</legend>
             <div className="grid grid-cols-2 gap-3">
               {[
                 ["client", "Client / Enterprise", Briefcase],
@@ -4309,6 +4343,7 @@ function AuthPage({
                   <button
                     key={rKey}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setRole(rKey)}
                     className={`p-3 text-left rounded-xl border transition-all flex flex-col justify-between cursor-pointer ${
                       active
@@ -4322,7 +4357,7 @@ function AuthPage({
                 );
               })}
             </div>
-          </div>
+          </fieldset>
           </>)}
 
           {showReset ? (
@@ -4336,7 +4371,11 @@ function AuthPage({
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder={role === "client" ? "e.g. Vikramaditya Singh" : "e.g. Sunita Rao"}
+                  placeholder="Your full name"
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  autoComplete="name"
                   className="w-full mt-1.5 px-3.5 py-2.5 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-white placeholder-slate-500 focus:border-amber-500/60 transition-colors"
                 />
               </div>
@@ -4347,6 +4386,11 @@ function AuthPage({
                 <label htmlFor="app-f17" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Phone Number</label>
                 <input id="app-f17"
                   type="tel"
+                  required
+                  inputMode="tel"
+                  maxLength={16}
+                  pattern="^(\+?91[\s-]?)?[6-9][0-9\s-]{9,11}$"
+                  autoComplete="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="+91 98765 43210"
@@ -4362,14 +4406,15 @@ function AuthPage({
                   type="text"
                   value={company}
                   onChange={(e) => setCompany(e.target.value)}
-                  placeholder="e.g. Northwind Retail Pvt Ltd"
+                  placeholder="Your company (optional)"
+                  maxLength={120}
                   className="w-full mt-1.5 px-3.5 py-2.5 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-white placeholder-slate-500 focus:border-amber-500/60 transition-colors"
                 />
               </div>
             )}
 
             <div>
-              <label htmlFor="app-f19" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Email Address (Supabase Verified)</label>
+              <label htmlFor="app-f19" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Email address</label>
               <input id="app-f19"
                 type="email"
                 required
@@ -4404,7 +4449,30 @@ function AuthPage({
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
+              {mode === "signup" && (
+                <p className={`mt-1 text-[11px] ${password && password.length < 8 ? "text-red-400" : "text-slate-500"}`}>
+                  At least 8 characters.{password.length >= 12 && /[^A-Za-z0-9]/.test(password) ? " Strong password." : password.length >= 8 ? " Tip: 12+ characters with a symbol is stronger." : ""}
+                </p>
+              )}
             </div>
+
+            {mode === "signup" && (
+              <div>
+                <label htmlFor="app-f20b" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Confirm password</label>
+                <input id="app-f20b"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="••••••••"
+                  aria-invalid={Boolean(confirmPassword) && confirmPassword !== password}
+                  className="w-full mt-1.5 px-3.5 py-2.5 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-white placeholder-slate-500 focus:border-amber-500/60 transition-colors"
+                />
+                {confirmPassword && confirmPassword !== password && <p className="mt-1 text-[11px] text-red-400">Passwords do not match.</p>}
+              </div>
+            )}
 
             {mode === "signup" && role === "expert" && (
               <div className="space-y-3 pt-3 border-t border-white/10">
@@ -4419,6 +4487,8 @@ function AuthPage({
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder="e.g. Former Chief Financial Officer (Ex-CFO)"
+                    required
+                    maxLength={120}
                     className="w-full mt-1.5 px-3.5 py-2 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-white placeholder-slate-500 focus:border-amber-500/60"
                   />
                 </div>
@@ -4430,6 +4500,7 @@ function AuthPage({
                     value={company}
                     onChange={(e) => setCompany(e.target.value)}
                     placeholder="e.g. TATA Group, ICICI Bank"
+                    maxLength={120}
                     className="w-full mt-1.5 px-3.5 py-2 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-white placeholder-slate-500 focus:border-amber-500/60"
                   />
                 </div>
@@ -4464,6 +4535,10 @@ function AuthPage({
                     <label htmlFor="app-f25" className="text-[11px] font-semibold text-slate-400">Base Rate (₹/hr)</label>
                     <input id="app-f25"
                       type="number"
+                      min={0}
+                      max={1000}
+                      step={50}
+                      required
                       value={baseRate}
                       onChange={(e) => {
                         // PDF 18 / E1: keep what the expert typed; an out-of-range rate is
@@ -4481,7 +4556,7 @@ function AuthPage({
                     value={bio}
                     onChange={(e) => setBio(e.target.value)}
                     rows={3}
-                    maxLength={2000}
+                    maxLength={1000}
                     placeholder="e.g. Former CFO with 30 years in corporate tax and audit."
                     className="w-full mt-1.5 px-3 py-2 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-white"
                   />
@@ -4489,8 +4564,19 @@ function AuthPage({
               </div>
             )}
 
+            {mode === "signup" && (
+              <div className="space-y-1 text-[11px] text-slate-300">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" required checked={acceptTerms} onChange={(e) => setAcceptTerms(e.target.checked)} className="accent-amber-500" />
+                  I agree to the Terms of Service and Privacy Policy.
+                </label>
+                <a href="/terms" target="_blank" rel="noopener" className="underline text-amber-400">Read the Terms of Service</a>
+                {' · '}
+                <a href="/privacy" target="_blank" rel="noopener" className="underline text-amber-400">Read the Privacy Policy</a>
+              </div>
+            )}
             <Button3D full type="submit" variant="brass" className="mt-4">
-              <Save size={14} /> {mode === "signup" ? `Register Account` : `Sign In`}
+              <Save size={14} /> {mode === "signup" ? `Create account` : `Sign In`}
             </Button3D>
             {mode === "login" && (
               <button type="button" onClick={() => setShowReset(true)} className="w-full text-center text-xs text-amber-400 hover:text-amber-300 underline underline-offset-2">
@@ -4502,7 +4588,7 @@ function AuthPage({
 
         </div>
       </div>
-    </div>
+    </ModalSurface>
   );
 }
 
@@ -4517,31 +4603,33 @@ const ExpertPage = (props: any) => (<Suspense fallback={<PageLoading />}><Expert
 /* ---------------------------------------------------------------
    OWNER PAGE
 ---------------------------------------------------------------- */
+// Shown only for a split second before the server-verified profile arrives; never a real person.
 const DEFAULT_CLIENT_FALLBACK = {
-  name: "Corporate Client",
-  company: "Enterprise Partner",
-  email: "client@company.com",
-  phone: "+91 98765 43210",
-  field: "Corporate Advisory",
-  bio: "Registered enterprise advisory client account.",
-  initials: "CC"
+  name: "",
+  company: "",
+  email: "",
+  phone: "",
+  field: "",
+  bio: "",
+  initials: ""
 };
 
+// Placeholder used only before the signed-in expert's profile is loaded: no identity, NOT verified.
 const DEFAULT_EXPERT_FALLBACK = {
   id: "exp-1",
-  name: "Sunita Rao",
-  title: "Former Chief Financial Officer (Ex-CFO)",
-  field: "Finance & Taxation",
-  years: 34,
-  rate: 750,
+  name: "",
+  title: "",
+  field: "",
+  years: 0,
+  rate: 0,
   rating: 0,
   sessions: 0,
-  email: "sunita.rao@registry.com",
-  phone: "+91 98765 43210",
-  verified: true,
-  verificationStatus: "approved",
-  initials: "SR",
-  bio: "Over three decades of senior financial leadership across Tata Capital and listed corporate entities."
+  email: "",
+  phone: "",
+  verified: false,
+  verificationStatus: "pending",
+  initials: "",
+  bio: ""
 };
 
 /** A signed-in client: role + cached profile with an e-mail + an API session (own or Supabase Auth). */
@@ -4649,6 +4737,14 @@ function parseRouteFromLocation(): { page: string; isAdmin: boolean; blogSlug?: 
     }
     if (pathname === '/login' || pathname === '/auth' || pathname === '/reset-password' || queryPage === 'login' || hash === '#login') {
       return { page: 'login', isAdmin: false };
+    }
+    // QA LEGAL-001: policy pages with their own URLs
+    if (pathname === '/privacy' || pathname === '/terms' || pathname === '/refund-policy' || pathname === '/contact') {
+      return { page: pathname.slice(1), isAdmin: false };
+    }
+    // QA SEO-001: an unknown URL shows "Page not found" (noindex) instead of silently the landing page
+    if (pathname !== '/' && pathname !== '/home' && pathname !== '/landing') {
+      return { page: 'not-found', isAdmin: false };
     }
 
     return { page: 'landing', isAdmin: false };
@@ -4759,6 +4855,8 @@ export default function App() {
       else if (newPage === "about") targetPath = "/about";
       else if (newPage === "blogs") targetPath = extraSlug ? `/blogs/${extraSlug}` : "/blogs";
       else if (newPage === "landing") targetPath = "/";
+      else if (["privacy", "terms", "refund-policy", "contact"].includes(newPage)) targetPath = `/${newPage}`;
+      else if (newPage === "not-found") targetPath = window.location.pathname;
 
       const currentPath = window.location.pathname + window.location.search;
       if (currentPath !== targetPath) {
@@ -4823,38 +4921,104 @@ export default function App() {
     } catch {}
   }, [page, isAdminPortal]);
 
-  // Authoritative Backend Admin Session Verification
+  // Server-verified portal guard (QA ADM-001 / EXP-001). FAIL-CLOSED: the Admin, Client and
+  // Expert portals render only after the server has confirmed the session —
+  //   admin  → GET /api/auth/verify-admin must answer authenticated:true
+  //   client → GET /api/auth/me must answer 200 with role "client"
+  //   expert → GET /api/auth/me must answer 200 with role "expert"
+  // 401/403/404 or a wrong role clears the stored session and opens the login. A network error
+  // or 5xx shows "can't verify right now" with a Retry button, never the portal.
+  // Browser storage alone (localStorage keys anyone can set in DevTools) is never enough.
+  const [portalCheck, setPortalCheck] = useState<"checking" | "ok" | "unavailable">("checking");
+  const [portalCheckNonce, setPortalCheckNonce] = useState(0);
   useEffect(() => {
-    if (page === "owner" || isAdminPortal) {
-      const token = localStorage.getItem("admin_token") || sessionStorage.getItem("admin_token") || localStorage.getItem("admin_session_token");
-      if (!token) {
-        setIsAdminPortal(false);
-        setUserRole(null);
-        navigateTo("login", true);
-        return;
-      }
+    const portal = page === "owner" ? "admin" : page === "client" ? "client" : page === "expert" ? "expert" : null;
+    if (!portal) return;
+    let cancelled = false;
+    setPortalCheck("checking");
 
-      mongoDB.verifyAdminSession(token).then((res) => {
-        const isAuth = res?.authenticated ?? res?.success ?? false;
-        if (!isAuth) {
-          try {
-            localStorage.removeItem("admin_token");
-            sessionStorage.removeItem("admin_token");
-            localStorage.removeItem("admin_session_token");
-            localStorage.removeItem("admin_user_role");
-          } catch {}
-          setIsAdminPortal(false);
-          setUserRole(null);
-          navigateTo("login", true);
+    const deny = () => {
+      if (cancelled) return;
+      try {
+        if (portal === "admin") {
+          localStorage.removeItem("admin_token");
+          sessionStorage.removeItem("admin_token");
+          localStorage.removeItem("admin_session_token");
+          localStorage.removeItem("admin_user_role");
+          localStorage.removeItem("current_admin_page");
         } else {
+          clearSessionToken();
+          localStorage.removeItem("current_user_role");
+          localStorage.removeItem("current_logged_in_client");
+          localStorage.removeItem("current_logged_in_expert");
+        }
+      } catch {}
+      setIsAdminPortal(false);
+      setUserRole(null);
+      navigateTo("login", true);
+    };
+
+    if (portal === "admin") {
+      const token = localStorage.getItem("admin_token") || sessionStorage.getItem("admin_token") || localStorage.getItem("admin_session_token");
+      if (!token) { deny(); return; }
+      mongoDB.verifyAdminSession(token).then((res) => {
+        if (cancelled) return;
+        if (res?.authenticated === true) {
           setUserRole("admin");
           setIsAdminPortal(true);
+          setPortalCheck("ok");
+        } else {
+          deny();
         }
-      }).catch(() => {
-        // If network error during active session, retain admin if token exists
-      });
+      }).catch(() => { if (!cancelled) setPortalCheck("unavailable"); });
+      return () => { cancelled = true; };
     }
-  }, [page, isAdminPortal]);
+
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then(async (r) => {
+        if (cancelled) return;
+        if (r.status === 401 || r.status === 403 || r.status === 404) { deny(); return; }
+        if (!r.ok) { setPortalCheck("unavailable"); return; }
+        const body: any = await r.json().catch(() => null);
+        const u = body?.user;
+        if (!u?.email || normalizeRole(u.role) !== portal) { deny(); return; }
+        if (portal === "expert") {
+          // Verification status comes ONLY from the server, never from browser storage.
+          setExpertProfile((prev: any) => {
+            const next = {
+              ...(prev || {}),
+              id: u.id || prev?.id,
+              email: u.email,
+              verified: u.verified === true,
+              is_verified: u.verified === true,
+              isVerified: u.verified === true,
+              verificationStatus: u.verificationStatus || (u.verified ? "approved" : "pending")
+            };
+            if (u.verified !== true && prev?.status === "Verified") next.status = "Pending";
+            try { localStorage.setItem("current_logged_in_expert", JSON.stringify(next)); } catch {}
+            return next;
+          });
+        }
+        setPortalCheck("ok");
+      })
+      .catch(() => { if (!cancelled) setPortalCheck("unavailable"); });
+    return () => { cancelled = true; };
+  }, [page, portalCheckNonce]);
+
+  const renderPortalGate = () => (
+    portalCheck === "unavailable" ? (
+      <div role="alert" className="min-h-screen flex items-center justify-center px-6">
+        <div className="max-w-md text-center space-y-4">
+          <h2 className="text-xl font-semibold">We can't verify your session right now</h2>
+          <p className="text-sm text-slate-400">The service is temporarily unavailable. Please try again in a few minutes.</p>
+          <div className="flex gap-3 justify-center">
+            <button type="button" onClick={() => setPortalCheckNonce((n) => n + 1)} className="px-4 py-2 rounded-lg bg-amber-500 text-black text-sm font-semibold">Retry</button>
+            <button type="button" onClick={() => navigateTo("landing")} className="px-4 py-2 rounded-lg border border-slate-500 text-sm">Back to home</button>
+          </div>
+        </div>
+      </div>
+    ) : <PageLoading />
+  );
 
   // Protected Route Guard for Expert Portal
   useEffect(() => {
@@ -4868,6 +5032,7 @@ export default function App() {
 
   // MongoDB experts & pending verifications state
   const [experts, setExperts] = useState<ExpertDoc[]>([]);
+  const [expertsLoaded, setExpertsLoaded] = useState(false);
   const [pendingVerifications, setPendingVerifications] = useState<any[]>([]);
 
   useEffect(() => {
@@ -4884,6 +5049,7 @@ export default function App() {
           needsPendingQueue ? mongoDB.getPendingVerifications() : Promise.resolve(null)
         ]);
         setExperts(Array.isArray(freshExperts) ? freshExperts : []);
+        setExpertsLoaded(true);
         if (freshPendings !== null) {
           setPendingVerifications(Array.isArray(freshPendings) ? freshPendings : []);
         }
@@ -4992,6 +5158,24 @@ export default function App() {
       });
     } catch {}
   }, []);
+
+  // QA BLOG-001 / SEO-001: per-page title, description, canonical and OG tags. Portals, login and
+  // unknown URLs are noindex. Blog articles set their own tags in MentoraBlogsPage.
+  useEffect(() => {
+    // QA SEO-002/004/005: titles, descriptions and the canonical path come from src/seo/routeMeta.json
+    // (also used by the build-time pre-render), never from the address bar.
+    if (page === "blogs" && blogSlug) return; // the article view sets its own tags
+    const all = ROUTE_META.pages as Record<string, { path: string; title?: string; description?: string; noindex?: boolean }>;
+    const m = all[page] || { ...all["not-found"] };
+    const crumbs = page === "landing" || m.noindex ? null : breadcrumbLd(SITE_URL, [{ name: m.title || SITE_NAME, path: m.path }]);
+    setPageMeta({
+      title: m.title || undefined,
+      description: m.description,
+      noindex: Boolean(m.noindex),
+      path: m.path,
+      jsonLd: page === "landing" ? organizationLd(SITE_URL, SITE_NAME) : crumbs
+    });
+  }, [page, blogSlug]);
 
   // Listen for browser popstate / back / forward navigation and sync route
   useEffect(() => {
@@ -5112,6 +5296,8 @@ export default function App() {
         setIsAdminPortal(false);
         navigateTo("login");
       } else {
+        void fetch('/api/auth/logout', { method: 'POST', keepalive: true }).catch(() => {});
+        if (hasStoredSupabaseSession()) void getSupabase().then(client => client.auth.signOut()).catch(() => {});
         clearSessionToken(); // server session for /api calls (src/lib/apiAuth.ts)
         localStorage.removeItem("current_user_role");
         localStorage.removeItem("current_logged_in_client");
@@ -5121,6 +5307,15 @@ export default function App() {
       }
     } catch {}
   };
+
+  useEffect(() => {
+    if (page !== 'landing' || (userRole !== 'client' && userRole !== 'expert')) return;
+    const controller = new AbortController();
+    fetch('/api/auth/me', { signal: controller.signal, cache: 'no-store' }).then(response => {
+      if (!controller.signal.aborted && [401, 403, 404].includes(response.status)) handleLogout();
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [page, userRole]);
 
   const handleSuccessLogin = async (role: string, userData: any) => {
     const normalizedRole = normalizeRole(role);
@@ -5150,13 +5345,13 @@ export default function App() {
       }
       const clientData = {
         id: userData?.id || userData?.user_id || `usr-${emailKey}`,
-        name: userData?.name || "Corporate Client",
-        company: userData?.company || "Enterprise Partner",
-        email: userData?.email || "client@company.com",
-        phone: userData?.phone || "+91 98765 43210",
-        field: userData?.field || "Corporate Advisory",
-        bio: userData?.bio || "Registered client account.",
-        initials: userData?.name ? userData.name.split(" ").map((n: string) => n[0]).join("").toUpperCase().slice(0, 2) : "CC"
+        name: userData?.name || userData?.full_name || "",
+        company: userData?.company || "",
+        email: userData?.email || "",
+        phone: userData?.phone || "",
+        field: userData?.field || "",
+        bio: userData?.bio || "",
+        initials: userData?.name ? userData.name.split(" ").map((n: string) => n[0]).join("").toUpperCase().slice(0, 2) : String(userData?.email || "").slice(0, 1).toUpperCase()
       };
       setClientProfile(clientData);
 
@@ -5208,7 +5403,7 @@ export default function App() {
         ...(match || {}),
         ...userData, 
         role: "expert",
-        name: userData?.name || userData?.full_name || match?.name || expertProfile?.name || "Senior Expert",
+        name: userData?.name || userData?.full_name || match?.name || expertProfile?.name || "",
         email: userData?.email || match?.email || expertProfile?.email || "",
         phone: userData?.phone || match?.phone || expertProfile?.phone || "",
         title: userData?.title || match?.title || expertProfile?.title || "Senior Executive Advisor",
@@ -5276,8 +5471,9 @@ export default function App() {
     } else if (normalizedRole === "admin") {
       setIsAdminPortal(true);
       setUserRole("admin");
-      const token = userData?.token || localStorage.getItem("admin_token") || localStorage.getItem("admin_session_token") || "admin-session-token";
-      try {
+      // QA ALL-008: only a token the server issued; the portal guard re-verifies it with the server.
+      const token = userData?.token || localStorage.getItem("admin_token") || localStorage.getItem("admin_session_token") || "";
+      if (token) try {
         localStorage.setItem("admin_user_role", "admin");
         localStorage.setItem("current_admin_page", "owner");
         localStorage.removeItem("current_user_role");
@@ -5412,7 +5608,7 @@ export default function App() {
     }).catch(() => {});
 
     confetti({ particleCount: 70, spread: 60, origin: { y: 0.5 } });
-    alert(`✅ Admin Approval Complete!\nExpert "${item.name}" approved. PDF documents verified. Saved in Supabase & live on Client Page.`);
+    alert(`✅ Admin Approval Complete!\nExpert "${item.name}" approved. PDF documents verified. Saved and now visible to clients.`);
   };
 
   const handleResetPendingQueue = async () => {
@@ -5632,16 +5828,14 @@ export default function App() {
         const oldV = expertProfile ? expertProfile[f.key] : undefined;
         const newV = finalProfile[f.key];
         if (oldV !== undefined && newV !== undefined && String(oldV) !== String(newV)) {
-          const oldStr = f.prefix ? `${f.prefix}${oldV}` : String(oldV);
-          const newStr = f.prefix ? `${f.prefix}${newV}` : String(newV);
           fetch('/api/expert/profile-change', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               expertId: expId,
-              fieldName: f.label,
-              oldValue: oldStr,
-              newValue: newStr,
+              fieldName: f.key,
+              oldValue: oldV,
+              newValue: newV,
               changedBy: 'expert'
             })
           }).catch(() => {});
@@ -5674,12 +5868,12 @@ export default function App() {
     }
 
     confetti({ particleCount: 50, spread: 50, origin: { y: 0.5 } });
-    alert(`✅ Profile & Rates Saved Permanently to Database!\nAll profile details for "${finalProfile.name}" have been updated.`);
+    alert(`✅ Profile and rates saved.\nAll profile details for "${finalProfile.name}" have been updated.`);
   };
 
   return (
     <div className={theme === "light" ? "theme-light min-h-screen" : "theme-dark min-h-screen"}>
-      <ProtoBar
+      {(page === "client" || page === "expert" || page === "owner") && portalCheck === "ok" && <ProtoBar
         page={page}
         setPage={navigateTo}
         userRole={userRole}
@@ -5689,19 +5883,25 @@ export default function App() {
         onToggleTheme={handleToggleTheme}
         isAdminPortal={isAdminPortal}
         onLogout={handleLogout}
-      />
+      />}
 
       {page === "landing" && (
         <Landing
           setPage={navigateTo}
           onOpenAuth={handleOpenAuth}
-          experts={experts}
+          experts={expertsLoaded ? experts : undefined}
           theme={theme}
           onToggleTheme={handleToggleTheme}
           userRole={userRole}
           onLogout={handleLogout}
           onViewDossier={(exp) => setSelectedExpertForProfile(exp)}
         />
+      )}
+
+      {(page === "privacy" || page === "terms" || page === "refund-policy" || page === "contact" || page === "not-found") && (
+        <Suspense fallback={<PageLoading />}>
+          <LegalPage doc={page as LegalDoc} theme={theme} onHome={() => navigateTo("landing")} />
+        </Suspense>
       )}
 
       {page === "about" && (
@@ -5741,7 +5941,8 @@ export default function App() {
         />
       )}
 
-      {page === "client" && (
+      {page === "client" && portalCheck !== "ok" && renderPortalGate()}
+      {page === "client" && portalCheck === "ok" && (
         <ClientPage
           setPage={navigateTo}
           clientProfile={clientProfile || DEFAULT_CLIENT_FALLBACK}
@@ -5771,7 +5972,8 @@ export default function App() {
         />
       )}
 
-      {page === "expert" && (
+      {page === "expert" && portalCheck !== "ok" && renderPortalGate()}
+      {page === "expert" && portalCheck === "ok" && (
         <ExpertPage
           setPage={navigateTo}
           expertProfile={expertProfile || DEFAULT_EXPERT_FALLBACK}
@@ -5783,7 +5985,8 @@ export default function App() {
         />
       )}
 
-      {page === "owner" && (userRole === "admin" || (typeof window !== "undefined" && localStorage.getItem("admin_user_role") === "admin")) && (
+      {page === "owner" && portalCheck !== "ok" && renderPortalGate()}
+      {page === "owner" && portalCheck === "ok" && userRole === "admin" && (
         <Suspense fallback={<PageLoading />}>
         <AdminGovernancePortal
           setPage={navigateTo}
@@ -5870,60 +6073,35 @@ export default function App() {
           onClose={() => setSelectedExpertForBooking(null)}
           theme={theme}
           clientProfile={clientProfile}
-          onBookSuccess={async (newBooking: any, cost: number) => {
+          onBookSuccess={async (newBooking: any, cost: number, serverPaid?: { balance: number; booking: any }) => {
+            // DATA-01: the booking row, the slot lock and the wallet debit were all written by
+            // POST /api/bookings/checkout. Here we only mirror that result into this page; we never
+            // write the booking a second time (that second write used to fail and free the paid slot).
+            const serverRow = serverPaid?.booking ? normalizeBooking(serverPaid.booking) : null;
             const bookingWithClient = {
               ...newBooking,
-              client: newBooking.client || clientProfile?.name || "Client ABC",
-              clientEmail: newBooking.clientEmail || clientProfile?.email || "client@company.com"
+              client: newBooking.client || serverRow?.client_name || clientProfile?.name || "",
+              clientEmail: newBooking.clientEmail || clientProfile?.email || ""
             };
 
-            const scheduledDate = bookingWithClient.date || (bookingWithClient.when ? bookingWithClient.when.split(',')[0].trim() : '');
-            const scheduledTime = bookingWithClient.timeSlot || (bookingWithClient.when ? bookingWithClient.when.split(',')[1]?.trim() : '');
-
-            // FIX 2: Await createConsultationBooking FIRST before updating state or deducting wallet!
-            const res = await createConsultationBooking({
-              id: bookingWithClient.id,
-              clientId: clientProfile?.id || bookingWithClient.clientId || clientProfile?.email || 'client-1',
-              clientName: bookingWithClient.client,
-              clientEmail: bookingWithClient.clientEmail,
-              expertId: selectedExpertForBooking?.id || bookingWithClient.expertId || '',
-              expertName: selectedExpertForBooking?.name || bookingWithClient.expert || '',
-              expertEmail: selectedExpertForBooking?.email || bookingWithClient.expertEmail || '',
-              topic: bookingWithClient.topic || 'Consultation',
-              scheduledDate,
-              scheduledTime,
-              when: bookingWithClient.when,
-              durationMinutes: 60,
-              packageType: bookingWithClient.type === "hourly" || bookingWithClient.type === "Hourly" ? "Hourly Consultation" : "Project Advisory",
-              value: cost,
-              price: cost,
-              status: 'pending'
-            });
-
-            if (!res.success) {
-              console.error('[ROOT BOOKING] Failed to persist to Supabase:', res.error);
-              const userMessage = res.code === '23505'
-                ? "This slot was just booked, please choose another time"
-                : (res.error || "Failed to confirm booking.");
-              alert(`⚠️ Booking Error: ${userMessage}`);
-              return { success: false, error: userMessage, code: res.code };
-            }
-
-            const confirmedBooking = res.booking || bookingWithClient;
+            const confirmedBooking = serverRow ? { ...bookingWithClient, ...serverRow, client: serverRow.client_name || bookingWithClient.client, clientEmail: serverRow.client_email || bookingWithClient.clientEmail, expert: serverRow.expert_name || bookingWithClient.expert, when: bookingWithClient.when, type: bookingWithClient.type } : bookingWithClient;
             const emailKey = (clientProfile?.email || "guest").toLowerCase();
             const storageKey = `client_upcoming_${emailKey}`;
             const walletStorageKey = `client_wallet_${emailKey}`;
 
             const savedBookings = localStorage.getItem(storageKey);
             const prevBookings = savedBookings ? JSON.parse(savedBookings) : [];
-            const nextBookings = [confirmedBooking, ...prevBookings];
+            const nextBookings = [confirmedBooking, ...prevBookings.filter((b: any) => b?.id !== confirmedBooking.id)];
             localStorage.setItem(storageKey, JSON.stringify(nextBookings));
 
-            const savedWallet = localStorage.getItem(walletStorageKey);
-            const prevBal = savedWallet !== null ? Number(savedWallet) : 0;
-            const nextBal = Math.max(0, (isNaN(prevBal) ? 0 : prevBal) - cost);
-            localStorage.setItem(walletStorageKey, String(nextBal));
-            mongoDB.syncKv(walletStorageKey, String(nextBal));
+            // B1-4: tell the expert's portal (and admin desks) that a booking appeared. Only the id
+            // leaves this browser (realtimeBroadcast.ts); the receivers re-read it from the server.
+            try { broadcastBookingUpdate({ ...confirmedBooking, id: String(confirmedBooking.id) }); } catch { /* the 5-minute refresh still catches up */ }
+
+            // Show the balance the server returned after the debit (not a local guess).
+            if (serverPaid && Number.isFinite(Number(serverPaid.balance))) {
+              localStorage.setItem(walletStorageKey, String(Number(serverPaid.balance)));
+            }
 
             // Sync to Admin Meeting & Session OPS Desk
             syncSessionToAdminOps({
@@ -5983,7 +6161,7 @@ export default function App() {
               recipientId: selectedExpertForBooking?.email || bookingWithClient.expertEmail || bookingWithClient.expert,
               type: "booking",
               title: "New Advisory Session Booked!",
-              message: `${bookingWithClient.client} booked "${bookingWithClient.topic}" for ${bookingWithClient.when}.`,
+              message: `${bookingWithClient.client || bookingWithClient.clientEmail} booked "${bookingWithClient.topic}" for ${bookingWithClient.when}.`,
               actionLink: "expert"
             });
             notificationService.add({
@@ -5998,7 +6176,7 @@ export default function App() {
               target: "admin",
               type: "booking",
               title: "New Platform Booking",
-              message: `${bookingWithClient.client} booked ${bookingWithClient.expert} (₹${cost}).`,
+              message: `${bookingWithClient.client || bookingWithClient.clientEmail} booked ${bookingWithClient.expert} (₹${cost}).`,
               actionLink: "owner"
             });
 

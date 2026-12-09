@@ -44,7 +44,7 @@ export const FEATURED_ARTICLE: BlogArticle = {
   summary:
     'Years of professional experience create a perspective that cannot be learned from a textbook. Discover how experienced professionals can turn decades of lessons, decisions, and real-world challenges into meaningful guidance for the next generation.',
   author: 'Mentora Editorial Team',
-  authorRole: 'Knowledge Exchange & Senior Advisory Council',
+  authorRole: 'Mentora editorial',
   date: 'October 2026',
   image: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1600&q=80',
   featured: true,
@@ -69,9 +69,8 @@ export const FEATURED_ARTICLE: BlogArticle = {
       text: 'Cognitive scientists distinguish between explicit knowledge—facts, procedures, formulas that can be indexed and written down—and tacit knowledge. Tacit knowledge is somatic, contextual, and intuitive. It is the ability of an experienced ship captain to feel an impending squall before the barometer drops, or an experienced CFO to look past vanity SaaS metrics and pinpoint unsustainable burn.'
     },
     {
-      type: 'quote',
-      text: 'Experience is not just what happened to you; it is the distilled discernment of what worked, what failed, and the courage that survived in between.',
-      quotee: 'Dr. Sunita Rao, Advisory Board Member at Mentora'
+      type: 'callout',
+      text: 'Experience is not just what happened to you; it is the distilled discernment of what worked, what failed, and the courage that survived in between.'
     },
     {
       type: 'paragraph',
@@ -118,8 +117,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '5 min read',
     summary:
       'Experienced professionals carry lessons that rarely appear in formal education. Explore how practical experience can become valuable mentorship for students, young professionals, founders, and emerging leaders.',
-    author: 'Krishnan Iyer',
-    authorRole: 'Former VP Human Resources & Senior Leadership Coach',
+    author: 'Mentora Editorial Team',
+    authorRole: 'Mentora editorial',
     date: 'October 2026',
     image: 'https://images.unsplash.com/photo-1531482615713-2afd69097998?auto=format&fit=crop&w=1200&q=80',
     keywords: ['mentorship', 'next generation', 'career growth', 'practical experience', 'guidance', 'leadership'],
@@ -143,9 +142,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
         text: 'What senior professionals possess is an invisible curriculum built from navigating real-world human dynamics. They know how to build political consensus without compromising ethics; how to manage an exhausted team through a shipping crisis; and how to recognize when a promising project has become a sunken-cost trap.'
       },
       {
-        type: 'quote',
-        text: 'The best lessons I received came from leaders who shared their moments of panic and doubt, not just their ceremonial medals.',
-        quotee: 'Krishnan Iyer'
+        type: 'callout',
+        text: 'The best lessons I received came from leaders who shared their moments of panic and doubt, not just their ceremonial medals.'
       },
       {
         type: 'heading',
@@ -174,8 +172,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '6 min read',
     summary:
       'Some of the most important career lessons come from decisions, mistakes, difficult projects, leadership challenges, and unexpected opportunities. Learn why experienced guidance can accelerate professional growth.',
-    author: 'Ravi Subramaniam',
-    authorRole: 'Senior Advocate & Board Legal Advisor',
+    author: 'Mentora Editorial Team',
+    authorRole: 'Mentora editorial',
     date: 'September 2026',
     image: 'https://images.unsplash.com/photo-1450133064473-71024230f91b?auto=format&fit=crop&w=1200&q=80',
     keywords: ['career lessons', 'resilience', 'professional growth', 'decisions', 'leadership challenges', 'experience'],
@@ -228,8 +226,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '5 min read',
     summary:
       'Technology and workplaces are changing rapidly. Mentorship provides something technology cannot easily replace: context, judgment, perspective, and human experience.',
-    author: 'Anjali Menon',
-    authorRole: 'Senior Pedagogy Specialist & Education Consultant',
+    author: 'Mentora Editorial Team',
+    authorRole: 'Mentora editorial',
     date: 'September 2026',
     image: 'https://images.unsplash.com/photo-1577495508048-b635879837f1?auto=format&fit=crop&w=1200&q=80',
     keywords: ['mentorship', 'remote work', 'workplace changes', 'human context', 'judgment', 'connection'],
@@ -253,9 +251,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
         text: 'Without casual observation, young talent often struggles in silence. How do you pitch an idea in a crowded Slack channel? How do you ask for feedback without appearing incompetent? These micro-decisions cause anxiety when there is no seasoned confidant to ask.'
       },
       {
-        type: 'quote',
-        text: 'Tools can distribute tasks, but only people can distribute confidence.',
-        quotee: 'Anjali Menon'
+        type: 'callout',
+        text: 'Tools can distribute tasks, but only people can distribute confidence.'
       },
       {
         type: 'paragraph',
@@ -271,8 +268,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '7 min read',
     summary:
       'Retirement does not have to mean the end of professional contribution. Explore how experienced professionals can transform their knowledge into mentoring, consulting, teaching, and advisory opportunities.',
-    author: 'Sunita Rao',
-    authorRole: 'Former CFO & Corporate Governance Advisor',
+    author: 'Mentora Editorial Team',
+    authorRole: 'Mentora editorial',
     date: 'August 2026',
     image: 'https://images.unsplash.com/photo-1551836022-d5d88e9218df?auto=format&fit=crop&w=1200&q=80',
     keywords: ['second career', 'retirement', 'consulting', 'advisory', 'knowledge economy', 'portfolio career'],
@@ -322,8 +319,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '6 min read',
     summary:
       'Startups move quickly, but experience can help founders avoid costly mistakes. Discover how experienced professionals can contribute strategic thinking, industry knowledge, and practical decision-making.',
-    author: 'Mentora Startup Advisory Board',
-    authorRole: 'Venture & Growth Advisory',
+    author: 'Mentora Editorial Team',
+    authorRole: 'Mentora editorial',
     date: 'August 2026',
     image: 'https://images.unsplash.com/photo-1559136555-9303baea8ebd?auto=format&fit=crop&w=1200&q=80',
     keywords: ['startups', 'entrepreneurship', 'advisory board', 'founders', 'scaling', 'governance'],
@@ -347,9 +344,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
         text: 'First-time founders frequently confuse top-line revenue with gross margin health, or hire too fast without cultural anchors. An advisor who has operated through two market crashes can review the runway model and instantly spot assumptions that defy economic gravity.'
       },
       {
-        type: 'quote',
-        text: 'Startups do not die because they lack ideas; they die because they bleed cash or build the wrong operational muscle too early.',
-        quotee: 'Mentora Startup Advisory Council'
+        type: 'callout',
+        text: 'Startups do not die because they lack ideas; they die because they bleed cash or build the wrong operational muscle too early.'
       },
       {
         type: 'paragraph',
@@ -365,8 +361,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '5 min read',
     summary:
       'Artificial intelligence is transforming how people work, but technology does not eliminate the value of judgment and experience. Explore how AI and human expertise can work together.',
-    author: 'Vikramaditya Sen',
-    authorRole: 'Enterprise AI Architect & Digital Transformation Lead',
+    author: 'Mentora Editorial Team',
+    authorRole: 'Mentora editorial',
     date: 'August 2026',
     image: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80',
     keywords: ['AI', 'technology', 'human judgment', 'future of work', 'artificial intelligence', 'ethics'],
@@ -407,8 +403,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '4 min read',
     summary:
       'Information is everywhere. Practical knowledge is different. Learn why experience, context, and the ability to apply knowledge can make mentorship so valuable.',
-    author: 'Dr. Sunita Rao',
-    authorRole: 'Former CFO & Corporate Governance Fellow',
+    author: 'Mentora Editorial Team',
+    authorRole: 'Mentora editorial',
     date: 'July 2026',
     image: 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?auto=format&fit=crop&w=1200&q=80',
     keywords: ['information vs knowledge', 'wisdom', 'applied expertise', 'context', 'industry insights'],
@@ -432,9 +428,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
         text: 'Information tells you that a merger generates twenty percent back-office cost synergies. Real-world knowledge tells you that integrating two conflicting engineering cultures will cause key architects to walk out before synergies materialize.'
       },
       {
-        type: 'quote',
-        text: 'Knowledge is what remains when you strip away the PowerPoint slides and face real human beings with competing incentives.',
-        quotee: 'Dr. Sunita Rao'
+        type: 'callout',
+        text: 'Knowledge is what remains when you strip away the PowerPoint slides and face real human beings with competing incentives.'
       },
       {
         type: 'paragraph',
@@ -450,8 +445,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '6 min read',
     summary:
       'Leadership is built through decisions, responsibility, communication, failures, and reflection. Discover lessons emerging professionals can gain from experienced leaders.',
-    author: 'Krishnan Iyer',
-    authorRole: 'Former VP Human Resources & Senior Leadership Coach',
+    author: 'Mentora Editorial Team',
+    authorRole: 'Mentora editorial',
     date: 'July 2026',
     image: 'https://images.unsplash.com/photo-1556761175-5973dc0f32e7?auto=format&fit=crop&w=1200&q=80',
     keywords: ['young professionals', 'leadership lessons', 'responsibility', 'communication', 'executive presence'],
@@ -492,8 +487,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '6 min read',
     summary:
       'Experienced professionals can transform specialized knowledge into meaningful consulting opportunities by solving real problems for businesses, founders, and teams.',
-    author: 'Rajesh Kulkarni',
-    authorRole: 'Management Consultant & Operational Excellence Lead',
+    author: 'Mentora Editorial Team',
+    authorRole: 'Mentora editorial',
     date: 'June 2026',
     image: 'https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?auto=format&fit=crop&w=1200&q=80',
     keywords: ['consulting', 'advisory practice', 'client engagement', 'problem solving', 'monetizing experience'],
@@ -535,7 +530,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     summary:
       'Mentorship is not simply senior professionals teaching younger people. New generations bring technology, fresh perspectives, and new ways of thinking. The strongest knowledge exchange works both ways.',
     author: 'Mentora Editorial Team',
-    authorRole: 'Community & Intergenerational Research Group',
+    authorRole: 'Mentora editorial',
     date: 'June 2026',
     image: 'https://images.unsplash.com/photo-1521737604893-d14cc237f11d?auto=format&fit=crop&w=1200&q=80',
     keywords: ['reverse mentoring', 'knowledge transfer', 'intergenerational', 'personal growth', 'fresh perspectives'],
@@ -559,9 +554,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
         text: 'The most rewarding mentorship sessions on Mentora are collaborative dialogues. A 26-year-old growth engineer might consult a 58-year-old former bank executive on compliance frameworks and enterprise sales cycles. In turn, the executive learns how modern consumer cohorts consume video, how open-source developer communities operate, and how generative workflows actually look.'
       },
       {
-        type: 'quote',
-        text: 'When both parties enter the conversation as students of each other’s worlds, the learning compounds exponentially.',
-        quotee: 'Mentora Intergenerational Research Group'
+        type: 'callout',
+        text: 'When both parties enter the conversation as students of each other’s worlds, the learning compounds exponentially.'
       },
       {
         type: 'paragraph',

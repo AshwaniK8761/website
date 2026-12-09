@@ -1,10 +1,21 @@
 // Temporary stub service to maintain compatibility while migrating to Supabase
 // This service bridges the old MongoDB API calls to new Supabase services
-import { supabase } from './supabaseClient';
 import { expertiseService, getExpertSlimByKey } from './services/supabaseExpertiseService';
 import { cached, invalidate } from './lib/requestCache';
-import { notificationService } from './services/supabaseNotificationService';
 import type { AvailabilityStatus } from './types';
+import { sessionIdentity } from './lib/apiAuth';
+
+const KV_SUBJECT_KEY = /^(notification_prefs|client_upcoming|client_wallet|client_deleted_sessions|expert_requests|expert_accepted_sessions|expert_declined|expert_deleted_sessions|expert_earnings|expert_wallet|expert_trend|expert_reviews)_(.+)$/;
+/** SEC-15: same rule as kvAllowed() in server.js, so the browser does not send writes it would refuse. */
+export function kvServerWritable(key: string): boolean {
+  const me = sessionIdentity();
+  if (!me) return false;
+  if (me.role === 'admin') return true;
+  const m = KV_SUBJECT_KEY.exec(String(key));
+  if (!m) return false;
+  const subject = m[2].toLowerCase().trim();
+  return subject === me.email || (!!me.sub && subject === me.sub);
+}
 
 export interface ExpertDoc {
   id: string;
@@ -85,6 +96,18 @@ const mapAvailability = (slot: any): ExpertAvailabilityDoc => ({
   createdAt: slot.createdAt ?? slot.created_at ?? '',
   updatedAt: slot.updatedAt ?? slot.updated_at ?? ''
 });
+
+// "02:00 PM" sorts before "10:00 AM" as text; order slots by date, then by real clock time.
+const clockMinutes = (t: string): number => {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*([AaPp][Mm])?\s*$/.exec(String(t || ''));
+  if (!m) return Number.MAX_SAFE_INTEGER;
+  let h = Number(m[1]) % 12;
+  if (!m[3]) h = Number(m[1]);
+  else if (m[3].toUpperCase() === 'PM') h += 12;
+  return h * 60 + Number(m[2]);
+};
+export const sortSlots = (slots: ExpertAvailabilityDoc[]): ExpertAvailabilityDoc[] =>
+  [...slots].sort((a, b) => a.availabilityDate.localeCompare(b.availabilityDate) || clockMinutes(a.startTime) - clockMinutes(b.startTime));
 
 // ---- AI assistant search helpers (PDF 5.3) ----------------------------------------------------
 // Synonym groups for the areas the workflow document names: maths/teaching, civil/construction,
@@ -282,20 +305,15 @@ export const mongoDB = {
   },
 
   // PDF 3 / E13 admin guard: the SERVER decides (GET /api/auth/verify-admin) whether the stored
-  // admin token is valid. A network error throws, so the caller keeps the current session
-  // (same as before). Only if the endpoint does not exist on an older backend (HTTP 404) the
-  // previous local check is used, so an admin is never locked out by a partial deploy.
+  // admin token is valid. FAIL-CLOSED (QA ADM-001): any non-2xx throws and the caller shows
+  // "can't verify right now" instead of the portal; there is no local fallback any more.
   async verifyAdminSession(token: string): Promise<{ success: boolean; authenticated: boolean }> {
     if (!token) return { success: false, authenticated: false };
     const response = await fetch('/api/auth/verify-admin', {
       headers: { 'x-admin-token': token },
       cache: 'no-store'
     });
-    if (response.status === 404) {
-      const adminToken = localStorage.getItem('admin_token') || sessionStorage.getItem('admin_token') || localStorage.getItem('admin_session_token');
-      const valid = Boolean(token && (token === adminToken || token === localStorage.getItem('admin_session_token') || token.length > 5));
-      return { success: valid, authenticated: valid };
-    }
+    if (response.status === 401 || response.status === 403) return { success: false, authenticated: false };
     if (!response.ok) throw new Error(`verify-admin HTTP ${response.status}`);
     const data = await response.json();
     const authenticated = Boolean(data?.authenticated);
@@ -399,7 +417,7 @@ export const mongoDB = {
     const res = await fetch('/api/admin/demo/seed-applicants', { method: 'POST' });
     const json: any = await res.json().catch(() => ({}));
     const queue = await this.getPendingVerificationsRaw(undefined, { force: true }).catch(() => []);
-    return { queue, seeded: res.ok ? Number(json.count) || 0 : 0, demoOff: json?.code === 'demo_off' };
+    return { queue, seeded: res.ok ? Number(json.count) || 0 : 0, demoOff: json?.code === 'demo_off' || res.status === 404 };
   },
 
   async saveExpertDocuments(id: string, name: string, email: string, docs: Record<string, any>): Promise<ExpertDocumentsRecord> {
@@ -481,7 +499,7 @@ export const mongoDB = {
   // Availability
   async getAvailabilities(expertId: string): Promise<any[]> {
     const data = await expertiseService.getExpertAvailability(expertId);
-    return data.map(mapAvailability);
+    return sortSlots(data.map(mapAvailability));
   },
 
   /** Upcoming slots of ALL experts from the server (admin availability desk, PDF 9.10). */
@@ -490,26 +508,10 @@ export const mongoDB = {
     const res = await fetch(`/api/availability?from=${encodeURIComponent(fromDate)}&limit=1000`);
     const json: any = await res.json().catch(() => ({}));
     if (!res.ok || !Array.isArray(json?.availabilities)) throw new Error(json?.error || `HTTP ${res.status}`);
-    return json.availabilities.map(mapAvailability);
+    return sortSlots(json.availabilities.map(mapAvailability));
   },
 
-  getLocalAvailabilities(expertId?: string): ExpertAvailabilityDoc[] {
-    const slots = expertId
-      ? readStored<any[]>(`availabilities_${expertId}`, [])
-      : Object.keys(localStorage)
-          .filter(key => key.startsWith('availabilities_'))
-          .flatMap(key => readStored<any[]>(key, []));
-    return slots.map(mapAvailability).filter(slot => !expertId || slot.expertId === expertId);
-  },
 
-  async bookAvailability(slotId: string, data: any) {
-    const response = await fetch('/api/availability/book', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slotId, ...data })
-    });
-    return await response.json();
-  },
 
   /** Hourly checkout in one atomic server call (POST /api/bookings/checkout). */
   async checkoutBooking(data: { bookingId: string; slotId: string; clientName?: string; topic?: string; idempotencyKey?: string }): Promise<any> {
@@ -521,20 +523,6 @@ export const mongoDB = {
       return { ...json, status: response.status };
     } catch (err: any) {
       return { success: false, code: 'network', error: err?.message || 'Network error' };
-    }
-  },
-
-  async releaseAvailability(slotId: string, bookingId?: string) {
-    try {
-      const response = await fetch('/api/availability/release', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ slotId, bookingId })
-      });
-      return await response.json();
-    } catch (err: any) {
-      console.warn('releaseAvailability error:', err);
-      return { success: false, error: err.message };
     }
   },
 
@@ -680,6 +668,9 @@ export const mongoDB = {
       try {
         localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
       } catch {}
+      // SEC-15: the server stores only your own "<kind>_<your e-mail or id>" keys (admins: any).
+      // Mirrors of other people's queues stay in this browser; their portals read the bookings API.
+      if (!kvServerWritable(key)) return;
       try {
         await fetch('/api/kv', {
           method: 'POST',
@@ -819,22 +810,15 @@ export const mongoDB = {
         };
       }
     } catch {}
-    const articles = readStored<any[]>('admin_blogs', []).filter(article => article.status === 'published');
-    const categories = readStored<any[]>('admin_blog_categories', []);
-    return { success: true, articles, categories };
+    return { success: false, articles: [], categories: [] };
   },
 
   // PDF 5.4 / 17: GET /api/blogs/:slug first, then the local copy.
   async getPublicBlogBySlug(slug: string): Promise<any> {
-    try {
-      const response = await fetch(`/api/blogs/${encodeURIComponent(slug)}`);
-      if (response.ok && (response.headers.get('content-type') || '').includes('application/json')) {
-        const data = await response.json();
-        if (data?.success && data.article) return data;
-      }
-    } catch {}
-    const article = readStored<any[]>('admin_blogs', []).find(item => item.slug === slug && item.status === 'published') || null;
-    return { success: Boolean(article), article };
+    const response = await fetch(`/api/blogs/${encodeURIComponent(slug)}`);
+    if (response.status === 404) return { success: false, article: null };
+    if (!response.ok) throw new Error('Unable to load article.');
+    return response.json();
   },
 
   // Admin blog desk (PDF 9.12 / E12): every write goes to /api/admin/blogs so the article is

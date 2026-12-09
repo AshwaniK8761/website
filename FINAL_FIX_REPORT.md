@@ -1,232 +1,106 @@
-# Final Fix Report: PDF workflow parity
+# Mentora fix report
 
-| | |
-|---|---|
-| Branch | `fix/pdf-workflow-parity` (28 commits including this report; `main` not touched, nothing pushed) |
-| Source audit | `A:\website\PDF_WORKFLOW_AUDIT_2026-11-26.md`: 68 scored rows; rows 42 and 43 are informational |
-| Where it was verified | Production-style stack and `npm run dev`, against a local Postgres stand-in (PGlite plus a PostgREST/Auth/Storage subset). **Nothing was run against the live Supabase project.** |
-| Production-style stack | `vite build` → static `dist/` plus `/api/*` → `server.js`, served the same way `vercel.json` routes it; `db.json` read-only |
-| Build | `tsc -b` exit 0; `vite build` OK |
+**Release decision — HOLD.** This report records the current working tree. Full Phase 3 acceptance remains incomplete.
 
-> **Live status:** every fix below is verified on the stand-in only. Live keeps the old behaviour until you run the three migrations (section E) and deploy this branch.
+The local baseline includes blogs.meta. Migration 12 ran against an isolated PGlite fixture and through the fresh sandbox runner. Browser alias/layout checks used Edge with external requests blocked at 375 and 1024 px. The API tests do not establish that live realtime, SMTP, storage CORS or Vercel routing work.
 
----
+Assumptions include a 10 MiB ceiling for signed PDFs and using the homepage as the canonical for /home. New sign-ups accept the legal version dated 8 December 2026. A public company identity was not supplied. Prior evidence is labeled where it has not been reproduced. PARTIAL includes earlier fixes still awaiting independent retesting.
 
-## A) Summary
-
-| Status | Before (26 Nov audit) | After |
-|---|---|---|
-| **Yes** (works end to end) | 12 | **56**: 41 fixed, 12 re-verified, 3 newly verified |
-| **No** | 49 | **0** |
-| **Deviation - needs owner decision** | — | **8** (safer later design kept instead of the PDF) |
-| **Not Verified** | 7 | **4** (reasons in table B) |
-
-Bugs that were **not** in the audit, found and fixed while working:
-
-1. **Wallet overdraft.** 20 parallel debits all succeeded.
-2. **Duplicate top-ups.** The same top-up sent 5 times was credited 5 times.
-3. **Domain list editable by anyone.** Anonymous visitors could create, rename, delete or reset it.
-4. **Public endpoints leaked data.**
-   - `/api/experts` and `/api/experts/:id` exposed phone numbers, KYC documents and unverified experts.
-   - `/api/availability` exposed who booked each slot.
-5. **Project Review roles could be spoofed** through `role` / `senderRole` in the request body.
-6. **Money functions callable with the anon key.** Postgres grants EXECUTE to PUBLIC by default.
-7. **Egress guard lockout.** About 5 sign-ins per second locked the `experts` table for good; measured 12.8 % errors.
-8. **Expert queue KV keys containing spaces returned 403**, which blanked the expert's request queue.
-9. **First requests after sign-in returned 401** because of a race in storing the token.
-
----
-
-## B) Per-item status (audit numbering)
-
-Legend:
-- **Fixed**: was No, now works, with evidence.
-- **Yes ✓**: was Yes, re-verified.
-- **NV→Yes**: was Not Verified, now verified.
-- **Dev.**: Deviation - needs owner decision.
-- **NV**: still Not Verified.
-
-Test suites live in the scratchpad (`pg/test_*.mjs`); all 13 pass (**221 checks**, including RLS 17/17).
-
-| # | Section | Status | What changed / evidence | Commit |
-|---|---|---|---|---|
-| 1 | Switch Summary | Dev. | Mongo wording, UI and events renamed to Supabase (old events kept as aliases). The PDF's file names (`supabaseHandler.js`, `supabaseService.ts`) and its auth/polling model are not adopted; see rows 3 and 8. | 8281f96 |
-| 2 | 1. System Overview | Dev. | Portals and products match. The technology map names files that don't exist; renaming `mongoDBService.ts` across the app is cosmetic and was not done. | — |
-| 3 | 2. Architecture & Data Flow | Dev. | Fixed:<br>• KV lives in the `kv_settings` table.<br>• Locks and atomic updates: `wallet_apply_transaction`, `book_slot_and_pay`.<br>• Dev serves the same API as production.<br>Kept instead of the PDF:<br>• No 1.5 s `/api/db` pull (`/api/db` removed: it leaked password hashes).<br>• The browser still reads public tables and Storage directly, now under RLS (migration 03). | a87a6b4, 6b3bbf9, 65024e3, c502dd2 |
-| 4 | 3. Routing, Roles, Session | Fixed | • `/client` needs a client session.<br>• Admin URL opened by a signed-in client → `/client`.<br>• Admin logout revokes the session (`token_version`).<br>Checked in the browser and by `test_p5`. | b985915, ed27611, 2f6b0c4 |
-| 5 | 4.1 Client registration | Dev. | Fixed:<br>• Duplicate e-mail → 409.<br>• `subscription_tier` set.<br>• `last_login` saved.<br>Kept:<br>• Wallet starts at ₹0, not the ₹25,000 sample (server ledger; no free money).<br>• Supabase Auth user is still created. | ed27611 |
-| 6 | 4.2 Expert registration | Fixed | `pending_verifications` view over experts; expert hidden until approved. | a87a6b4, 1e78053 |
-| 7 | 4.3 Login | Fixed | • 404/401.<br>• `last_login` saved.<br>• Legacy plain-text password upgraded to bcrypt (tested).<br>• Expert login calls `submitExpertVerification`. | ed27611 |
-| 8 | 4.4 Admin sign-in | Dev. | Kept: `ADMIN_EMAILS` allow-list, bcrypt, signed `mst1.` session plus Supabase Auth, instead of the PDF's `admin_credentials` first-password flow and `adm_` token. 401 on a wrong password and role downgrade both work. | — |
-| 9 | 4.5 Password flows | Fixed | All six endpoints exist:<br>• `forgot-password`, `reset-password`<br>• `change-password`, `admin-logout`<br>• `GET`/`PATCH`/`DELETE` `/api/auth/users`<br>Reset tokens are single-use, require the token, and are **not** returned in production (sent by SMTP). `test_p5` 30/30. | ed27611 |
-| 10 | 5.1 Landing page | Fixed | • Admin broadcast seen by another visitor (browser).<br>• Hero spotlight top/bottom and featured cards are saved and shown. | 048aa84, 2fd63f1 |
-| 11 | 5.2 Profile modal & booking entry | Yes ✓ | Signed out → sign-up; signed in → atomic checkout (`test_p2`, CRUD bookings 20/20). | — |
-| 12 | 5.3 AI chatbot | Yes ✓ | Re-clicked: "finance expert for audit" lists verified experts ranked by rating, then price. | — |
-| 13 | 5.4 About & Blogs | Yes ✓ | Pages render; blogs CRUD 20/20 per operation. | — |
-| 14 | 6.1 Client layout | Yes ✓ | Client portal renders; wallet and bookings load (no 401 after sign-in). | d04b039 |
-| 15 | 6.2 Wallet top-up | Yes ✓ | Top-up is idempotent: 5 identical retries credit ₹500 once. | c502dd2 |
-| 16 | 6.3 Hourly booking | Fixed | One call does slot lock + debit + booking + 85 % payout field. 25 clients on one slot → 1 success, 24 × 409. | c502dd2, 4b569fb |
-| 17 | 6.4 Client session life-cycle | Fixed | Rating → pending moderation → admin notified (`reviews` table). Remove booking = soft delete (CRUD 20/20). Join simulator: unchanged UI, not re-clicked. | 7a01394, 57adc8a |
-| 18 | 6.5 Project Review request | NV→Yes | Server price, wallet escrow, duplicate request → 409, client identity taken from the session (`test_pr`). The modal's 3 notifications use `POST /api/notifications`, verified across users in `test_p10`. | 57adc8a |
-| 19 | 7.1 Expert layout | Yes ✓ | Renders; lazy chunks load (availability manager, sparkline). | 8fac5ea |
-| 20 | 7.2 KYC (expert side) | Fixed | Upload → Storage + `expert_documents` → linked to the queue; banner. `test_p12` 16/16. | 1e78053 |
-| 21 | 7.3 Availability manager | Fixed | Owner/admin only; BOOKED slots → 409; `/batch` and `/cancel` added. `test_p7` 25/25. | c545ec8 |
-| 22 | 7.4 Expert hourly loop | Fixed | Accept → Meet link (validated; alert if empty or invalid) → earnings credited once → complete. Invalid transitions → 409. | 4b569fb, 8281f96, 57adc8a |
-| 23 | 7.5 Expert PR desk | Fixed | Price 0–2,000 saved with a `pricing_audit_logs` row; accept/decline. | 4ff19e2 |
-| 24 | 7.6 Expert reviews | Fixed | Only Admin-approved reviews shown; "Approved & Published" notification. `test_p9` 20/20. | 7a01394 |
-| 25 | 8. Project Review lifecycle | NV→Yes | Full run: request → accept → submit → chat → 2 meetings (3rd refused) → complete-review ×3 in parallel pays **once** → archive; decline refunds. Wrong side → 403. `test_pr` 23/23. | 57adc8a |
-| 26 | 9.1 KPI desk | Yes ✓ | Renders, including charts (lazy recharts). | — |
-| 27 | 9.2 KYC desk | Fixed (+ Dev. note) | Queue, inspector showing 3 PDFs, placeholder PDF, approve/reject/demote. Deviation: "Reset sample queue" does **not** insert fake applicants. | 1e78053 |
-| 28 | 9.3 Rates & markups | Yes ✓ | Desk renders; markup saves through `/api/experts/markup` with an audit row. | 4ff19e2 |
-| 29 | 9.4 Landing spotlight | Fixed | Featured / hero top-bottom / photo save; a single hero holder per position. | 2fd63f1 |
-| 30 | 9.5 Reviews moderation | Fixed | Server list, approve, badge count from the server. | 7a01394 |
-| 31 | 9.6 Session Ops | Fixed (+ Dev. note) | Payout = 85 % of the booking. Whichever of Meet-link or Disburse comes first credits the expert; the other only sets the flag. Deviation: one credit, not the PDF's double credit. | 4b569fb |
-| 32 | 9.7 Notification management | Fixed | Server sync no longer 500s (`target` column); send / mark / clear work; broadcasts reach other visitors. | 048aa84 |
-| 33 | 9.8 Diagnostics | Fixed | Supabase connection panel (URL, masked key, live test). It is read-only: keys are not typed into the browser. | 8281f96 |
-| 34 | 9.9 Expertise fields | Yes ✓ | Domains CRUD 20/20 per operation. Writes now **require admin** (anonymous → 401). | 343a459 |
-| 35 | 9.10 Admin availability | NV | Desk renders without errors; selecting an expert in the picker was not run. | — |
-| 36 | 9.11 Project Review OPS | Fixed | Fee fixed/percentage; `platform_fee_updated` fired (same tab and other tabs); audit tab. | d739bc1, 4ff19e2 |
-| 37 | 9.12 Blogs desk | NV (partly) | Create/read/update/delete 20/20 each. Feature, reorder and categories not run. | — |
-| 38 | 10. Notification system | Fixed | Stored in `notifications`; `since` cursor; bell sync; fan-out to 50 inboxes 50/50. | 048aa84 |
-| 39 | 11. Money flow | Fixed | Top-up, booking debit, payout, PR escrow, PR payout, decline refund and withdraw all go through the atomic ledger. Load test: no overdraft, duplicate credit or double payout. | c502dd2, 4b569fb |
-| 40 | 12. API reference | Fixed | Auth endpoints, `/availability/batch` and `/cancel`, `/project-reviews/platform-fee`, `/api/documents`, `DELETE /api/experts/:id` added (`test_p20` 13/13). `/api/db` deliberately removed. | ed27611, c545ec8, b5dd472 |
-| 41 | 13. Database tables | Fixed | Missing tables and RPCs added by migrations 01–02. Live snake_case names kept. | a87a6b4 |
-| 44 | 16. Global shell | Fixed | Supabase setup modal; `supabase_*` events (old `mongo_*` names kept as aliases). | 8281f96 |
-| 45 | 17. Public small interactions | Fixed | Announcement banner and hero cards now work (rows 10, 29). | 048aa84, 2fd63f1 |
-| 46 | 18. Sign-up / sign-in form | Fixed | Expert bio field; alerts on empty e-mail or password. | 8281f96 |
-| 47 | 19. Bell & desk controls | NV | Send, mark-read and clear verified through the API. Bell filters, retry, schedule and settings were not clicked. | — |
-| 48 | 20. Client small workflows | Fixed | Unauthenticated `/client` booking closed; remove = soft delete. Edit profile **saves** (PDF C4 says state-only; saving kept). | b985915, 57adc8a |
-| 49 | 21. Expert small workflows | Fixed | Documents save; withdraw writes a ledger debit; accept, decline, link and complete as in row 22. | 1e78053, 4b569fb |
-| 50 | 22. Document viewer | Fixed | Storage signed URL → placeholder PDF when there is no file. | 1e78053 |
-| 51 | 23. PR workspace forms | Yes ✓ | `test_pr` covers chat, submit, propose, respond, Meet link, complete, findings and archive. | 57adc8a |
-| 52 | 24. Availability rules | Fixed | Validation, standard day (batch), toggle, edit, BOOKED protected. | c545ec8 |
-| 53 | 25. Admin small workflows | Fixed | Spotlight, reviews, payout, fields, PR ops (rows 27–36). | several |
-| 54 | 26. Hourly status table | Yes ✓ | Transition table enforced on the server; client can only cancel (`test_p17`). | 57adc8a |
-| 55 | 27. Corrections C1–C7 | Dev. | C4 now differs on purpose (profile is saved). C1, C3 and C5 still hold. C2, C6 and C7 not run. | — |
-| 56 | E1 Expert onboarding & KYC | Fixed | as rows 6, 20, 27 | 1e78053 |
-| 57 | E2 Client sign-up & login | Dev. | As row 5: ₹0 wallet and Supabase Auth kept. Everything else fixed. | ed27611 |
-| 58 | E3 Wallet top-up | Yes ✓ | as row 15 | — |
-| 59 | E4 Hourly booking | Fixed | as row 16; KV writes no longer fail on Vercel | c502dd2, 6b3bbf9 |
-| 60 | E5 Expert handles booking | Fixed | as row 22; expert queue KV keys readable (bug 8) | 8afe892 |
-| 61 | E6 Rating & moderation | Fixed | as rows 17, 30 | 7a01394 |
-| 62 | E7 Admin payout | Fixed | as row 31 | 4b569fb |
-| 63 | E8 Project Review E2E | NV→Yes | as row 25 | 57adc8a |
-| 64 | E9 Availability E2E | Fixed | as row 21 | c545ec8 |
-| 65 | E10 Notification dispatch | Fixed | as row 38 | 048aa84 |
-| 66 | E11 Pricing & landing control | Fixed | as rows 28, 29 | 2fd63f1 |
-| 67 | E12 Blog publishing | NV (partly) | as row 37 | — |
-| 68 | E13 Admin first sign-in | Dev. | As row 8. `admin-logout` was added. | ed27611 |
-| 69 | App. A Setup checklist | Fixed | `.env.example`, `SETUP_CHECKLIST.md`, RLS migration 03 | f468264, 57adc8a |
-| 70 | App. B Starter SQL | Fixed | Tables plus `book_availability()`; starter schema points to the migrations | a87a6b4, f468264 |
-
-**Deviations needing your decision:** rows 1, 2, 3, 5, 8, 55, 57 and 68. There are also notes on rows 27 and 31. For each one, the alternative (the PDF behaviour) is listed in section D.
-
----
-
-## C) Regression table
-
-### Previously passing sections
-
-| Section | Re-check | Result |
-|---|---|---|
-| 5.2 / 5.3 / 5.4 | Browser (production-style), chatbot query, blogs CRUD | Pass |
-| 6.1 / 6.2 / E3 | Client portal in the browser; wallet suite 13/13 | Pass |
-| 7.1 | Expert portal in the browser; idle traffic 9 calls/min (was 11 + 2 direct) | Pass |
-| 9.1 / 9.3 / 9.9 | All 12 admin desks open with 0 failed API calls; domains CRUD | Pass |
-| 23 / 26 | `test_pr` 23/23; transitions in `test_p17` | Pass |
-
-### Section D "extra" workflows touched
-
-The brief said not to touch these. All were changed only to close security holes; legitimate use still works.
-
-| Extra workflow (audit D) | What changed | Evidence it still works |
-|---|---|---|
-| Bookings API | Session identity, transition table, soft delete | `test_p17` 20/20, CRUD 20/20 |
-| Wallet ledger API | Owner-only, idempotency key, 409 on insufficient funds, keyset `nextCursor` | `test_p2` 13/13; pagination 120 rows, 120 distinct |
-| Domains | Writes need admin | CRUD 20/20; admin desk create/delete 201/200 in the browser |
-| `/api/experts/:id`, `/api/experts/list` | Public view hides phone and documents; owner/admin get full data | `test_p17`, `test_p18` |
-| Reviews API | Moved to the `reviews` table | `test_p9` 20/20 |
-| Egress rate caps | Re-tuned (bug 7); still blocks loops | Load tests 0 % errors |
-
-### Environments
-
-| Environment | Result |
-|---|---|
-| Production-style stack (`dist` + `server.js`, read-only `db.json`) | Pass: all suites |
-| `npm run dev` | Same API: `/api/db` 404, anonymous domain write 401; `test_p2`, `test_p17`, `test_p20` pass |
-
----
-
-## D) Remaining work
-
-1. **Owner decisions** on the deviations:
-
-   | Topic | PDF behaviour | Kept now | Main risk of switching to the PDF |
-   |---|---|---|---|
-   | Sample wallet | ₹25,000 sample balance | ₹0 | Free money |
-   | Admin sign-in | `admin_credentials` + `adm_` token | Allow-list + signed session | Weaker security |
-   | Payout | Double credit | Single credit | Overpays experts |
-   | Payout amount | Base rate | 85 % | — |
-   | `/api/db` pull | 1.5 s pull | Removed | Leaks password hashes; egress |
-   | Sample KYC applicants | Inserted on reset | Not inserted | Fake data in production |
-   | Diagnostics panel | Editable | Read-only | — |
-   | Reset token | Returned on screen | Sent by SMTP only | Anyone could reset any account |
-   | Duplicate registration | — | 409 | — |
-   | Profile edit | State only | Saved | — |
-
-2. **Not Verified:**
-   - 9.10 expert picker.
-   - 19 bell filters, retry, schedule and settings.
-   - 9.12 / E12 feature, reorder and categories.
-3. **Before go-live:**
-   - Run the three migrations (section E).
-   - Set `SESSION_SECRET`, `ADMIN_EMAILS` and SMTP (password reset needs SMTP in production).
-   - Migrate `db.json`-only accounts. They can no longer sign in after this branch.
-4. **Known limits, not fixed:**
-   - Any signed-in user can read non-`admin_` KV keys. The queues are shared between client and expert by design; a per-owner rule needs a data-model change.
-   - Any signed-in user can send a notification to any user. The brief's rate limit applies (120/min).
-   - Login is CPU-bound: bcrypt in pure JS, 2.6 s p50 with 10 concurrent sign-ins. See the optimization report.
-
----
-
-## E) Deployment steps (live)
-
-**1. Back up.** Supabase → Database → Backups. Also run this and save the output:
-
-```sql
-select * from pg_policies where schemaname in ('public','storage');
-```
-
-**2. Run the migrations in order** in the SQL Editor. Each is idempotent; each was applied twice, rolled back and re-applied on a fresh database built from the baseline schema.
-
-| Order | File | What it does | Rollback |
+| Issue | Status | Root cause or original gap | Change and evidence |
 |---|---|---|---|
-| 1 | `supabase/migrations/20261126_01_core_tables_columns_indexes.sql` | New columns; new tables `kv_settings`, `expert_documents`, `reviews`, `pricing_audit_logs`, `password_reset_tokens`; `pending_verifications` view; indexes; unique slot guards; statement timeout for `authenticator` | `…_01_….rollback.sql`. **Drops the 5 new tables, and the rows written to them since. Export them first.** New columns are left in place. |
-| 2 | `…_02_atomic_money_rpcs.sql` | `wallet_balance`, `wallet_history` (keyset), `wallet_apply_transaction`, `book_availability`, `book_slot_and_pay`, `credit_session_payout`, `cancel_availability`. EXECUTE revoked from public/anon/authenticated, granted to `service_role` | `…_02_….rollback.sql`: drops the functions. The server falls back to the legacy, non-atomic path. |
-| 3 | `…_03_rls_policies.sql` | RLS deny-by-default on 16 tables, column grants (experts without phone/documents; slots without client columns), own-row reads, Storage own-folder policies | `…_03_….rollback.sql`, then re-create the policies saved in step 1. |
+| ALL-001 | OWNER STEP | The `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` Vercel env vars. `/api/health` already names what is missing. | Owner authorization or production configuration required. See OWNER_MANUAL_STEPS.md. |
+| ADM-001 | PARTIAL | Nothing in code. The API tests pass (fake token → 401/403). | Prior register records a fix. Current full-flow verification is pending. |
+| ALL-002 | PARTIAL | The landing grid, chatbot, forgot-password and availability have error states. The admin desks still show "0 Records" during an outage, and the client and expert portal lists also show nothing. | Client/expert/admin booking fetchers are API-only and throw `BookingsLoadError`. Client and expert portals show "could not be loaded" + Retry and mark any shown list as the browser's saved copy. Admin: per-source errors (KPIs, reviews, sessions, slots, experts) → banner on the open desk + Retry; "—" instead of "0 Records"; availability desk no longer uses the local copy. Booking window: schedule error + Retry. Expert availability manager: "could not be loaded" + Retry instead of swapping in a local copy. Prior evidence: browser, API stopped: client portal banner (1024) → Retry clears it; admin Diagnostics ("Client reviews could not be loaded (error 502)", Reviews "—"); admin Availability banner at 1024 and 375 (fits, no overflow) → Retry restores real counts; API down at page load → "We can't verify your session right now" + Retry. Independent full regression pending. |
+| AUTH-001 | PARTIAL | The "repeated characters" rule is corrupt: the file contains byte 0x01 where `\1` belongs (`server/authHandler.js:134`), so `aaaaaaaa` registers successfully (proven in the sandbox). The suite never tested this. | Regex fixed. Control characters refused. More weak prefixes. Prior evidence: test_phase2 AUTH-001 (7 checks). Independent full regression pending. |
+| AUTH-002 | OWNER STEP | SMTP and DNS (SPF/DKIM/DMARC). | Owner authorization or production configuration required. See OWNER_MANUAL_STEPS.md. |
+| AUTH-003 | PARTIAL | Fallbacks still render or are saved: "Client ABC" (12 places), "Senior Expert" (15 places), phone `+91 98765 43210` (`App.tsx:5410`, and it is also sent in the Razorpay payload), `client@example.com` / "Enterprise Client" on project-review requests (`ProjectReviewRequestModal.tsx:127`), and client defaults "Corporate Advisory" / "CC". | Removed: "Client ABC", "Senior Expert", `+91 98765 43210`, "Corporate Advisory", "CC", "Registered client account.", "Executive Advisory Consultation", "Scheduled Time", `client-1`, `cli-…`/`exp-1`, "Enterprise Client"/`client@example.com` (the project-review request now refuses without a signed-in e-mail). Checkout stores the account's real name. **Also found:** people without a photo were shown with a **stock photo of a stranger** (Unsplash); now an initials badge (`src/lib/avatar.ts`), and the profile editor no longer saves the stock photo as the expert's picture. UI labels (e.g. "Assign Senior Expert") kept. Prior evidence: test_phase2 AUTH-003 (checkout name); browser: experts show "PR"/"TE" initials, booking stored as "Arjun Mehta". Independent full regression pending. |
+| UI-001 | PARTIAL | Done (code). The browser re-check is still to do. | Prior register records a fix. Current full-flow verification is pending. |
+| EXP-002 | PARTIAL | The same class of bug exists in the delete route; see SEC-11. | Prior register records a fix. Current full-flow verification is pending. |
+| PERF-001 | PARTIAL | No `poster` image. The 18.4 MB file has not been re-encoded (ffmpeg is not installed here, and the file is on the owner's CloudFront). The video URL is hard-coded. | Video and poster URLs configurable (`VITE_LANDING_VIDEO_URL/_POSTER`, `VITE_EXPERT_VIDEO_URL/_POSTER`, in `.env.example`). Poster shown while loading / instead of video when configured. Shared "Pause background" toggle (`aria-pressed`, outside the `aria-hidden` layer, remembered in localStorage). Phone/Data Saver/slow-link rule shared (`src/lib/backgroundVideo.tsx`) and kept separate from reduce-motion. Prior evidence: browser 1280: pause → video paused and frozen, `aria-pressed=true`, survives reload, play resumes; 375: 0 videos, 0 `.mp4` requests, no toggle; expert portal 1024 video + toggle, 375 poster only, no overflow. Independent full regression pending. |
+| ALL-003 | PARTIAL | Browser→Supabase calls are still in production code: `bookings` select/update/soft-delete fallbacks (`consultationBookingService.ts:542/642/725/823/889`), `expert_availability` select/update (`supabaseExpertiseService.ts:177/199`), `users` select (`ExpertPage.tsx:1041`, `AdminGovernancePortal.tsx:220`), storage remove/createSignedUrl (`expertDocumentsService.ts:304/355`), `domains` select fallback, and `postgres_changes` realtime on bookings, experts and expert_documents. | All of it goes through `/api/*`: booking reads/updates/deletes, slots, expert id (`/api/auth/me`, `/api/experts/:email`), document delete and signed URLs (`/api/documents/signed-url`), domains (API only; built-in list kept only as the labelled offline fallback). Dead `createConsultationBooking`, `supabaseNotificationService.ts` and anon slot helpers removed. `POST /api/bookings` is admin-only (403 `use_checkout` for others). Prior evidence: test_phase2 ALL-003 (6 bundle checks: no `.from("bookings"/"expert_availability"/"users"/"domains"/"expert_documents")`, no storage remove/createSignedUrl), DATA-01 403 checks (3). Independent full regression pending. |
+| ALL-004 | PARTIAL | Done in code. The live console check is Owner. | Prior register records a fix. Current full-flow verification is pending. |
+| ALL-005 | PARTIAL | Dead sample arrays still ship in the bundle (`App.tsx:205-291`: fake people, revenue and growth). There is an "(simulated)" bank payout and a "Simulated PDF Download" alert. | Removed unused sample arrays. The dossier opens a real print/save-as-PDF view. Payout wording deferred. |
+| ALL-007 | PARTIAL | The support mailbox has to exist. The social links still default to personal profiles. | Personal social defaults were removed. Owner must configure company pages and verify support email. |
+| AUTH-004 | PARTIAL | The consent timestamp is sent but not stored (no column). The server does not enforce consent, the Indian phone pattern, the expert title, or years 0–60, so only the browser does. | Edge submitted new accounts with the named consent checkbox at both widths and reached the client portal. Migration and API checks passed in the 74/74 step 6 suite. Production migration and legal review remain owner steps. |
+| AUTH-005 | PARTIAL | The jargon in messages is tracked in AUTH-006. | Prior register records a fix. Current full-flow verification is pending. |
+| LAND-001 | PARTIAL | Done | Prior register records a fix. Current full-flow verification is pending. |
+| FOOT-001 | PARTIAL | "Subscribe" only opens a mailto link. Nothing is stored. | The form submitted from both browser widths and the server acknowledged saving the address for confirmation. The local newsletter and migration suite passed. SMTP delivery remains an owner step. |
+| LEGAL-001 | PARTIAL | The pages are drafts. Missing: legal entity name, address, and Grievance Officer name. They are not pre-rendered. | Privacy text covers newsletter confirmation, unsubscribe and recorded consent. Three dates agree. New registrations use 8 December 2026. Entity, address, named officer and legal review are owner steps. |
+| BLOG-001 | PARTIAL | The raw HTML of every URL carries the homepage title, description, canonical and og:url. Link-preview bots (WhatsApp, LinkedIn) do not run JS. No pre-rendering. `og:image` is a 512 px favicon. | 18 URLs served individual raw metadata locally. Private pages have dedicated noindex HTML. Production Vercel routing still needs an owner check. |
+| SEO-001 | PARTIAL | Done. Follow-ups are SEO-004 and SEO-006. | Prior register records a fix. Current full-flow verification is pending. |
+| CHAT-001 | PARTIAL | Done | Prior register records a fix. Current full-flow verification is pending. |
+| EXP-001 | PARTIAL | A spoofable realtime broadcast can still flip the expert's own UI to "verified" (RT-01). | Prior register records a fix. Current full-flow verification is pending. |
+| EXP-003 | PARTIAL | Done (tests pass) | Prior register records a fix. Current full-flow verification is pending. |
+| ADM-002 | PARTIAL | Done | Prior register records a fix. Current full-flow verification is pending. |
+| ADM-003 | PARTIAL | Correction to the 7 Dec report: the notification rules are already in the database (`kv_settings` via `/api/admin/notification-config`), not in the browser. What remains: they are saved as one JSON blob, so two admins overwrite each other (last write wins), and there is no per-rule audit. | **Migration 10** `notification_rules` (one row per rule, `version`) + `notification_rule_audit`; existing rules copied once; a trigger keeps the `kv_settings` copy that `run_session_reminders()` reads in step (same transaction), so the reminder job is unchanged and a rollback loses no edits. API `PATCH /api/admin/notification-rules/:id` with `expectedVersion` → 409 + current rule when stale; whole-list PUT only imports missing rules; `GET …/:id/audit`. Rule shape validated. Page: saves one rule at a time; on 409 shows "Another admin changed this rule…" and loads the latest copy; built-in defaults merged with server rows. Without migration 10 the server falls back to the old blob (per-rule save → 503 `migration_missing`). Prior evidence: test_step6 ADM-003 (21 checks: copy, conflict, parallel edits on different rules both kept, kv trigger, reminder job runs, audit, validation, 403, anon has no access); browser 1024: toggle → row v1 + audit; 2nd admin edits via API → stale toggle shows the message and the other admin's title; next toggle → v3; reload shows 15/15 rules. Independent full regression pending. |
+| PERF-002 | PARTIAL | Admin chunk 383 KB. Entry plus react, motion and supabase ≈ 840 KB on the landing page. No pre-rendering. | All 12 desks opened in Edge at 375 and 1024 px without a page error or horizontal overflow. The compiled admin chunk was 158.45 kB. Landing entry, React and motion totaled 622.73 kB before compression. Supabase fallback sign-in passed at both widths with the local Storage/Auth origin enabled in the simulator. Hosted realtime delivery remains unverified. |
+| PERF-004 | PARTIAL | The `POST /api/auth` login alias has no rate limit and no lockout (proven: 30 wrong attempts, no lock). A successful login does not reset the counter. When Upstash times out, the lockout falls back to a counter that was never incremented. | The local counter is always kept and the larger value wins. Success clears the counter. Prior evidence: test_phase2 PERF-004 (4 checks). Independent full regression pending. |
+| PERF-003 | OWNER STEP | Needs the live API. | Owner authorization or production configuration required. See OWNER_MANUAL_STEPS.md. |
+| ALL-006 | PARTIAL | Done | Prior register records a fix. Current full-flow verification is pending. |
+| ALL-008 | PARTIAL | Done | Prior register records a fix. Current full-flow verification is pending. |
+| AUTH-006 | PARTIAL | Users still see "synchronized with Supabase database!" (`ExpertPage.tsx:2338`), "…in Supabase" (`:1523`), and "verified in MongoDB Database" on the generated PDF (`pdfGenerator.ts:108`). Admin texts say "saved to MongoDB". | Updated document upload, Meet-link failure, pricing and PDF copy. Other screens still need a wording audit. |
+| LAND-002 | DONE | Two nav bars are stacked: the dock (`ProtoBar`, sticky z-50) and the page header (sticky z-30). | The dock renders only after a portal check succeeds. Signed-in portals and public routes were exercised in Edge at 375 and 1024 px. |
+| LAND-003 | PARTIAL | Done | Prior register records a fix. Current full-flow verification is pending. |
+| UI-002 | PARTIAL | The hamburger is 44 px, but the toast close button is 30 px and other icon buttons have not been measured. | Toast dismissal target increased to 44 px. Other icon targets still need measurement. |
+| FOOT-002 | PARTIAL | The 7 Dec change deleted 13 footer links: How It Works, For Organizations, Stories, About, Blogs, Find an Expert, Browse Advisors, Book a Session, Project Review, Client Portal, Become an Expert, Expert Sign In, Expert Portal. Only "Code of Conduct" is left in that column. | Restored as real `<a href>` links (/#how, /about, /blogs, /client, /expert, /login, /terms#conduct …); a plain click keeps the in-app action, Ctrl/middle-click opens a new tab. Prior evidence: test_phase2 FOOT-002 (19 checks); browser 1024: 4 columns, "How It Works" scrolls, "Expert Sign In" opens sign-in on the expert role. Independent full regression pending. |
+| EXP-004 | PARTIAL | Done | Prior register records a fix. Current full-flow verification is pending. |
+| ADM-004 | PARTIAL | Done | Prior register records a fix. Current full-flow verification is pending. |
+| CLI-001 | PARTIAL | Pass (no change) | Prior register records a fix. Current full-flow verification is pending. |
+| SEC-01 | PARTIAL | Account takeover through registration. The user id comes from `payload.id` (`authHandler.js:172-174`). It is replaced only when Supabase Auth `createUser` succeeds, and errors are only logged before a token is issued. Registration has no e-mail format check: the sandbox accepted `"x y…@evil.io"`. An attacker who makes `createUser` fail can register with a victim expert's id, get a session for that id, read the victim's KYC files, and (as an expert) overwrite the victim's `experts` row. *Confirmed by code. In the sandbox the fake Supabase accepts any e-mail, so the takeover did not trigger there.* | The server makes the id. `isValidEmail`. An Auth "already exists" → 409. users/experts are INSERTs, and a failure → 503 with no token (and the Auth user is undone). Prior evidence: test_phase2 SEC-01 (11 checks). Independent full regression pending. |
+| SEC-02 | PARTIAL | Admin by registration. Any allow-listed e-mail gets the admin role at sign-up, with no proof of e-mail ownership. When `ADMIN_EMAILS` is unset, built-in default aliases (including typo aliases) are used (`session.js:21-36`). Login answers 404 for unknown e-mails, so free aliases can be found. | Sign-up with an admin e-mail → 403. No default list (fail closed). `/api/health` lists `ADMIN_EMAILS` when it is missing. `scripts/setAdminPassword.js` can create the first admin account. Prior evidence: test_phase2 SEC-02 (4 checks). Independent full regression pending. |
+| SEC-03 | PARTIAL | Upper-case paths skip the project-review guard. Express matches routes case-insensitively, but the guard compares case-sensitively (`server.js:2122-2171`). Sandbox: `/activity` → 403, `/Activity` → 200 (admin feed). The same trick on `/Request` skips the client-ownership override. | `app.set('case sensitive routing', true)` Prior evidence: test_phase2 SEC-03 (6 checks). Independent full regression pending. |
+| SEC-04 | PARTIAL | `POST /api/auth` is a login alias with no rate limit and no lockout. Sandbox: 30 wrong passwords → 30× 401, no 429, and the account is not locked. | Exact paths only. Prior evidence: test_phase2 SEC-04 (2 checks). Independent full regression pending. |
+| SEC-05 | PARTIAL | The e-mail is injected into the PostgREST `.or()` filter. `GET /api/bookings` builds the filter from `caller.email` (`server.js:3770`). Sandbox: registering as `e…@x.io,client_id.neq.~` → a brand-new account sees 8 bookings that are not its own (names, e-mails, prices, Meet links). | `safeEmail`/`safeKey` before the filter; e-mail validation at sign-up. Prior evidence: test_phase2 SEC-05 (3 checks). Independent full regression pending. |
+| SEC-06 | OWNER STEP | Wallet routes trust the client-sent `userId`. A user can read another user's ledger, and `POST /api/wallet/deduct` can debit another user (`server.js:4172-4208`). | Owner authorization or production configuration required. See OWNER_MANUAL_STEPS.md. |
+| SEC-07 | OWNER STEP | The legacy `POST /api/bookings` accepts any column (price, payment_status, expert_id…). `POST /api/bookings/:id/payout` then pays 85 % of that price, so an expert can credit their own wallet. | Owner authorization or production configuration required. See OWNER_MANUAL_STEPS.md. |
+| SEC-08 | OWNER STEP | The project-review status machine is not enforced. submit-project never checks status, and complete-review only refuses "Declined". With two accounts this creates wallet credit (request → decline/refund → submit → complete). | Owner authorization or production configuration required. See OWNER_MANUAL_STEPS.md. |
+| SEC-09 | PARTIAL | `resolveCaller` trusts any Supabase Auth token's e-mail. If Supabase allows public sign-up without e-mail confirmation, someone can sign up as an e-mail that exists only in `public.users` and become that user. | An Auth id that differs from the app account id → refused. An Auth-only user → plain client, never admin. Prior evidence: test_phase2 SEC-09 (5 checks). Independent full regression pending. |
+| SEC-10 | PARTIAL | The rate-limit key comes from the unverified Authorization header (`server.js:530`). A random header gives a fresh bucket, so the login, register and forgot-password limits can be bypassed (reset-e-mail bombing). | The key is the user only when the app token verifies (HMAC); auth routes are always keyed by IP. Prior evidence: test_ratelimit (3 checks, scale 1). Independent full regression pending. |
+| SEC-11 | PARTIAL | Document delete checks the `expertId` owner but not `filePath` (`server.js:1357`), so another expert's KYC file can be deleted. | Deletion compares the supplied path with the authoritative row and validates the stored owner. The owner deletion passed. |
+| SEC-12 | PARTIAL | `POST /api/uploads/avatar` needs no login. Anyone can upload to the public bucket under any ownerId, and the bytes are not checked. | Avatar uploads now use the authenticated identity, validate image signatures, and apply rate limiting. End-to-end browser verification is pending. |
+| SEC-13 | PARTIAL | `/api/availability/book` marks any slot BOOKED without a booking or payment, so a calendar can be locked. `/release` can free a slot that already has a paid booking. | `/book` → 410 for everyone. `/release` → 409 `booking_active` while the slot's booking is not cancelled/declined/rejected/refunded; 404 for an unknown slot; rate-limited; no raw errors. Prior evidence: test_phase2 SEC-13 (8 checks incl. stuck-lock control). Independent full regression pending. |
+| SEC-14 | PARTIAL | Public `/api/reviews` (CDN-cached) and the public expert list expose client e-mails and ids, and expert e-mails and `user_id`. | Public expert and review responses use selected public fields. Downstream directory, booking and admin flows remain to be verified. |
+| SEC-15 | PARTIAL | KV ownership is decided by display name (`session.js:119`). A user who renames themselves to an expert's name can read and write that expert's KV keys. | The API rejects display names as proof of KV ownership. Legacy name-keyed client queues still need migration and retesting. |
+| SEC-16 | OWNER STEP | `db.json` is tracked and pushed: 232 accounts, 19 plaintext passwords, hashes and phone numbers. (This is the known open decision H5.) | Owner authorization or production configuration required. See OWNER_MANUAL_STEPS.md. |
+| SEC-17 | PARTIAL | `/api/expert/profile-change` has no authentication (`server.js:1463`). It is latent, because the table is missing on live. | Profile changes check ownership and allowed fields. Missing-table and partial-write behavior still require verification. |
+| SEC-18 | PARTIAL | Raw internal error text is returned in about 30 places. A malformed `x-file-name` header throws. | Document deletion now returns a generic server error. Remaining routes and malformed encoded headers need review. |
+| SEC-19 | PARTIAL | Login reveals whether an account exists (404 vs 401). Ten wrong tries lock any account, the admin's included (a denial-of-service). | App sign-in returns the same credentials error for an unknown email and an incorrect password. Lockout now includes email and IP. Independent verification pending. |
+| SEC-20 | PARTIAL | Logout does not revoke the token on the server. The role inside the token wins over the DB role for 7 days. The token is kept in localStorage. | Signed-in clients and experts call server logout, and signed requests require an existing account. Role resolution now uses database role. Cross-instance revocation and fallback sign-out remain to be tested. |
+| SEC-21 | PARTIAL | No length limits on project-review text fields (each write can be 7 MB, an egress risk), no URL scheme allow-list, and `/api/experts/markup` self-edit is not clamped. | Added length checks and web-URL validation on selected review fields and bounds for expert experience and project rate. All nested payloads still need review. |
+| DATA-01 | PARTIAL | Slot booking can report success without booking. `supabaseExpertiseService.bookAvailability` (`:199`) does an anon UPDATE. RLS gives 0 rows and no error, so it returns `true`, and the `/api/availability/book` fallback never runs (called from `App.tsx:2271`). This is a double-booking risk. | Checkout is the only booking path. The page only mirrors the server result (booking row, wallet balance from the server) and never re-saves or releases. The `migration_missing` "lock without paying" fallback is removed. Clear messages ("Nothing was booked and no money was taken"). Dead client helpers removed. Prior evidence: test_phase2 DATA-01 (8 checks); browser 1024: book → one booking, real name, one ₹650 debit, slot BOOKED; browser 375: slot taken by another client between page load and confirm → "Double-Booking Prevented", nothing charged. Independent full regression pending. |
+| DATA-02 | PARTIAL | The booking status update fallback (`consultationBookingService.ts:823`) fakes success when RLS silently blocks it, so accept, decline or Meet link can show "saved" when nothing was saved. | `updateBookingStatus`/`deleteBooking` are API-only and return the server's error. Prior evidence: test_phase2 DATA-02 (3 checks: stranger 403, expert accept really stored as `accepted`, unknown id → 404). Independent full regression pending. |
+| DATA-03 | PARTIAL | The expert-id lookups by e-mail (`ExpertPage.tsx:1041`, `AdminGovernancePortal.tsx:220`) always return nothing in production. | Expert page uses `/api/auth/me`; admin uses `/api/experts/<email>` for `user_id`. Prior evidence: browser 1024: expert portal shows "Verified History" and the verified banner for Priya Raman. Independent full regression pending. |
+| DATA-04 | PARTIAL | Remaining fake or misleading data: seeded blog articles by invented authors appear when the blog DB is empty (`data/blogArticles.ts`), there is a "Simulated PDF Download" alert (`App.tsx:1908`), and a "Bank payout (simulated)" row is written to the ledger (`ExpertPage.tsx:2221`, *payment-adjacent*). | The public list has distinct loading, empty and error states. The article page and build now use published CMS content. The dossier has a real browser print/save-as-PDF action. Payout wording remains owner-gated. |
+| DATA-05 | PARTIAL | Shared state is kept per browser: `admin_deleted_sessions` (one admin's hide-list), `expert_declined*`, and the expert's earnings and trend (local only, so they differ per device). | Removed the admin local hide-list and expert declined-ID list. Expert booking decisions use the server. Migration 14 computes monthly earnings and four weekly totals from successful expert service credits. PGlite totals, rollback/reapply, and the expert API passed. Legacy multi-device and concurrency checks remain open. |
+| RT-01 | PARTIAL | Realtime `postgres_changes` on bookings, experts and expert_documents never fires for the anon key (RLS), so the UI relies on polling. The anon broadcast channels can be spoofed, and `ExpertPage.tsx:1127` writes `verified` from a broadcast into the profile. | `postgres_changes` listeners removed. Broadcasts are only "re-read now" hints: bookings → `GET /api/bookings?id=` (role-scoped, `safeKey`), expert → `GET /api/experts/:id?fresh=` (404 → signed out), admin → debounced refresh. Nothing from a broadcast payload is written into the UI. Prior evidence: test_phase2 RT-01 (6 checks: own client/expert see the row, another client gets 0 rows, no session → 401, malformed id → 400, no `postgres_changes` in the bundle). Independent full regression pending. |
+| CODE-01 | DONE | Dead code: `supabaseNotificationService.ts` (never called), sample constants in `App.tsx`, `server/password-reset/resetRoutes.js` (never imported). | No imports remained for the sample arrays, unused notification service or legacy reset router. Removed dead definitions. TypeScript and Vite passed. |
+| SEO-002 | DONE | Canonicals come from the raw path, so `/about/`, `/home`, `/landing` and `/index.html` each become their own canonical, and `?page=about` gets canonical `/`. | Canonical paths come from route metadata. Edge at 375 and 1024 px resolved /about/ and /?page=about to /about, and /home to /. |
+| SEO-003 | DONE | `og:image` is the 512×512 favicon (259 KB). There is no 1200×630 image and no width, height or alt tags. | The simulator served the JPEG with HTTP 200. Its encoded dimensions were 1200 × 630. |
+| SEO-004 | DONE | No structured data (Organization, WebSite, Article, BreadcrumbList). | Parsed JSON-LD on 18 public URLs. The expected Organization, BreadcrumbList or Article was present for each page. |
+| SEO-005 | DONE | The sitemap `lastmod` is always today. The legal pages have no description of their own. | test_step7 compared article dates with the CMS, the blog index with the latest article, and legal pages with the legal version. Undated static pages omitted lastmod. |
+| PERF-005 | PARTIAL | The Google Fonts stylesheet blocks rendering (3 families, one of them a variable font). | Font stylesheet loads with print media until app initialization. Production waterfall has not been measured. |
+| PERF-006 | PARTIAL | No long-cache header for hashed `/assets/*`. | Immutable one-year cache header configured on /assets/. Verify through production CDN after deployment. |
+| PERF-007 | PARTIAL | `<img>` tags have no width, height or `loading="lazy"` (CLS). Two unused 1.5 MB PNGs are in `public/`. | Removed two unreferenced 1.55 MB PNGs. Image dimensions and lazy-loading audit incomplete. |
+| CON-01 | PARTIAL | No `unhandledrejection` handler. The video `console.warn` fires on every visit when autoplay is blocked. | Unhandled promise failures produce a user message. Background video fallback logging now uses debug level. Browser console check pending. |
+| QA-01 | PARTIAL | The 35/35 suite missed AUTH-001's broken regex, the footer regression and every SEC item. The sandbox sets `RATE_LIMIT_SCALE=50`, which hides rate-limit bugs. The fake Supabase accepts invalid e-mails. The whole harness lives in a temp folder that a reboot can wipe. | Harness moved to `tests/qa-sandbox/` (run.sh, vercel-sim with real rewrites and 404, sandbox_prelude.sql, lib.mjs). The fake Supabase rejects invalid e-mails like GoTrue. `test_ratelimit.mjs` runs its own API instance with `RATE_LIMIT_SCALE=1`. Prior evidence: fresh DB: baseline + migrations 01–07 apply. Independent full regression pending. |
+| UPL-001 | PARTIAL | Function body limit prevented larger PDFs. | The signed 5 MiB PDF test passed prepare, direct PUT, verification, row persistence and owner deletion. Migration 13 enforces a 10 MiB PDF-only bucket and preserves previous limits on rollback. Edge confirmed 5 MiB documents from the signed-in expert portal at both widths. Hosted storage policies, abandoned uploads and competing replacements still require verification. |
+| BLOG-002 | DONE | Seed articles used invented bylines and stock imagery. | Repeat, rollback and reapply passed in PGlite. The bundle contained neither invented byline nor the stock face URL. The rendered article showed Mentora Editorial Team at both widths. Applying migration 12 on production is an owner step. |
 
-If migration 01 prints a NOTICE about duplicate slots or bookings, the matching unique index was skipped. Clean up the duplicates and re-run 01.
+| A11Y-01 | PARTIAL | Application overlays lacked dialog semantics and keyboard containment. | Added a shared dialog surface to account access, profile, dossier, booking, project request and footer overlays. Tab wrapped and Escape closed the authentication dialog at both widths. Other overlays remain to be audited. |
+| A11Y-02 | PARTIAL | The cookie banner was difficult to reach and preference management lacked keyboard handling. | Focus moves to the banner. The manage view supports Tab containment and Escape. Edge opened preferences, dismissed management and rejected analytics at both widths. |
+| A11Y-03 | PARTIAL | Background motion needed a discoverable pause control that did not obscure other controls. | The toggle now occupies normal layout space. The remote video was blocked during browser tests, so playback and the new control position require a final visual check with a local media fixture. |
+| A11Y-04 | PARTIAL | Hero and registration controls lacked clear labels. | The hero input has an accessible name, role choices use a fieldset, and links are outside the consent label. Edge located the checkbox by its full name and completed registration at both widths. Full focus-ring inventory pending. |
+| A11Y-05 | PARTIAL | Toast timing and dismissal interfered with keyboard interaction. | Toasts keep alert/status roles, pause on hover and focus, and scope Escape to the message. The close target is 44 px. Screen-reader and timed dismissal checks pending. |
+| A11Y-06 | PARTIAL | Small muted text lacked sufficient dark-theme contrast. | Raised dark-theme slate-500 text to #94a3b8. All public surfaces and states still need measurement. |
 
-**Optional, older:** `supabase/egress-fix/*.sql` (slim read functions). The code works without it.
+The npm registry reported six high and one moderate dependency findings. Production changes, wallet decisions and media encoding remain with the owner. See OWNER_MANUAL_STEPS.md and NEXT_STEPS_AND_RISKS.md.
 
-**3. Vercel environment variables:**
+## Latest verification
 
-| Variable | Required? |
-|---|---|
-| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Already set |
-| `SESSION_SECRET` (long random string) | New, recommended |
-| `ADMIN_EMAILS` | New, recommended |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_FROM`, `FRONTEND_URL` | Needed for password reset |
-| `RATE_LIMIT_SCALE` | **Must not** be set |
+- A fresh PGlite database applied all forward migrations through 14, excluding the intentionally disabled migration 08. Both the empty-CMS build and the seeded build succeeded. /api/health reported no pending migration.
+- test_step7 verified the public HTML, JPEG dimensions, built bylines, chart split, sitemap and legal dates. test_signed_pdf, test_migration13 and test_earnings passed. test_step6 returned 74/74.
+- Selected phase2 regression sections returned 35/35. Selected qa1207 sections returned 18/18. These are subset results. The complete historical suites and attack-reproduction cases have no new pass result.
+- Edge completed public navigation, client registration and sign-in, expert and admin sign-in, booking through the local wallet, expert acceptance (HTTP 200 at both widths), newsletter submission, blog byline display and privacy-page rendering at both widths. Each of the 12 admin desks rendered. External HTTP requests were blocked for these browser checks.
+- Earnings use the Asia/Kolkata calendar month and four consecutive seven-day periods ending today. The aggregate includes successful expert credits linked to a booking or project review. It performs no wallet writes.
 
-**4. Deploy** the branch: merge to `main` yourself, or create a Vercel preview from the branch first.
-
-**5. Post-deploy checks** (about 5 minutes; also in `SETUP_CHECKLIST.md`):
-1. `GET /api/health` returns `"database":"connected"`.
-2. Sign in as client, expert and admin.
-3. Top up ₹100 twice with the same retry; it is credited once.
-4. Book a slot; a double-click books it once.
-5. As the expert: accept, add the Meet link, complete. The expert is credited once.
-6. As the admin: approve a KYC application; the expert appears on the landing page.
-7. Signed out, `GET /api/experts` contains no `phone` field.
-8. With the anon key, `POST /rest/v1/rpc/wallet_apply_transaction` returns permission denied.
+The final legal build rendered the full Privacy, Terms, Refund and Contact components into raw HTML. The simulator-only QA_LOCAL_STORAGE setting allowed browser Auth and Storage calls to the local stand-in during the fallback and KYC checks. The simulator was returned to its default CSP afterward. No CloudFront video was downloaded.

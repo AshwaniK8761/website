@@ -216,6 +216,8 @@ export interface NotificationRule {
   enabled: boolean;
   priority: 'low' | 'medium' | 'high' | 'urgent';
   delayMinutes?: number;
+  /** Server row version (QA ADM-003): a save only succeeds if nobody saved this rule in between. */
+  version?: number;
 }
 
 export interface NotificationTemplate {

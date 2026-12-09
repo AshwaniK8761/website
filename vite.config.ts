@@ -39,9 +39,36 @@ function productionApiPlugin(): Plugin {
   }
 }
 
+/**
+ * PERF-007: fonts are self-hosted (@fontsource-variable, font-display: swap). Preload the two
+ * Latin files every page uses so text paints in the right font without waiting for the CSS.
+ */
+function preloadFontsPlugin(): Plugin {
+  return {
+    name: 'preload-fonts',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, ctx) {
+        const files = Object.keys(ctx.bundle || {}).filter((f) =>
+          /assets\/(inter|plus-jakarta-sans)-latin-wght-normal-[^/]+\.woff2$/.test(f))
+        const tags = files.map((f) => `<link rel="preload" href="/${f}" as="font" type="font/woff2" crossorigin>`).join('\n    ')
+        return tags ? html.replace('</head>', `    ${tags}\n  </head>`) : html
+      }
+    }
+  }
+}
+
 // https://vite.dev/config/
-export default defineConfig({
-  plugins: [react(), tailwindcss(), productionApiPlugin()],
+export default defineConfig(({ command }) => ({
+  plugins: [react(), tailwindcss(), productionApiPlugin(), preloadFontsPlugin()],
+  // QA ALL-006: production builds ship no console.log / console.debug / console.info output
+  // (console.warn / console.error stay: they report real problems). Dev keeps all logs.
+  define: command === 'build' ? {
+    'console.log': '(() => {})',
+    'console.debug': '(() => {})',
+    'console.info': '(() => {})'
+  } : {},
   build: {
     rollupOptions: {
       output: {
@@ -51,7 +78,7 @@ export default defineConfig({
           if (!id.includes('node_modules')) return undefined
           if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'vendor-react'
           if (/node_modules[\\/](@supabase|iceberg-js)[\\/]/.test(id)) return 'vendor-supabase'
-          if (/node_modules[\\/](framer-motion|motion-dom|motion-utils)[\\/]/.test(id)) return 'vendor-motion'
+          // (framer-motion is NOT forced into one chunk any more: its features load later via LazyMotion, B2-10)
           return undefined
         }
       }
@@ -62,4 +89,4 @@ export default defineConfig({
       ignored: ['**/db.json', '**/scratch/**', '**/server_docs/**', '**/dist/**', '**/*.log']
     }
   }
-})
+}))

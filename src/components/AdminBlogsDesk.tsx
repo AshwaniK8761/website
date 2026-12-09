@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { ModalSurface } from './ModalSurface';
 import {
   BookOpen,
   Plus,
@@ -42,27 +43,20 @@ import {
   BlogArticleSection
 } from '../types';
 import { mongoDB } from '../mongoDBService';
+import { initialsAvatar } from '../lib/avatar';
 
 interface AdminBlogsDeskProps {
   theme?: 'dark' | 'light';
   onNavigateToPublicBlog?: (slug?: string) => void;
 }
 
+// QA BLOG-002: the presets used to offer invented people ("Dr. Sunita Rao", "Krishnan Iyer") with
+// stock photos of strangers. Only the real editorial byline is offered; add real authors by name.
 const DEFAULT_EDITORIAL_PRESETS = [
   {
     title: 'Mentora Editorial Team',
-    role: 'Knowledge Exchange & Senior Advisory Council',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80'
-  },
-  {
-    title: 'Dr. Sunita Rao',
-    role: 'Former Chief Strategy Officer & Senior Advisory Fellow',
-    avatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=256&q=80'
-  },
-  {
-    title: 'Krishnan Iyer',
-    role: 'Executive Director & Corporate Governance Lead',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=256&q=80'
+    role: 'Mentora editorial',
+    avatar: ''
   }
 ];
 
@@ -132,7 +126,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
   const [formExcerpt, setFormExcerpt] = useState('');
   const [formAuthorName, setFormAuthorName] = useState('Mentora Editorial Team');
   const [formAuthorRole, setFormAuthorRole] = useState('Knowledge Exchange & Senior Advisory Council');
-  const [formAuthorAvatar, setFormAuthorAvatar] = useState('https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80');
+  const [formAuthorAvatar, setFormAuthorAvatar] = useState('');
   const [formReadTime, setFormReadTime] = useState('5 min read');
   const [formDate, setFormDate] = useState('October 2026');
   const [formCoverImage, setFormCoverImage] = useState('https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1600&q=80');
@@ -226,7 +220,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
     setFormExcerpt('');
     setFormAuthorName('Mentora Editorial Team');
     setFormAuthorRole('Knowledge Exchange & Senior Advisory Council');
-    setFormAuthorAvatar('https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80');
+    setFormAuthorAvatar('');
     setFormReadTime('5 min read');
     setFormDate(new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }));
     setFormCoverImage(CURATED_IMAGE_PRESETS[0].url);
@@ -257,7 +251,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
     setFormExcerpt(art.excerpt || art.summary || '');
     setFormAuthorName(art.author?.name || art.authorName || 'Mentora Editorial Team');
     setFormAuthorRole(art.author?.role || art.authorRole || 'Knowledge Exchange');
-    setFormAuthorAvatar(art.author?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80');
+    setFormAuthorAvatar(art.author?.avatar || '');
     setFormReadTime(art.readTime || '5 min read');
     setFormDate(art.date || new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }));
     setFormCoverImage(art.coverImage || art.image || CURATED_IMAGE_PRESETS[0].url);
@@ -510,7 +504,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                 ? 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
                 : 'bg-slate-900/60 hover:bg-slate-800 text-slate-300 border-white/10'
             }`}
-            title="Refresh from Supabase"
+            title="Refresh articles"
           >
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             <span className="hidden sm:inline">Sync</span>
@@ -560,7 +554,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
             {feedback.type === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
             <span>{feedback.message}</span>
           </div>
-          <button onClick={() => setFeedback(null)} className="cursor-pointer opacity-70 hover:opacity-100">
+          <button aria-label="Close" onClick={() => setFeedback(null)} className="cursor-pointer opacity-70 hover:opacity-100">
             <X size={14} />
           </button>
         </div>
@@ -582,7 +576,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           <p className={`text-2xl font-black mt-2 font-mono ${isLight ? 'text-slate-900' : 'text-white'}`}>
             {stats.total}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1">Live in Supabase</p>
+          <p className="text-[11px] text-slate-500 mt-1">Published and live</p>
         </div>
 
         <div
@@ -676,7 +670,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
             }`}
           />
           {searchQuery && (
-            <button
+            <button aria-label="Close"
               onClick={() => setSearchQuery('')}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
             >
@@ -708,7 +702,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           </div>
 
           {/* Category Dropdown Filter */}
-          <select
+          <select aria-label="Filter by category"
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             className={`px-3 py-2 rounded-xl text-xs font-semibold border outline-none cursor-pointer ${
@@ -724,7 +718,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           </select>
 
           {/* Featured Filter */}
-          <select
+          <select aria-label="Filter by featured"
             value={featuredFilter}
             onChange={(e) => setFeaturedFilter(e.target.value as any)}
             className={`px-3 py-2 rounded-xl text-xs font-semibold border outline-none cursor-pointer ${
@@ -795,7 +789,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                       {/* Image Thumbnail */}
                       <td className="py-3 px-4">
                         <div className="w-12 h-10 rounded-lg overflow-hidden border border-white/10 bg-slate-800 flex-shrink-0">
-                          <img
+                          <img width={1200} height={675} loading="lazy" decoding="async"
                             src={art.coverImage || art.image}
                             alt=""
                             className="w-full h-full object-cover"
@@ -844,8 +838,8 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                       {/* Author */}
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-2">
-                          <img
-                            src={art.author?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80'}
+                          <img width={24} height={24} loading="lazy" decoding="async"
+                            src={art.author?.avatar || initialsAvatar(art.author?.name || 'Mentora')}
                             alt=""
                             className="w-6 h-6 rounded-full object-cover flex-shrink-0"
                           />
@@ -958,7 +952,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
           CONTENT EDITOR MODAL (STUDIO)
       ============================================================== */}
       {showEditorModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md overflow-y-auto">
+        <ModalSurface onDismiss={() => setShowEditorModal(false)} aria-label="Article editor" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md overflow-y-auto">
           <div
             className={`w-full max-w-4xl max-h-[92vh] rounded-3xl border shadow-2xl flex flex-col overflow-hidden my-auto ${
               isLight ? 'bg-white border-slate-300' : 'bg-[#0E131F] border-white/10'
@@ -983,7 +977,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                <button
+                <button aria-label="Close"
                   onClick={() => setShowEditorModal(false)}
                   className={`p-2 rounded-xl border text-slate-400 hover:text-white transition-colors cursor-pointer ${
                     isLight ? 'border-slate-300 hover:bg-slate-100' : 'border-white/10 hover:bg-white/5'
@@ -1090,7 +1084,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                   <label className="block font-bold mb-1.5 text-slate-400">
                     Category <span className="text-rose-500">*</span>
                   </label>
-                  <select
+                  <select aria-label="Category"
                     value={formCategory}
                     onChange={(e) => setFormCategory(e.target.value)}
                     className={`w-full px-3.5 py-2.5 rounded-xl border font-semibold outline-none cursor-pointer ${
@@ -1120,7 +1114,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
 
                 <div>
                   <label className="block font-bold mb-1.5 text-slate-400">Display Order</label>
-                  <input
+                  <input aria-label="Display order"
                     type="number"
                     value={formDisplayOrder}
                     onChange={(e) => setFormDisplayOrder(parseInt(e.target.value, 10) || 1)}
@@ -1177,7 +1171,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">Author Name</label>
-                    <input
+                    <input aria-label="Author name"
                       type="text"
                       value={formAuthorName}
                       onChange={(e) => setFormAuthorName(e.target.value)}
@@ -1188,7 +1182,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">Author Role</label>
-                    <input
+                    <input aria-label="Author role"
                       type="text"
                       value={formAuthorRole}
                       onChange={(e) => setFormAuthorRole(e.target.value)}
@@ -1199,7 +1193,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">Avatar Photo URL</label>
-                    <input
+                    <input aria-label="Author photo link"
                       type="text"
                       value={formAuthorAvatar}
                       onChange={(e) => setFormAuthorAvatar(e.target.value)}
@@ -1224,6 +1218,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                     <span>Upload Image</span>
                     <input
                       type="file"
+                      aria-label="Upload cover image"
                       accept="image/*"
                       onChange={handleImageFileUpload}
                       className="hidden"
@@ -1233,7 +1228,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
 
                 <div className="flex flex-col sm:flex-row items-center gap-4">
                   <div className="w-full sm:w-48 h-28 rounded-xl overflow-hidden border border-white/15 bg-black/40 flex-shrink-0 relative group">
-                    <img
+                    <img width={1200} height={675} loading="lazy" decoding="async"
                       src={formCoverImage}
                       alt="Cover preview"
                       className="w-full h-full object-cover"
@@ -1301,7 +1296,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                       <span className="w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center font-bold text-[11px] flex-shrink-0">
                         {idx + 1}
                       </span>
-                      <input
+                      <input aria-label="Key point"
                         type="text"
                         value={point}
                         onChange={(e) => {
@@ -1313,7 +1308,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                           isLight ? 'bg-white border-slate-300' : 'bg-black/30 border-white/10 text-white'
                         }`}
                       />
-                      <button
+                      <button aria-label="Delete"
                         type="button"
                         onClick={() => {
                           const updated = formKeyTakeaways.filter((_, i) => i !== idx);
@@ -1465,7 +1460,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                               updated[idx].quotee = e.target.value;
                               setFormSections(updated);
                             }}
-                            placeholder="Quotee attribution (e.g. Dr. Sunita Rao, Advisory Fellow)"
+                            placeholder="Source of this quotation"
                             className={`w-full px-3 py-1.5 rounded-lg border text-xs outline-none ${
                               isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-black/20 border-white/10 text-white'
                             }`}
@@ -1574,14 +1569,14 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </ModalSurface>
       )}
 
       {/* ==============================================================
           CATEGORY MANAGEMENT MODAL
       ============================================================== */}
       {showCategoryModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+        <ModalSurface onDismiss={() => setShowCategoryModal(false)} aria-label="Categories" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
           <div
             className={`w-full max-w-xl rounded-3xl border shadow-2xl overflow-hidden flex flex-col ${
               isLight ? 'bg-white border-slate-300' : 'bg-[#0E131F] border-white/10'
@@ -1596,7 +1591,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                   Manage Content Categories
                 </h3>
               </div>
-              <button
+              <button aria-label="Close"
                 onClick={() => setShowCategoryModal(false)}
                 className="text-slate-400 hover:text-white cursor-pointer"
               >
@@ -1688,14 +1683,14 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </ModalSurface>
       )}
 
       {/* ==============================================================
           DELETE CONFIRMATION MODAL
       ============================================================== */}
       {deleteConfirmArticle && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+        <ModalSurface onDismiss={() => setDeleteConfirmArticle(null)} aria-label="Delete article" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
           <div
             className={`w-full max-w-md p-6 rounded-3xl border shadow-2xl space-y-4 ${
               isLight ? 'bg-white border-slate-300' : 'bg-[#0E131F] border-white/10'
@@ -1730,14 +1725,14 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </ModalSurface>
       )}
 
       {/* ==============================================================
           FULL PUBLIC FIDELITY PREVIEW MODAL
       ============================================================== */}
       {previewArticle && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-black/85 backdrop-blur-md">
+        <ModalSurface onDismiss={() => setPreviewArticle(null)} aria-label="Article preview" className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6 bg-black/85 backdrop-blur-md">
           <div
             className={`w-full max-w-5xl h-[92vh] rounded-3xl border shadow-2xl flex flex-col overflow-hidden ${
               previewTheme === 'light' ? 'bg-[#FEF7EB] text-[#3E1117] border-amber-900/20' : 'bg-[#120D0E] text-[#F8EEE2] border-white/10'
@@ -1788,7 +1783,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                   {previewTheme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
                 </button>
 
-                <button
+                <button aria-label="Close"
                   onClick={() => setPreviewArticle(null)}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
                 >
@@ -1805,7 +1800,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                 {/* Eyebrow */}
                 <div className="flex items-center gap-2 mb-4">
                   <span className={`px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider ${
-                    previewTheme === 'light' ? 'bg-[#601D22]/10 text-[#601D22]' : 'bg-[#A94B55]/20 text-[#A94B55]'
+                    previewTheme === 'light' ? 'bg-[#601D22]/10 text-[#601D22]' : 'bg-[#A94B55]/20 text-[#D97782]'
                   }`}>
                     {previewArticle.category}
                   </span>
@@ -1829,8 +1824,8 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
 
                 {/* Author Info */}
                 <div className="flex items-center gap-3 py-4 border-y border-white/10 mb-8">
-                  <img
-                    src={previewArticle.author?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80'}
+                  <img width={40} height={40} loading="lazy" decoding="async"
+                    src={previewArticle.author?.avatar || initialsAvatar(previewArticle.author?.name || 'Mentora')}
                     alt=""
                     className="w-10 h-10 rounded-full object-cover"
                   />
@@ -1845,7 +1840,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
 
                 {/* Cover Image */}
                 <div className="rounded-2xl overflow-hidden mb-8 border border-white/10 shadow-lg">
-                  <img
+                  <img width={1200} height={675} loading="lazy" decoding="async"
                     src={previewArticle.coverImage || previewArticle.image}
                     alt=""
                     className="w-full h-64 sm:h-80 object-cover"
@@ -1910,7 +1905,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </ModalSurface>
       )}
     </div>
   );

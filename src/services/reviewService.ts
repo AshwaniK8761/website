@@ -1,5 +1,4 @@
 // Dynamic Review & Rating Calculation Service
-import { supabase } from '../supabaseClient';
 
 export interface ExpertReview {
   id: string;

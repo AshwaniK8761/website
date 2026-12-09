@@ -15,14 +15,13 @@ import { supabase } from './supabaseClient.js';
 
 const TOKEN_PREFIX = 'mst1';
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
-// Admin allow-list (PDF 4.4 / E13): read from the ADMIN_EMAILS environment variable
-// (comma-separated). When the variable is not set, the three addresses that were hard-coded
-// here before are used, so existing admin sign-ins keep working.
-const DEFAULT_ADMIN_EMAILS = [
-  'kushwahaashwani12@gmail.com',
-  'kushwaahaashwani12@gmail.com',
-  'kushwaashwani12@gmail.com'
-];
+// Admin allow-list (PDF 4.4 / E13): read ONLY from the ADMIN_EMAILS environment variable
+// (comma-separated). QA SEC-02: there is no built-in fallback list any more. Unset = nobody is
+// an admin (fail closed); /api/health then reports ADMIN_EMAILS as a missing setting.
+const DEFAULT_ADMIN_EMAILS = [];
+export function adminEmailsConfigured() {
+  return Boolean(String(process.env.ADMIN_EMAILS || '').trim());
+}
 // Read lazily: ES-module imports run before server.js calls dotenv.config(), so the variable
 // may not be loaded yet when this file is first evaluated.
 let adminEmailsCache = null;
@@ -117,7 +116,7 @@ async function identityForEmail(email) {
   if (e.data?.user_id) ids.add(String(e.data.user_id));
   // display names: the portals still key some KV queues by name (e.g. expert_requests_<name>)
   const names = new Set([u.data?.full_name, e.data?.name].map((n) => String(n || '').toLowerCase().trim()).filter(Boolean));
-  const value = { ids, names, dbRole: u.data?.role || (e.data ? 'expert' : null), tv: Number(u.data?.token_version) || 0 };
+  const value = { ids, names, dbRole: u.data?.role || (e.data ? 'expert' : null), tv: Number(u.data?.token_version) || 0, userId: u.data?.id ? String(u.data.id) : null };
   cacheSet(identityCache, email, value);
   return value;
 }
@@ -127,7 +126,26 @@ export async function currentTokenVersion(email) {
   try { return (await identityForEmail(String(email || '').toLowerCase().trim())).tv || 0; } catch { return 0; }
 }
 /** Drop the cached identity so a revocation applies immediately on this instance. */
-export function forgetIdentity(email) { identityCache.delete(String(email || '').toLowerCase().trim()); }
+export function forgetIdentity(email) {
+  const e = String(email || '').toLowerCase().trim();
+  identityCache.delete(e);
+  tokenVersionCache.delete(e);
+}
+
+// SEC-20: sign-out bumps users.token_version. Other server instances keep the identity cached for
+// 5 minutes, so the version alone is re-read after TV_CACHE_MS: a signed-out token stops working on
+// EVERY instance within 20 s (one tiny indexed read per user per instance per 20 s).
+const tokenVersionCache = new Map(); // email -> { value, expiresAt }
+const TV_CACHE_MS = Math.max(1000, Number(process.env.TOKEN_VERSION_CACHE_MS) || 20_000);
+async function freshTokenVersion(email, fallback) {
+  const hit = tokenVersionCache.get(email);
+  if (hit && hit.expiresAt > Date.now()) return hit.value;
+  const { data, error } = await supabase.from('users').select('token_version').eq('email', email).maybeSingle();
+  const value = error ? fallback : Number(data?.token_version) || 0;
+  if (tokenVersionCache.size > 2000) tokenVersionCache.clear();
+  tokenVersionCache.set(email, { value, expiresAt: Date.now() + TV_CACHE_MS });
+  return value;
+}
 
 /**
  * Who is calling? Reads `Authorization: Bearer <token>` only.
@@ -166,9 +184,22 @@ export async function resolveCaller(req) {
 
   const identity = await identityForEmail(email);
   // admin-logout / password change bump users.token_version: older signed tokens stop working
-  if (via === 'session' && identity.tv > (Number(own?.tv) || 0)) return null;
+  if (via === 'session') {
+    if (!identity.userId) return null;
+    const tv = Math.max(identity.tv || 0, await freshTokenVersion(email, identity.tv || 0));
+    if (tv > (Number(own?.tv) || 0)) return null;
+  }
+  // QA SEC-09: a Supabase Auth login proves only that someone controls THAT Auth user. If the
+  // app already has an account (users row) for the e-mail under a different id, the Auth user is
+  // not that account (e.g. a sign-up made with the public anon key) and is refused. Without an
+  // app account, the Auth user is an ordinary client: never admin, never someone else's ids.
+  if (via === 'supabase-auth') {
+    const authId = extraIds[0];
+    if (identity.userId && identity.userId !== authId) return null;
+    if (!identity.userId) return { email, role: 'client', ids: new Set([authId]), names: new Set(), via };
+  }
   const ids = new Set([...identity.ids, ...extraIds]);
-  const finalRole = isAdminEmail(email) ? 'admin' : (role || identity.dbRole || 'client');
+  const finalRole = isAdminEmail(email) ? 'admin' : identity.dbRole === 'expert' ? 'expert' : 'client';
   return { email, role: finalRole, ids, names: identity.names || new Set(), via };
 }
 

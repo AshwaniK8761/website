@@ -1,7 +1,13 @@
 import React, { StrictMode, Component, ErrorInfo, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
+import '@fontsource-variable/inter/wght.css'
+import '@fontsource-variable/plus-jakarta-sans/wght.css'
+import '@fontsource-variable/bricolage-grotesque/wght.css'
 import './index.css'
 import App from './App.tsx'
+import { LazyMotion } from 'framer-motion'
+// B2-10: framer-motion's animation features are a separate, later download.
+const loadMotionFeatures = () => import('./lib/motionFeatures').then((m) => m.default)
 import { DomainsProvider } from './context/DomainsContext'
 import ServiceStatusBanner from './components/ServiceStatusBanner'
 import ConsentAnalytics from './components/ConsentAnalytics'
@@ -19,6 +25,9 @@ installApiAuth()
 
 // alert() → accessible, non-blocking toasts (see src/lib/toastAlerts.ts).
 installToastAlerts()
+window.addEventListener('unhandledrejection', event => {
+  if (event.reason?.name !== 'AbortError') window.alert('An action could not be completed. Please try again.')
+})
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -79,7 +88,9 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <RootErrorBoundary>
       <DomainsProvider>
-        <App />
+        <LazyMotion features={loadMotionFeatures}>
+          <App />
+        </LazyMotion>
         <ServiceStatusBanner />
         <ConsentAnalytics />
       </DomainsProvider>

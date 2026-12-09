@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { motion, useMotionValue, useSpring, useTransform, type MotionValue, AnimatePresence } from "framer-motion";
+import { m as motion, useMotionValue, useSpring, useTransform, type MotionValue, AnimatePresence } from "framer-motion";
 import { Compass, UserCheck, Briefcase, GraduationCap, ShieldCheck } from "lucide-react";
 
 export interface NavItemConfig {

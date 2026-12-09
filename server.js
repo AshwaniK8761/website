@@ -31,15 +31,20 @@ import {
   uploadAvatarFromDataUrl
 } from './server/egressHelpers.js';
 import { handleApiMiddleware } from './server/authHandler.js';
-import { resolveCaller, parseOwnedStoragePath } from './server/session.js';
+import { resolveCaller, parseOwnedStoragePath, adminEmailsConfigured, verifySessionToken } from './server/session.js';
 import { safeKey, safeId, safeEmail, absentOrSafeKey, absentOrSafeEmail } from './server/filterSafe.js';
 import { normalizeBookingStatus } from './server/bookingStatus.js';
 import { handleDomainApiMiddleware } from './server/domainHandler.js';
 import { handleBlogApiMiddleware } from './server/blogHandler.js';
+import { jsonShapeGuard, isWebUrl } from './server/inputLimits.js';
+import { registerNewsletterRoutes } from './server/newsletter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const app = express();
+// QA SEC-03: Express matched '/api/project-reviews/Activity' to the '/activity' route while the
+// guard (which compares lower-case words) let it through. Paths are case-sensitive everywhere now.
+app.set('case sensitive routing', true);
 const PORT = process.env.PORT || 3000;
 
 process.on('uncaughtException', (err) => {
@@ -64,16 +69,44 @@ function corsAllowed(origin, host) {
 app.use(cors((req, cb) => cb(null, { origin: corsAllowed(req.headers.origin, req.headers.host) })));
 // Body caps: Vercel functions accept at most 4.5 MB anyway; keep JSON small so a bad client
 // cannot make an instance parse huge payloads (base64 blog covers are limited to 5 MB in the UI).
-app.use(express.json({ limit: '7mb' }));
-app.use(express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '11mb' }));
+app.use(express.json({
+  limit: '7mb',
+  // Part C: the Razorpay webhook signature is computed over the exact bytes received.
+  verify: (req, _res, buf) => { if (String(req.originalUrl || '').startsWith('/api/payment/webhook')) req.rawBody = Buffer.from(buf); }
+}));
+app.use(express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '5mb' }));
+// KYC PDFs: 4 MB (Vercel accepts at most 4.5 MB per request body). QA EXP-003.
+const MAX_KYC_PDF_BYTES = 4 * 1024 * 1024;
 
 // Gracefully handle malformed JSON bodies
 app.use((err, req, res, next) => {
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     return res.status(400).json({ success: false, error: 'Malformed JSON payload' });
   }
+  if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+    return res.status(413).json({ success: false, code: 'too_large', error: 'The request is too large.' });
+  }
   next(err);
 });
+// SEC-21 / B1-5: depth, list, field-count and string-length limits on every JSON write body.
+app.use(jsonShapeGuard);
+
+/**
+ * SEC-18: one way to answer a failed request. An intended 4xx (err.status 400–499 set by our own
+ * code) keeps its message; anything else is logged with a short reference code and answered with a
+ * generic message, so SQL or provider text never reaches the browser. Users can quote the code.
+ */
+function sendServerError(res, err, fallback = 'The request could not be completed. Please try again.') {
+  const status = Number(err?.status || err?.statusCode);
+  if (status >= 400 && status < 500 && typeof err?.message === 'string') {
+    return res.status(status).json({ success: false, error: err.message.slice(0, 300) });
+  }
+  const ref = crypto.randomBytes(4).toString('hex');
+  console.error(`[server-error ${ref}]`, err?.message || err);
+  const message = typeof fallback === 'string' && !fallback.startsWith('[') ? fallback : 'The request could not be completed. Please try again.';
+  if (res.headersSent) return;
+  res.status(500).json({ success: false, error: `${message} (reference ${ref})`, ref });
+}
 
 // After any write request (POST/PUT/PATCH/DELETE) finishes, drop the short server-side read
 // cache so the next read returns the freshly saved data (see server/egressHelpers.js).
@@ -84,14 +117,18 @@ app.use((req, res, next) => {
 
 // Compressed profile photos → public "avatars" bucket (CDN cached). Only the URL is stored in
 // the database — never the image itself. The browser compresses to WebP first.
-app.post('/api/uploads/avatar', async (req, res) => {
+app.post('/api/uploads/avatar', rateLimit('avatar', 12, 60000), async (req, res) => {
   try {
-    const { ownerId, fileData, contentType } = req.body || {};
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    const ownerId = [...caller.ids][0];
+    if (!ownerId) return res.status(403).json({ success: false, error: 'Account unavailable.' });
+    const { fileData, contentType } = req.body || {};
     const url = await uploadAvatarFromDataUrl({ ownerId, fileData, contentType });
     res.json({ success: true, url });
   } catch (err) {
     console.error('[uploads/avatar] failed:', err.message);
-    res.status(err.status || 500).json({ success: false, error: err.message || 'Upload failed' });
+    sendServerError(res, err, 'Upload failed.');
   }
 });
 
@@ -100,6 +137,21 @@ console.log('🚀 Starting Mentora Server with Supabase...');
 // ============================================================
 // HEALTH CHECK
 // ============================================================
+// B2-12: 'shared' = Upstash answers (limits hold across all server instances); 'per_instance' = not
+// configured; 'shared_unreachable' = configured but not answering (limits fall back to per instance).
+async function upstashStatus() {
+  const url = process.env.UPSTASH_REDIS_REST_URL, token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return 'per_instance';
+  try {
+    const r = await fetch(`${url.replace(/\/$/, '')}/pipeline`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify([['PING']]), signal: AbortSignal.timeout(1500)
+    });
+    if (!r.ok) return 'shared_unreachable';
+    const [p] = await r.json();
+    return p?.result === 'PONG' ? 'shared' : 'shared_unreachable';
+  } catch { return 'shared_unreachable'; }
+}
 app.get('/api/health', async (req, res) => {
   try {
     const [db, money] = await Promise.all([
@@ -111,7 +163,38 @@ app.get('/api/health', async (req, res) => {
     if (money.error && isMissingFunction(money.error)) {
       return res.status(legacyMoneyPathsAllowed() ? 200 : 503).json({ success: false, message: 'Database migration 20261126_02 is not installed: payments, refunds and payouts are disabled.', database: 'connected', money: 'migration_missing' });
     }
-    res.json({ success: true, message: 'Server is healthy', database: 'connected', money: money.error ? 'error' : 'ok' });
+    // QA SEC-02 / ALL-001: names (never values) of settings that are missing but do not stop the API.
+    const warnings = [];
+    if (!adminEmailsConfigured()) warnings.push('ADMIN_EMAILS');
+    if (!process.env.SESSION_SECRET) warnings.push('SESSION_SECRET');
+    if (!process.env.SMTP_USER || !process.env.SMTP_PASSWORD) warnings.push('SMTP_USER/SMTP_PASSWORD');
+    // B2-12: set is not enough — a wrong URL/token silently falls back to per-instance limits, so ping it.
+    const rateLimits = await upstashStatus();
+    if (rateLimits === 'per_instance') warnings.push('UPSTASH_REDIS_REST_URL/UPSTASH_REDIS_REST_TOKEN');
+    else if (rateLimits === 'shared_unreachable') warnings.push('UPSTASH_REDIS_REST_URL/UPSTASH_REDIS_REST_TOKEN (set, but Upstash did not answer: check the URL and token)');
+    if (!process.env.VERCEL_DEPLOY_HOOK_URL) warnings.push('VERCEL_DEPLOY_HOOK_URL'); // B2-7: new articles need a rebuild
+    if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) warnings.push('RAZORPAY_KEY_ID/RAZORPAY_KEY_SECRET'); // Part C: wallet top-ups
+    if (!process.env.RAZORPAY_WEBHOOK_SECRET) warnings.push('RAZORPAY_WEBHOOK_SECRET');
+    if (!process.env.CRON_SECRET) warnings.push('CRON_SECRET'); // B2-8: daily cleanup of abandoned uploads
+    // LEGAL-001: the public legal pages need the operator's name, address and Grievance Officer (IT Rules 2021).
+    // Vercel passes the same project variables to the build and to this function, so a missing one shows here.
+    for (const k of ['VITE_LEGAL_ENTITY', 'VITE_REGISTERED_ADDRESS', 'VITE_GRIEVANCE_OFFICER']) if (!String(process.env[k] || '').trim()) warnings.push(k);
+    // QA step 6: names of the 8 Dec migrations that are not applied yet (the features degrade safely
+    // without them, but consent is not stored / rules use the old whole-list save / sign-ups answer 503).
+    const probes = await Promise.all([
+      supabase.from('users').select('terms_accepted_at').limit(1),
+      supabase.from('notification_rules').select('id').limit(1),
+      supabase.from('newsletter_subscribers').select('id').limit(1),
+      supabase.from('blogs_byline_backup_20261208').select('id').limit(1),
+      supabase.from('kyc_bucket_config_before_13').select('id').limit(1),
+      supabase.rpc('expert_earnings_summary', { p_email: '', p_ids: [] }),
+      supabase.from('kv_settings_name_keyed_backup_20261208').select('key').limit(1),
+      supabase.from('withdrawal_requests').select('id').limit(1),
+      supabase.from('upload_intents').select('path').limit(1)
+    ]);
+    const pending = ['20261208_09_users_terms_consent', '20261208_10_notification_rules', '20261208_11_newsletter_subscribers', '20261208_12_blog_seed_bylines', '20261208_13_kyc_bucket_limits', '20261208_14_expert_earnings_summary', '20261208_15_kv_name_keys_to_email', '20261209_16_withdrawal_requests', '20261209_17_upload_intents']
+      .filter((_, i) => probes[i].error && /42703|PGRST202|PGRST204|PGRST205|42883|42P01|terms_accepted_at|does not exist/.test(`${probes[i].error.code} ${probes[i].error.message}`));
+    res.json({ success: true, message: 'Server is healthy', database: 'connected', money: money.error ? 'error' : 'ok', rate_limits: rateLimits, ...(warnings.length ? { missing_optional_settings: warnings } : {}), ...(pending.length ? { pending_migrations: pending } : {}) });
   } catch (err) {
     console.error('[health] database check failed:', err.message);
     res.status(503).json({ success: false, message: 'Database unreachable', database: 'unreachable' });
@@ -122,6 +205,19 @@ app.get('/api/health', async (req, res) => {
 // Default for every API response: never stored by a browser or the CDN. Public read routes
 // opt in to CDN caching by setting their own Cache-Control (experts list, domains, blogs, stats).
 app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
+// B1-1 retest: a feature that is switched off (payments not configured, a migration not run yet)
+// answers 503 but the server itself is fine. Tag those answers so the browser does not show the
+// site-wide "Some features are temporarily unavailable" outage banner for them.
+app.use('/api', (req, res, next) => {
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode === 503 && body && (body.code === 'not_configured' || body.code === 'migration_missing') && !res.headersSent) {
+      res.setHeader('X-Feature-Unavailable', '1');
+    }
+    return json(body);
+  };
+  next();
+});
 // Micro-cache (5 s, per server instance) for ANONYMOUS public reads. 30 visitors opening the same
 // expert calendar in the same moment cost one database query instead of 30, and identical public
 // reads stay far below the egress guard's per-URL cap. Signed-in requests (Authorization header)
@@ -162,6 +258,65 @@ app.use('/api', (req, res, next) => {
 });
 app.use(['/api/auth/login', '/api/auth/register'], rateLimit('auth', 20, 60_000));
 app.use('/api/auth/forgot-password', rateLimit('auth-forgot', 5, 15 * 60_000));
+// QA PERF-004: per-ACCOUNT lockout on top of the per-IP limit — after 10 wrong passwords for one
+// e-mail within 15 minutes, sign-in for that e-mail is refused (429) until the window ends.
+// Shared across instances through Upstash when configured, else per instance.
+const LOGIN_FAIL_MAX = 10, LOGIN_FAIL_WINDOW_MS = 15 * 60_000;
+const loginFails = new Map();
+async function sharedGet(key) {
+  const url = process.env.UPSTASH_REDIS_REST_URL, token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return null;
+  try {
+    const r = await fetch(`${url.replace(/\/$/, '')}/pipeline`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify([['GET', `rl:${key}`], ['PTTL', `rl:${key}`]]), signal: AbortSignal.timeout(800)
+    });
+    if (!r.ok) return null;
+    const [g, ttl] = await r.json();
+    return { n: Number(g?.result) || 0, retryMs: Math.max(0, Number(ttl?.result) || 0) };
+  } catch { return null; }
+}
+async function sharedDel(key) {
+  const url = process.env.UPSTASH_REDIS_REST_URL, token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return;
+  await fetch(`${url.replace(/\/$/, '')}/pipeline`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify([['DEL', `rl:${key}`]]), signal: AbortSignal.timeout(800)
+  });
+}
+app.use('/api/auth/login', async (req, res, next) => {
+  if (req.method !== 'POST') return next();
+  const email = String((req.body || {}).email || '').toLowerCase().trim().slice(0, 200);
+  if (!email) return next();
+  const loginIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim();
+  const key = 'lf:' + crypto.createHash('sha256').update(JSON.stringify([email, loginIp])).digest('base64url').slice(0, 22);
+  const now = Date.now();
+  // The local counter is ALWAYS kept as well (QA PERF-004): when the shared store is slow or down,
+  // the lockout still holds on this instance instead of reading a counter that was never written.
+  const shared = await sharedGet(key);
+  const lb = loginFails.get(key);
+  const local = lb && now - lb.start < LOGIN_FAIL_WINDOW_MS ? { n: lb.n, retryMs: lb.start + LOGIN_FAIL_WINDOW_MS - now } : { n: 0, retryMs: 0 };
+  const state = shared && shared.n >= local.n ? shared : local;
+  if (state.n >= LOGIN_FAIL_MAX) {
+    res.setHeader('Retry-After', String(Math.ceil((state.retryMs || LOGIN_FAIL_WINDOW_MS) / 1000)));
+    return res.status(429).json({ success: false, code: 'account_locked', error: 'Too many failed sign-in attempts for this account. Please wait 15 minutes or reset your password.' });
+  }
+  res.on('finish', () => {
+    if (res.statusCode === 200) {
+      // A successful sign-in clears the failure count for this account.
+      loginFails.delete(key);
+      sharedDel(key).catch(() => {});
+      return;
+    }
+    if (res.statusCode !== 401) return;
+    let b = loginFails.get(key);
+    if (!b || Date.now() - b.start >= LOGIN_FAIL_WINDOW_MS) { b = { start: Date.now(), n: 0 }; loginFails.set(key, b); }
+    b.n += 1;
+    if (loginFails.size > 50000) loginFails.clear();
+    sharedCount(key, LOGIN_FAIL_WINDOW_MS).catch(() => {});
+  });
+  next();
+});
 app.use(['/api/auth/reset-password', '/api/auth/change-password'], rateLimit('auth-reset', 10, 15 * 60_000));
 
 app.use('/api/auth', (req, res, next) => {
@@ -195,6 +350,11 @@ app.use(['/api/blogs', '/api/admin/blogs'], (req, res, next) => {
 // EXPERTS ENDPOINTS
 // ============================================================
 
+const publicExpertFields = new Set([...COLUMNS.EXPERT_PUBLIC.split(', '), 'img', 'image', 'avatar', 'featured_on_landing', 'hero_spotlight', 'hero_position', 'profile_image_url', 'years', 'projectRate', 'project_rate']);
+function publicExpert(row) {
+  return withCamelAliases(Object.fromEntries(Object.entries(row).filter(([key]) => publicExpertFields.has(key))));
+}
+
 // Get All Experts
 app.get('/api/experts', async (req, res) => {
   try {
@@ -205,7 +365,7 @@ app.get('/api/experts', async (req, res) => {
     const caller = await getSessionCaller(req);
     if (caller && caller.role === 'admin') return res.json(experts);
     res.setHeader('Cache-Control', EXPERTS_LIST_CACHE_HEADER);
-    res.json(experts.filter((e) => e && e.verified === true && e.rejected !== true).map(({ phone, documents, ...pub }) => pub));
+    res.json(experts.filter((e) => e && e.verified === true && e.rejected !== true).map(publicExpert));
   } catch (err) {
     console.error('[experts] list failed:', err.message);
     res.status(500).json({ success: false, error: 'Could not load experts.' });
@@ -228,9 +388,10 @@ app.get('/api/experts/list', async (req, res) => {
       return res.json(experts);
     }
     res.setHeader('Cache-Control', fresh ? 'no-store' : EXPERTS_LIST_CACHE_HEADER);
-    res.json(experts.filter((e) => e && e.verified === true && e.rejected !== true).map(({ phone, ...pub }) => pub));
+    res.json(experts.filter((e) => e && e.verified === true && e.rejected !== true).map(publicExpert));
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[api]', req.method, req.path, err.message);
+    res.status(500).json({ success: false, error: 'The request could not be completed.' });
   }
 });
 
@@ -241,7 +402,8 @@ app.post('/api/admin/demo/seed-applicants', async (req, res) => {
     const caller = await requireCaller(req, res);
     if (!caller) return;
     if (caller.role !== 'admin') return res.status(403).json({ success: false, error: 'Admin only' });
-    if (!isDemoMode()) return res.status(403).json({ success: false, code: 'demo_off', error: 'Sample applicants are only available in DEMO_MODE (never in production).' });
+    // QA ALL-005: outside DEMO_MODE the route does not exist (404), not merely forbidden.
+    if (!isDemoMode()) return res.status(404).json({ success: false, code: 'not_found', error: 'Not found' });
     const fields = ['Finance & Taxation', 'Legal & Compliance', 'HR & Talent'];
     const rows = fields.map((field, i) => ({
       id: `demo-applicant-${i + 1}`, name: `[DEMO] Sample Applicant ${i + 1}`, email: `demo-applicant-${i + 1}@demo.invalid`,
@@ -272,11 +434,12 @@ app.get('/api/experts/:id', async (req, res) => {
       return res.json(expert);
     }
     if (expert.verified !== true || expert.rejected === true) return res.status(404).json({ success: false, error: 'Expert not found' });
-    const { phone, documents, ...pub } = expert;
+    const pub = publicExpert(expert);
     res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
     res.json(pub);
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[api]', req.method, req.path, err.message);
+    res.status(500).json({ success: false, error: 'The request could not be completed.' });
   }
 });
 
@@ -310,6 +473,34 @@ app.delete('/api/experts/:id', async (req, res) => {
 // present in the audit data. Before, this inserted the raw browser object (camelCase fields)
 // and always failed with 400. Now: owner or admin only, whitelisted fields, update of the
 // existing row (rows are created by registration, never from the browser).
+// SEC-21: one type/length rule for every expert profile field both profile routes accept. Mutates
+// `update` (trims text) and returns an error message, or null when everything is acceptable.
+function checkExpertProfileFields(update) {
+  const text = { name: [2, 200], title: [2, 120], field: [1, 120], bio: [0, 4000], domain_id: [1, 100], initials: [1, 4] };
+  for (const [k, [min, max]] of Object.entries(text)) {
+    if (update[k] === undefined) continue;
+    if (typeof update[k] !== 'string') return `${k} must be text`;
+    update[k] = update[k].trim();
+    if (update[k].length < min || update[k].length > max) return `${k} must be ${min}–${max} characters`;
+  }
+  if (update.phone !== undefined) {
+    const digits = String(update.phone ?? '').replace(/\D/g, '');
+    if (typeof update.phone !== 'string' && typeof update.phone !== 'number') return 'phone must be text';
+    if (digits && !/^(?:91)?[6-9]\d{9}$/.test(digits)) return 'Enter a valid 10-digit Indian mobile number';
+    update.phone = String(update.phone).trim().slice(0, 20);
+  }
+  if (update.skills !== undefined) {
+    const list = Array.isArray(update.skills) ? update.skills : typeof update.skills === 'string' ? update.skills.split(',') : null;
+    if (!list || list.length > 30 || list.some((s) => typeof s !== 'string' || s.trim().length > 60)) return 'skills must be at most 30 short items';
+    update.skills = Array.isArray(update.skills) ? list.map((s) => s.trim()).filter(Boolean) : list.map((s) => s.trim()).filter(Boolean).join(', ');
+  }
+  if (update.img !== undefined && update.img !== null && update.img !== '' && !isWebUrl(update.img, { sameSite: true })) return 'img must be a web link';
+  for (const k of ['verified', 'featured_on_landing', 'hero_spotlight']) {
+    if (update[k] !== undefined && typeof update[k] !== 'boolean') return `${k} must be true or false`;
+  }
+  return null;
+}
+
 app.post('/api/experts', async (req, res) => {
   try {
     const caller = await requireCaller(req, res);
@@ -333,6 +524,8 @@ app.post('/api/experts', async (req, res) => {
     if (typeof update.name === 'string') update.name = update.name.slice(0, 200);
     if (typeof update.bio === 'string') update.bio = update.bio.slice(0, 4000);
     if (typeof update.img === 'string' && update.img.startsWith('data:')) delete update.img; // photos go through /api/uploads/avatar
+    const fieldError = checkExpertProfileFields(update);
+    if (fieldError) return res.status(400).json({ success: false, error: fieldError });
     if (!Object.keys(update).length) return res.json({ success: true, unchanged: true });
     const { data: expert, error } = await supabase.from('experts').update(update).eq('id', row.id).select(COLUMNS.EXPERT_LIST).single();
     if (error) throw error;
@@ -377,7 +570,14 @@ app.post('/api/experts/markup', async (req, res) => {
     for (const [k, v] of Object.entries(body)) {
       if (allowed.has(k) && !(k in update)) update[k] = v;
     }
+    for (const [field, max] of [['project_rate', 2000], ['years_of_experience', 60]]) {
+      if (field in update && (!Number.isFinite(Number(update[field])) || Number(update[field]) < 0 || Number(update[field]) > max)) {
+        return res.status(400).json({ success: false, error: 'Profile value is outside the allowed range.' });
+      }
+    }
     if (Object.keys(update).length === 0) return res.status(400).json({ success: false, error: 'Nothing to update' });
+    const fieldError = checkExpertProfileFields(update);
+    if (fieldError) return res.status(400).json({ success: false, error: fieldError });
     if (update.hero_position !== undefined && update.hero_position !== null && !['top', 'bottom'].includes(String(update.hero_position))) {
       return res.status(400).json({ success: false, error: 'hero_position must be top or bottom' });
     }
@@ -444,6 +644,18 @@ async function requireCaller(req, res) {
   if (!caller) { res.status(401).json({ success: false, code: 'unauthenticated', error: 'Sign in again to continue.' }); return null; }
   return caller;
 }
+/** QA SEC-06: wallet identity for a request. Wallet rows match on e-mail OR id, so "my e-mail + your id"
+ *  used to pass callerOwns() and read/write the other person's ledger. Non-admins now get ONLY their own
+ *  e-mail and an id that is provably theirs (an owned account id, or their e-mail used as the legacy id);
+ *  anything else is refused. Admins may act on any account. */
+function walletIdentity(caller, email, id) {
+  const e = String(email || '').toLowerCase().trim();
+  const i = String(id || '').trim();
+  if (caller.role === 'admin') return { ok: true, email: e || caller.email, id: i || e || caller.email };
+  if (e && e !== caller.email) return { ok: false };
+  if (i && i.toLowerCase() !== caller.email && !(caller.ids && caller.ids.has(i))) return { ok: false };
+  return { ok: true, email: caller.email, id: i || caller.email };
+}
 /** True when the signed-in caller IS this account (by e-mail or any owned id) or is an admin. */
 function callerOwns(caller, email, id) {
   if (!caller) return false;
@@ -478,10 +690,14 @@ function rateLimit(name, maxPerWindow, windowMs) {
   // RATE_LIMIT_SCALE: test environments only (multiplies every limit); unset/1 in production
   const max = maxPerWindow * Math.max(1, Number(process.env.RATE_LIMIT_SCALE) || 1);
   return async (req, res, next) => {
-    // per signed-in user when a token is present (many users can share one office IP), else per IP
-    const auth = String(req.headers.authorization || '');
-    const who = auth.length > 20 ? 't:' + crypto.createHash('sha256').update(auth).digest('base64url').slice(0, 22)
-      : 'ip:' + String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim();
+    // Per signed-in user when the request carries a VALID app session (many users can share one
+    // office IP), else per IP. QA SEC-10: the token is verified first (a cheap HMAC check). Any
+    // other Authorization value, e.g. a random string, used to give a brand-new bucket on every
+    // request and so switched the limit off. Sign-in/sign-up/reset routes are always per IP.
+    const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim();
+    const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    const session = !name.startsWith('auth') && bearer ? verifySessionToken(bearer) : null;
+    const who = session?.sub ? 'u:' + crypto.createHash('sha256').update(String(session.sub)).digest('base64url').slice(0, 22) : 'ip:' + ip;
     const key = `${name}:${who}`;
     const now = Date.now();
     let count = await sharedCount(key, windowMs);
@@ -648,7 +864,7 @@ app.get('/api/admin/pending-verifications', async (req, res) => {
     res.json(filtered);
   } catch (err) {
     console.error('Error fetching pending verifications:', err);
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -1058,7 +1274,7 @@ app.post(['/api/admin/approve-document', '/api/admin/approve-expert'], async (re
     const result = await executeApproveExpert({ expertId, email, adminId: (await getSessionCaller(req))?.email || 'admin' });
     res.json(result);
   } catch (err) {
-    res.status(err.status || 500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -1076,7 +1292,7 @@ app.post(['/api/admin/reject-document', '/api/admin/reject-expert'], async (req,
     const result = await executeRejectExpert({ expertId, email, reason, adminId: (await getSessionCaller(req))?.email || 'admin' });
     res.json(result);
   } catch (err) {
-    res.status(err.status || 500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -1094,7 +1310,7 @@ app.post(['/api/admin/remove-expert', '/api/admin/delete-expert'], async (req, r
     const result = await executePermanentDeleteExpert({ expertId, email });
     res.json(result);
   } catch (err) {
-    res.status(err.status || 500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -1105,8 +1321,15 @@ app.post(['/api/expert-documents/upload', '/api/documents/upload'], async (req, 
     { const g = await docAccessError(req, String(req.headers['x-expert-id'] || (req.body || {}).expertId || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     let expertId = req.headers['x-expert-id'] || req.body?.expertId;
     let docType = req.headers['x-doc-type'] || req.body?.docType || req.body?.documentType;
-    let fileName = req.headers['x-file-name'] ? decodeURIComponent(req.headers['x-file-name']) : req.body?.fileName;
-    let oldFilePath = req.headers['x-old-file-path'] ? decodeURIComponent(req.headers['x-old-file-path']) : req.body?.oldFilePath;
+    let fileName, oldFilePath;
+    try {
+      // QA SEC-18: a malformed percent-encoding used to throw (500 with raw text); it is now a 400.
+      try { fileName = req.headers['x-file-name'] ? decodeURIComponent(req.headers['x-file-name']) : req.body?.fileName; }
+      catch { return res.status(400).json({ success: false, error: 'Invalid file name.' }); }
+      oldFilePath = req.headers['x-old-file-path'] ? decodeURIComponent(req.headers['x-old-file-path']) : req.body?.oldFilePath;
+    } catch {
+      return res.status(400).json({ success: false, error: 'Invalid file name or previous document path.' });
+    }
     let buffer = null;
 
     if (Buffer.isBuffer(req.body)) {
@@ -1124,6 +1347,11 @@ app.post(['/api/expert-documents/upload', '/api/documents/upload'], async (req, 
     if (!expertId || !docType || !buffer || buffer.length === 0) {
       return res.status(400).json({ success: false, error: 'expertId, docType, and valid PDF buffer are required' });
     }
+    // QA EXP-003: the server checks the bytes, not the file name / MIME type the browser sent.
+    expertId = String(expertId);
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(expertId)) return res.status(400).json({ success: false, error: 'Invalid expert id.' });
+    if (buffer.length > MAX_KYC_PDF_BYTES) return res.status(413).json({ success: false, error: `The file is larger than ${Math.round(MAX_KYC_PDF_BYTES / 1048576)} MB.` });
+    if (buffer.subarray(0, 5).toString('latin1') !== '%PDF-') return res.status(415).json({ success: false, error: 'Only PDF documents are accepted.' });
 
     const typeMap = {
       expCert: 'work_experience_cert',
@@ -1133,7 +1361,8 @@ app.post(['/api/expert-documents/upload', '/api/documents/upload'], async (req, 
       offer_relieving_letter: 'offer_relieving_letter',
       executive_cv: 'executive_cv'
     };
-    const targetDocType = typeMap[docType] || docType;
+    const targetDocType = typeMap[docType];
+    if (!targetDocType) return res.status(400).json({ success: false, error: 'Unknown document type.' });
     const timestamp = Date.now();
     const sanitizedName = (fileName || `${targetDocType}.pdf`)
       .replace(/[^a-zA-Z0-9._-]/g, '_')
@@ -1141,25 +1370,34 @@ app.post(['/api/expert-documents/upload', '/api/documents/upload'], async (req, 
     const cleanFileName = `${sanitizedName}.pdf`;
     const filePath = `${expertId}/${targetDocType}/${timestamp}_${cleanFileName}`;
 
-    // 1. Remove old file from storage if replacing
-    if (oldFilePath && oldFilePath !== filePath) {
-      try {
-        console.log('[STORAGE SERVICE] Removing old document version:', oldFilePath);
-        await supabase.storage.from('expert-documents').remove([oldFilePath]);
-      } catch (rmErr) {
-        console.warn('[STORAGE SERVICE] Note removing old file:', rmErr.message);
+    // QA EXP-002: the old file may only be one of THIS expert's files of THIS document type.
+    // Anything else (another expert's folder, "..", backslashes) is refused before anything runs.
+    if (oldFilePath) {
+      oldFilePath = String(oldFilePath);
+      const ownPrefix = `${expertId}/${targetDocType}/`;
+      if (!oldFilePath.startsWith(ownPrefix) || oldFilePath.includes('..') || oldFilePath.includes(String.fromCharCode(92)) || oldFilePath.length > 300) {
+        return res.status(403).json({ success: false, error: 'You can only replace your own documents.' });
       }
     }
 
-    // 2. Upload to Supabase Storage private bucket
-    console.log(`[STORAGE SERVICE] Uploading ${filePath} (${buffer.length} bytes)...`);
+    // 1. Upload to Supabase Storage private bucket (new file first, so a failed upload never
+    //    leaves the expert without any document)
     const { data: uploadData, error: uploadErr } = await supabase.storage
       .from('expert-documents')
       .upload(filePath, buffer, { contentType: 'application/pdf', upsert: true });
 
     if (uploadErr) {
-      console.error('[STORAGE SERVICE] Supabase upload error:', uploadErr);
-      return res.status(500).json({ success: false, error: uploadErr.message });
+      console.error('[storage] upload failed:', uploadErr.message);
+      return res.status(500).json({ success: false, error: 'Upload failed. Please try again.' });
+    }
+
+    // 2. Remove the previous version (already checked to be the caller's own file)
+    if (oldFilePath && oldFilePath !== filePath) {
+      try {
+        await supabase.storage.from('expert-documents').remove([oldFilePath]);
+      } catch (rmErr) {
+        console.warn('[storage] could not remove the previous version:', rmErr.message);
+      }
     }
 
     // 3. Generate signed URL for immediate preview (3600s)
@@ -1226,7 +1464,7 @@ app.post(['/api/expert-documents/upload', '/api/documents/upload'], async (req, 
     });
   } catch (err) {
     console.error('[STORAGE SERVICE] Exception:', err);
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -1283,7 +1521,7 @@ app.get('/api/expert-documents', async (req, res) => {
 
     res.json({ success: true, documents: docsList });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -1293,45 +1531,163 @@ app.post('/api/expert-documents/delete', async (req, res) => {
     // owner expert or admin only (was: no check)
     { const g = await docAccessError(req, String((req.body || {}).expertId || (req.body || {}).expert_id || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
     const { expertId, docType, filePath } = req.body;
-    if (filePath) {
-      await supabase.storage.from('expert-documents').remove([filePath]).catch(() => {});
+    if (!expertId || !['work_experience_cert', 'offer_relieving_letter', 'executive_cv'].includes(docType)) {
+      return res.status(400).json({ success: false, error: 'Choose a valid document.' });
     }
-    try {
-      await supabase.from('expert_documents').delete().match({ expert_id: expertId, doc_type: docType });
-    } catch {}
+    if (filePath) {
+      const owned = parseOwnedStoragePath(filePath);
+      if (owned?.owner !== expertId) return res.status(400).json({ success: false, error: 'Invalid document path.' });
+    }
+    const key = { expert_id: expertId, doc_type: docType };
+    const { data: record, error: lookupError } = await supabase.from('expert_documents').select('file_path').match(key).maybeSingle();
+    if (lookupError) throw lookupError;
+    if (!record) return res.json({ success: true });
+    const stored = parseOwnedStoragePath(record.file_path);
+    if (stored?.owner !== expertId || (filePath && stored.path !== filePath)) {
+      return res.status(409).json({ success: false, error: 'Refresh the document list and try again.' });
+    }
+    const { error: storageError } = await supabase.storage.from('expert-documents').remove([stored.path]);
+    if (storageError) throw storageError;
+    const { error: deleteError } = await supabase.from('expert_documents').delete().match({ ...key, file_path: stored.path });
+    if (deleteError) throw deleteError;
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[documents] delete failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not delete the document.' });
   }
 });
 
-// Sync Document Record endpoint
-app.post('/api/expert-documents/sync-record', async (req, res) => {
+const signedPdfLimit = 10 * 1024 * 1024;
+const kycTypes = new Set(['work_experience_cert', 'offer_relieving_letter', 'executive_cv']);
+
+app.post('/api/expert-documents/prepare', rateLimit('kyc-upload', 20, 60000), async (req, res) => {
   try {
-    // owner expert or admin only (was: no check)
-    { const g = await docAccessError(req, String((req.body || {}).expert_id || (req.body || {}).expertId || ''), false); if (g) return res.status(g.status).json({ success: false, error: g.error }); }
-    // Metadata row for a file the expert uploaded straight to Storage (PDF 7.2). Only known
-    // fields; the path must live in the expert's own folder; status always restarts at pending.
-    const b = req.body || {};
-    const expertId = String(b.expert_id || b.expertId || '');
-    const docType = String(b.doc_type || b.docType || '');
-    const filePath = String(b.file_path || b.filePath || '');
-    if (!['work_experience_cert', 'offer_relieving_letter', 'executive_cv'].includes(docType)) return res.status(400).json({ success: false, error: 'Invalid document type' });
-    const owned = parseOwnedStoragePath(filePath);
-    if (!owned || owned.owner !== expertId) return res.status(400).json({ success: false, error: 'File path must be inside the expert\'s own folder' });
-    const docRecord = {
-      expert_id: expertId, doc_type: docType, file_path: owned.path,
-      file_name: String(b.file_name || b.fileName || 'document.pdf').slice(0, 200),
-      file_size: Math.max(0, Math.min(11 * 1024 * 1024, Number(b.file_size || b.fileSize) || 0)),
-      mime_type: 'application/pdf', status: 'pending', admin_remark: null, updated_at: new Date().toISOString()
-    };
-    const { data, error } = await supabase.from('expert_documents').upsert(docRecord, { onConflict: 'expert_id,doc_type' }).select(COLUMNS.EXPERT_DOCUMENT).single();
+    const { expertId, docType, size, mimeType } = req.body || {};
+    const guard = await docAccessError(req, expertId, false);
+    if (guard) return res.status(guard.status).json({ error: guard.error });
+    if (!safeKey(expertId) || !kycTypes.has(docType) || mimeType !== 'application/pdf' ||
+        !Number.isSafeInteger(size) || size < 5 || size > signedPdfLimit) {
+      return res.status(400).json({ error: 'Choose a PDF document of up to 10 MB.' });
+    }
+    const filePath = `${expertId}/${docType}/${crypto.randomUUID()}.pdf`;
+    const { data, error } = await supabase.storage.from('expert-documents').createSignedUploadUrl(filePath);
     if (error) throw error;
-    res.json({ success: true, document: data });
-  } catch (err) {
-    console.error('[documents] sync-record failed:', err.message);
-    res.status(500).json({ success: false, error: 'Could not save the document record.' });
+    // B2-8: remember the prepared upload; the daily cleanup deletes it if it is never confirmed.
+    const intent = await supabase.from('upload_intents').insert({ path: filePath, expert_id: String(expertId), doc_type: docType });
+    if (intent.error && !/42P01|PGRST205|does not exist/.test(`${intent.error.code} ${intent.error.message}`)) console.warn('[documents] upload intent not recorded', intent.error.message);
+    return res.json({ path: filePath, signedUrl: data.signedUrl });
+  } catch (error) {
+    console.error('[documents] prepare failed', error.message);
+    return res.status(503).json({ error: 'Could not start the upload.' });
   }
+});
+
+app.post('/api/expert-documents/sync-record', rateLimit('kyc-confirm', 30, 60000), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const expertId = b.expert_id || b.expertId;
+    const docType = b.doc_type || b.docType;
+    const filePath = b.file_path || b.filePath;
+    const guard = await docAccessError(req, expertId, false);
+    if (guard) return res.status(guard.status).json({ error: guard.error });
+    const owned = parseOwnedStoragePath(filePath);
+    if (!owned || owned.owner !== expertId || !kycTypes.has(docType) ||
+        filePath.split('/').length !== 3 || filePath.split('/')[1] !== docType) {
+      return res.status(400).json({ error: 'Invalid document location.' });
+    }
+    const bucket = supabase.storage.from('expert-documents');
+    const name = filePath.split('/')[2];
+    const { data: files, error: listError } = await bucket.list(`${expertId}/${docType}`, { search: name });
+    if (listError) throw listError;
+    const info = files.find(file => file.name === name)?.metadata;
+    if (!info || !Number.isSafeInteger(info.size) || info.size < 5 || info.size > signedPdfLimit) {
+      return res.status(400).json({ error: 'The uploaded file is missing or exceeds the PDF size limit.' });
+    }
+    const { data: blob, error: readError } = await bucket.download(filePath);
+    if (readError) throw readError;
+    if (blob.size !== info.size || blob.type !== 'application/pdf' || await blob.slice(0, 5).text() !== '%PDF-') {
+      return res.status(415).json({ error: 'The uploaded file must be a PDF.' });
+    }
+    const key = { expert_id: expertId, doc_type: docType };
+    const { data: previous, error: lookupError } = await supabase.from('expert_documents').select(COLUMNS.EXPERT_DOCUMENT).match(key).maybeSingle();
+    if (lookupError) throw lookupError;
+    if (previous?.file_path === filePath) return res.json({ success: true, document: previous });
+    // B2-8: a replacement that lost the race deletes its own upload (nothing is left orphaned).
+    const discardLoser = async () => {
+      const gone = await bucket.remove([filePath]);
+      if (gone.error) console.warn('[documents] losing upload not removed', gone.error.message);
+      await supabase.from('upload_intents').delete().eq('path', filePath);
+    };
+    if (b.oldFilePath && previous?.file_path !== b.oldFilePath) {
+      await discardLoser();
+      return res.status(409).json({ error: 'The document changed. Refresh and try again.' });
+    }
+    const record = { expert_id: expertId, doc_type: docType, file_path: filePath,
+      file_name: String(b.file_name || name).slice(0, 200), file_size: blob.size,
+      mime_type: 'application/pdf', status: 'pending', admin_remark: null, updated_at: new Date().toISOString() };
+    const table = supabase.from('expert_documents');
+    const write = previous ? table.update(record).match({ ...key, file_path: previous.file_path }) : table.insert(record);
+    const { data, error } = await write.select(COLUMNS.EXPERT_DOCUMENT).maybeSingle();
+    if (error?.code === '23505' || (!error && !data)) {
+      await discardLoser();
+      return res.status(409).json({ error: 'The document changed. Refresh and try again.' });
+    }
+    if (error) throw error;
+    await supabase.from('upload_intents').delete().eq('path', filePath); // confirmed: no cleanup needed
+    if (previous && parseOwnedStoragePath(previous.file_path)?.owner === expertId) {
+      const cleanup = await bucket.remove([previous.file_path]);
+      if (cleanup.error) console.warn('[documents] obsolete object cleanup failed', cleanup.error.message);
+    }
+    return res.json({ success: true, document: data });
+  } catch (error) {
+    console.error('[documents] completion failed', error.message);
+    return res.status(503).json({ error: 'Could not verify and save the document.' });
+  }
+});
+
+// B2-8 (UPL-001): delete uploads that were prepared but never confirmed, once they are 24 h old.
+// An object is removed only when it is NOT the expert's current document. Runs daily from Vercel Cron
+// (GET /api/cron/cleanup-uploads with Authorization: Bearer CRON_SECRET) or by an admin.
+const UPLOAD_INTENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+async function cleanupAbandonedUploads({ maxAgeMs = UPLOAD_INTENT_MAX_AGE_MS, limit = 500 } = {}) {
+  const cutoff = new Date(Date.now() - maxAgeMs).toISOString();
+  const { data: stale, error } = await supabase.from('upload_intents').select('path').lt('created_at', cutoff).order('created_at').limit(limit);
+  if (error) {
+    if (/42P01|PGRST205|does not exist/.test(`${error.code} ${error.message}`)) return { removed: 0, kept: 0, pending_migration: '20261209_17_upload_intents' };
+    throw error;
+  }
+  const paths = (stale || []).map((r) => r.path);
+  if (!paths.length) return { removed: 0, kept: 0 };
+  const { data: current, error: curErr } = await supabase.from('expert_documents').select('file_path').in('file_path', paths);
+  if (curErr) throw curErr;
+  const inUse = new Set((current || []).map((r) => r.file_path));
+  const orphans = paths.filter((p) => !inUse.has(p));
+  if (orphans.length) {
+    const { error: rmErr } = await supabase.storage.from('expert-documents').remove(orphans);
+    if (rmErr) throw rmErr;
+  }
+  const { error: delErr } = await supabase.from('upload_intents').delete().in('path', paths);
+  if (delErr) throw delErr;
+  return { removed: orphans.length, kept: paths.length - orphans.length };
+}
+function cronAuthorized(req) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) return false;
+  const given = Buffer.from(String(req.headers.authorization || ''));
+  const want = Buffer.from(`Bearer ${secret}`);
+  return given.length === want.length && crypto.timingSafeEqual(given, want);
+}
+app.get('/api/cron/cleanup-uploads', async (req, res) => {
+  if (!cronAuthorized(req)) return res.status(401).json({ success: false, error: 'Unauthorized' });
+  try { res.json({ success: true, ...(await cleanupAbandonedUploads()) }); } catch (err) { sendServerError(res, err); }
+});
+app.post('/api/admin/maintenance/cleanup-uploads', async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  try {
+    const hours = Number((req.body || {}).olderThanHours);
+    const maxAgeMs = Number.isFinite(hours) && hours >= 0 && hours <= 24 * 30 ? hours * 3600_000 : UPLOAD_INTENT_MAX_AGE_MS;
+    res.json({ success: true, ...(await cleanupAbandonedUploads({ maxAgeMs })) });
+  } catch (err) { sendServerError(res, err); }
 });
 
 // Update Expert Document Status endpoint
@@ -1363,7 +1719,8 @@ app.post('/api/expert-documents/update-status', async (req, res) => {
 
     res.json({ success: true, document: updatedDoc });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[api]', req.method, req.path, err.message);
+    res.status(500).json({ success: false, error: 'The request could not be completed.' });
   }
 });
 
@@ -1392,53 +1749,81 @@ app.get('/api/documents/signed-url', async (req, res) => {
     if (error) throw error;
     res.json({ success: true, signedUrl: data.signedUrl });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[api]', req.method, req.path, err.message);
+    res.status(500).json({ success: false, error: 'The request could not be completed.' });
   }
+});
+
+app.get('/api/expert/earnings-summary', async (req, res) => {
+  const caller = await requireCaller(req, res);
+  if (!caller) return;
+  if (caller.role !== 'expert') return res.status(403).json({ error: 'Expert account required.' });
+  const { data, error } = await supabase.rpc('expert_earnings_summary', { p_email: caller.email, p_ids: [...caller.ids] });
+  res.setHeader('Cache-Control', 'private, no-store');
+  if (error) return res.status(503).json({ error: 'Earnings are temporarily unavailable.' });
+  return res.json(data);
 });
 
 // Profile Change Audit Log & Realtime Broadcast
 app.post('/api/expert/profile-change', async (req, res) => {
   try {
-    const { expertId, fieldName, oldValue, newValue, changedBy = 'expert' } = req.body;
-    if (!expertId || !fieldName) {
-      return res.status(400).json({ success: false, error: 'expertId and fieldName are required' });
+    const { expertId, fieldName, newValue } = req.body || {};
+    const guard = await docAccessError(req, expertId, false);
+    if (guard) return res.status(guard.status).json({ success: false, error: guard.error });
+    const caller = await getSessionCaller(req);
+    // SEC-17: the rate an expert charges is set by an admin (POST /api/experts/markup), never here.
+    const columns = { projectRate: 'project_rate', title: 'title', years: 'years', bio: 'bio', field: 'field', company: 'company', phone: 'phone' };
+    const adminColumns = { ...columns, baseRate: 'base_rate' };
+    const allowed = caller.role === 'admin' ? adminColumns : columns;
+    if (typeof fieldName !== 'string' || !Object.hasOwn(allowed, fieldName)) {
+      return res.status(400).json({ success: false, error: 'Invalid profile change.' });
     }
+    let value = newValue;
+    const num = (min, max) => { const n = Number(value); return Number.isFinite(n) && n >= min && n <= max ? n : null; };
+    if (fieldName === 'projectRate') value = num(0, 2000);
+    else if (fieldName === 'baseRate') value = num(0, 1_000_000);
+    else if (fieldName === 'years') value = num(0, 60);
+    else if (fieldName === 'phone') {
+      const digits = String(value ?? '').replace(/\D/g, '');
+      value = typeof newValue === 'string' && (!digits || /^(?:91)?[6-9]\d{9}$/.test(digits)) ? newValue.trim().slice(0, 20) : null;
+    } else {
+      const max = { title: 120, field: 120, company: 200, bio: 4000 }[fieldName];
+      value = typeof value === 'string' && value.trim().length <= max ? value.trim() : null;
+    }
+    if (value === null) return res.status(400).json({ success: false, error: 'Profile value is outside the allowed range.' });
+    const column = allowed[fieldName];
+
+    // The old value comes from the database (the browser's copy is not trusted for the audit log).
+    const { data: current, error: readError } = await supabase.from('expert_profiles').select(`id, ${column}`).eq('id', expertId).maybeSingle();
+    if (readError) {
+      if (/PGRST205|42P01|42703|PGRST204/.test(`${readError.code} ${readError.message}`)) {
+        return res.status(503).json({ success: false, code: 'migration_missing', error: 'Profile change history is not available yet.' });
+      }
+      throw readError;
+    }
+    if (!current) return res.status(404).json({ success: false, error: 'Expert profile not found.' });
 
     const changeRecord = {
       expert_id: expertId,
       field_name: fieldName,
-      old_value: String(oldValue ?? ''),
-      new_value: String(newValue ?? ''),
+      old_value: String(current[column] ?? '').slice(0, 4000),
+      new_value: String(value).slice(0, 4000),
       changed_at: new Date().toISOString(),
-      changed_by: changedBy
+      changed_by: caller.role
     };
-
-    // 1. Insert into expert_profile_changes
-    try {
-      await supabase.from('expert_profile_changes').insert(changeRecord);
-    } catch {}
-
-    // 2. Update expert_profiles
-    const updateFieldMap = {
-      baseRate: 'base_rate',
-      projectRate: 'project_rate',
-      years: 'years',
-      bio: 'bio',
-      field: 'field',
-      company: 'company',
-      phone: 'phone'
-    };
-    const dbField = updateFieldMap[fieldName] || fieldName;
-    try {
-      await supabase
-        .from('expert_profiles')
-        .update({ [dbField]: newValue, updated_at: new Date().toISOString() })
-        .eq('id', expertId);
-    } catch {}
-
+    const { error: updateError } = await supabase.from('expert_profiles')
+      .update({ [column]: value, updated_at: changeRecord.changed_at }).eq('id', expertId);
+    if (updateError) throw updateError;
+    const { error: auditError } = await supabase.from('expert_profile_changes').insert(changeRecord);
+    if (auditError) {
+      // SEC-17: never keep a change without its audit row: put the old value back and report it.
+      await supabase.from('expert_profiles').update({ [column]: current[column] ?? null }).eq('id', expertId);
+      const missing = /PGRST205|42P01/.test(`${auditError.code} ${auditError.message}`);
+      return res.status(503).json({ success: false, code: missing ? 'migration_missing' : 'not_saved', error: 'The change was not saved. Please try again.' });
+    }
     res.json({ success: true, change: changeRecord });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err, '[expert/profile-change]');
   }
 });
 
@@ -1464,7 +1849,7 @@ app.post('/api/admin/start-review', async (req, res) => {
     if (error) throw error;
     res.json({ success: true, expert: data });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -1715,81 +2100,39 @@ app.post('/api/availability/cancel', async (req, res) => {
   }
 });
 
-// Book Availability Slot
-app.post('/api/availability/book', rateLimit('booking', 20, 60_000), async (req, res) => {
-  try {
-    // (legacy two-step path; the app now uses POST /api/bookings/checkout). Session required and
-    // the client id comes from the session, not the body.
-    const caller = await requireCaller(req, res);
-    if (!caller) return;
-    const { slotId, bookingId, clientName, expertId, date } = req.body || {};
-    const clientId = caller.role === 'admin' && req.body?.clientId ? String(req.body.clientId) : ([...caller.ids][0] || caller.email);
-
-    // PDF E4 order of checks: 400 slotId missing; 404 not found; 400 expert / date mismatch;
-    // 409 not AVAILABLE; otherwise the atomic AVAILABLE -> BOOKED update below.
-    if (!slotId) {
-      return res.status(400).json({ success: false, error: 'slotId is required for booking' });
-    }
-    const { data: currentSlot, error: lookupErr } = await supabase
-      .from('expert_availability')
-      .select('id, expert_id, availability_date, status')
-      .eq('id', String(slotId))
-      .maybeSingle();
-    if (!lookupErr) {
-      if (!currentSlot) {
-        return res.status(404).json({ success: false, error: 'Availability slot not found' });
-      }
-      if (expertId && String(currentSlot.expert_id) !== String(expertId)) {
-        return res.status(400).json({ success: false, error: 'Availability slot does not belong to the specified expert' });
-      }
-      if (date && String(currentSlot.availability_date) !== String(date)) {
-        return res.status(400).json({ success: false, error: 'Availability slot date does not match the booking date' });
-      }
-      if (currentSlot.status !== 'AVAILABLE') {
-        return res.status(409).json({ success: false, error: `Availability slot is no longer available (current status: ${currentSlot.status})` });
-      }
-    }
-
-    const { data: slot, error } = await supabase
-      .from('expert_availability')
-      .update({
-        status: 'BOOKED',
-        booking_id: bookingId,
-        client_id: clientId,
-        client_name: clientName,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', slotId)
-      .eq('status', 'AVAILABLE')
-      .select()
-      .single();
-
-    if (error || !slot) {
-      return res.status(409).json({ success: false, error: 'Slot is not available or already booked' });
-    }
-
-    res.json({ success: true, availability: slot });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
+// Book Availability Slot: REMOVED (SEC-13 / DATA-01). It locked a slot as BOOKED with no booking
+// row and no payment, so anyone signed in could block an expert's calendar. Booking a slot is only
+// done by POST /api/bookings/checkout, which locks, prices, charges and saves in one transaction.
+app.post('/api/availability/book', (req, res) => {
+  res.status(410).json({ success: false, code: 'gone', error: 'This booking path was removed. Please book through the booking window (checkout).' });
 });
 
-// Release Availability Slot (Undo lock on failed booking)
-app.post('/api/availability/release', async (req, res) => {
+// Release Availability Slot (admin / owner clean-up of a stuck lock)
+app.post('/api/availability/release', rateLimit('booking', 20, 60_000), async (req, res) => {
   try {
     // only the client who holds the slot, the slot's expert, or an admin may release it
     const caller = await requireCaller(req, res);
     if (!caller) return;
     const { slotId, bookingId } = req.body || {};
-    if (slotId && caller.role !== 'admin') {
-      const { data: held } = await supabase.from('expert_availability').select('expert_id, client_id').eq('id', String(slotId)).maybeSingle();
-      if (held && !(caller.ids.has(String(held.client_id)) || caller.ids.has(String(held.expert_id)) || caller.email === String(held.client_id || '').toLowerCase())) {
-        const auth = await slotAuthError(req, held.expert_id);
-        if (auth) return res.status(403).json({ success: false, error: 'Not allowed to release this slot' });
-      }
-    }
     if (!slotId) {
       return res.status(400).json({ success: false, error: 'slotId is required' });
+    }
+    const { data: held, error: heldErr } = await supabase.from('expert_availability').select('expert_id, client_id, booking_id, status').eq('id', String(slotId)).maybeSingle();
+    if (heldErr) throw heldErr;
+    if (!held) return res.status(404).json({ success: false, error: 'Availability slot not found' });
+    if (caller.role !== 'admin' && !(caller.ids.has(String(held.client_id)) || caller.ids.has(String(held.expert_id)) || caller.email === String(held.client_id || '').toLowerCase())) {
+      const auth = await slotAuthError(req, held.expert_id);
+      if (auth) return res.status(403).json({ success: false, error: 'Not allowed to release this slot' });
+    }
+    // SEC-13: never free a slot that a live booking still holds (it was paid at checkout). The
+    // booking has to be cancelled or declined first; that path also refunds and frees the slot.
+    const heldBooking = String(held.booking_id || bookingId || '');
+    if (heldBooking) {
+      const { data: bk, error: bkErr } = await supabase.from('bookings').select('id, status').eq('id', heldBooking).maybeSingle();
+      if (bkErr) throw bkErr;
+      if (bk && !['cancelled', 'declined', 'rejected', 'refunded'].includes(normalizeBookingStatus(bk.status))) {
+        return res.status(409).json({ success: false, code: 'booking_active', error: 'This slot belongs to an active booking. Cancel or decline the booking instead; that also handles the refund.' });
+      }
     }
     let query = supabase
       .from('expert_availability')
@@ -1810,7 +2153,8 @@ app.post('/api/availability/release', async (req, res) => {
     if (error) throw error;
     res.json({ success: true, availability: slot });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    console.error('[availability] release failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not release the slot. Please try again.' });
   }
 });
 
@@ -1883,6 +2227,11 @@ async function recomputeExpertRating(expertId, expertEmail) {
 }
 
 // Public / expert view: approved reviews + aggregate (?featured=1 → landing testimonials)
+function publicReview(row) {
+  return { id: row.id, rating: row.rating, comment: row.comment, clientName: row.client_name,
+    expertName: row.expert_name, expertId: row.expert_id, created_at: row.created_at,
+    date: String(row.created_at || '').slice(0, 10), featuredOnLanding: row.featured_on_landing };
+}
 app.get('/api/reviews', async (req, res) => {
   try {
     const { expertId, expertEmail, featured } = req.query;
@@ -1890,12 +2239,12 @@ app.get('/api/reviews', async (req, res) => {
       const { data, error } = await supabase.from('reviews').select(REVIEW_COLS).eq('featured_on_landing', true).eq('visible_to_expert', true).order('created_at', { ascending: false }).limit(12);
       if (error) throw error;
       res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
-      return res.json({ success: true, reviews: (data || []).map(toApiReview) });
+      return res.json({ success: true, reviews: (data || []).map(publicReview) });
     }
     const reviews = await approvedExpertReviews(expertId, expertEmail);
     const { avgRating, reviewCount } = calculateReviewAggregate(reviews);
     const completedConsultations = await completedSessionsCount(expertId);
-    res.json({ success: true, reviews: reviews.map(toApiReview), avgRating, reviewCount, completedConsultations });
+    res.json({ success: true, reviews: reviews.map(publicReview), avgRating, reviewCount, completedConsultations });
   } catch (err) {
     console.error('[reviews] list failed:', err.message);
     res.status(500).json({ success: false, error: 'Could not load reviews.' });
@@ -2046,8 +2395,33 @@ const PR_ACTION_SIDE = {
   'propose-time': 'either', 'respond-time': 'either', 'send-meet-link': 'expert',
   'complete-meeting': 'expert', 'complete-review': 'expert', archive: 'either'
 };
+// QA SEC-08: which review statuses each action may start from, and whether the client's payment
+// must still be held (PaymentSuccessful, i.e. not refunded). Before, only "respond" checked its
+// status, so request → decline (refund) → submit-project → complete-review released the expert's
+// earning on a refunded review. Applies to admins too: money must never move on a refunded review.
+const PR_ACTIVE = ['Accepted', 'ProjectSubmitted', 'MeetingRequested', 'MeetingScheduled'];
+const PR_ACTION_STATES = {
+  respond: { from: ['PendingExpertAcceptance'] },
+  'submit-project': { from: PR_ACTIVE, paid: true },
+  'propose-time': { from: PR_ACTIVE, paid: true },
+  'respond-time': { from: PR_ACTIVE, paid: true },
+  'send-meet-link': { from: PR_ACTIVE, paid: true },
+  'complete-meeting': { from: PR_ACTIVE, paid: true },
+  'complete-review': { from: PR_ACTIVE, paid: true }
+};
+function prActionRefusal(action, row) {
+  const rule = PR_ACTION_STATES[action];
+  if (!rule || !row) return null;
+  if (!rule.from.includes(row.status)) {
+    return `This step is not possible while the Project Review is "${row.status || 'unknown'}".`;
+  }
+  if (rule.paid && row.payment_status !== 'PaymentSuccessful') {
+    return 'This Project Review has no held payment (it was refunded or never paid), so it cannot continue.';
+  }
+  return null;
+}
 async function prSideFor(caller, reviewId) {
-  const { data: row } = await supabase.from('project_reviews').select('client_id, client_email, expert_id, expert_email').eq('project_review_id', String(reviewId)).maybeSingle();
+  const { data: row } = await supabase.from('project_reviews').select('client_id, client_email, expert_id, expert_email, status, payment_status').eq('project_review_id', String(reviewId)).maybeSingle();
   if (!row) return { row: null, side: null };
   if (caller.role === 'admin') return { row, side: 'admin' };
   if (callerOwns(caller, row.expert_email, row.expert_id)) return { row, side: 'expert' };
@@ -2063,6 +2437,19 @@ app.use('/api/project-reviews', async (req, res, next) => {
     const caller = await requireCaller(req, res);
     if (!caller) return;
     req.prCaller = caller;
+    if (req.method !== 'GET') {
+      for (const field of ['requestNotes','expectedScope','description','content','questions','reviewFeedback']) {
+        const value = req.body?.[field];
+        if (value != null && JSON.stringify(value).length > 16000) return res.status(400).json({ error: 'Project review text is too long.' });
+      }
+      for (const field of ['repositoryUrl','demoUrl','attachmentUrl']) {
+        const value = req.body?.[field];
+        if (value && (typeof value !== 'string' || value.length > 2048 || !URL.canParse(value) ||
+            !['http:', 'https:'].includes(new URL(value).protocol))) {
+          return res.status(400).json({ error: 'Use a valid web link.' });
+        }
+      }
+    }
     if (parts[0] === 'activity') {
       return caller.role === 'admin' ? next() : res.status(403).json({ success: false, error: 'Admin only' });
     }
@@ -2100,6 +2487,10 @@ app.use('/api/project-reviews', async (req, res, next) => {
       const need = PR_ACTION_SIDE[action];
       if (need && side !== 'admin' && need !== 'either' && need !== side) {
         return res.status(403).json({ success: false, error: `Only the ${need} can do this.` });
+      }
+      if (req.method === 'POST') {
+        const refusal = prActionRefusal(action, row);
+        if (refusal) return res.status(409).json({ success: false, code: 'invalid_state', error: refusal });
       }
       const verifiedRole = side === 'admin' ? (req.body?.role || req.body?.senderRole || 'admin') : side;
       req.body = { ...(req.body || {}), role: verifiedRole, senderRole: verifiedRole, responderRole: verifiedRole, proposedBy: verifiedRole, senderId: caller.email };
@@ -2141,7 +2532,7 @@ app.get('/api/project-reviews/activity', async (req, res) => {
     }
     res.json({ success: true, events: data || [] });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -2208,7 +2599,7 @@ app.get('/api/project-reviews', async (req, res) => {
     res.json({ success: true, projectReviews: page, hasMore, nextOffset: hasMore ? offset + limit : null });
   } catch (err) {
     console.error('[project-reviews] read failed:', err.message);
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -2384,7 +2775,7 @@ app.get('/api/project-reviews/pricing', async (req, res) => {
 
     res.status(400).json({ success: false, error: 'expertId or all=true query parameter is required' });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -2420,7 +2811,7 @@ app.post('/api/project-reviews/pricing', async (req, res) => {
       old_value: { projectRate: oldRow ? Number(oldRow.project_rate) : null }, new_value: { projectRate: Math.round(target) } });
     res.json({ success: true, expertId: data[0].id, projectRate: Number(data[0].project_rate) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -2580,7 +2971,7 @@ app.post('/api/project-reviews/request', withProjectReviewLock(async (req, res) 
     res.json({ success: true, projectReview: toClientReview(inserted), clientWalletBalance: wallet.balance });
   } catch (err) {
     console.error('[project-reviews] request failed:', err.message);
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -2696,7 +3087,7 @@ app.post('/api/project-reviews/:id/respond', withProjectReviewLock(async (req, r
     const projectReview = await saveProjectReview(row.project_review_id, patch);
     res.json({ success: true, projectReview, ...(clientWalletBalance !== undefined ? { clientWalletBalance } : {}) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -2714,8 +3105,19 @@ app.post('/api/project-reviews/:id/pay', withProjectReviewLock(async (req, res) 
 
     const price = Number(row.price) || 0;
     const method = (req.body || {}).paymentMethod;
-    const txId = (req.body || {}).transactionId || prUid('tx');
+    let txId = String((req.body || {}).transactionId || prUid('tx')).slice(0, 100);
     let clientWalletBalance;
+    // Part C-2: only two ways to pay. "wallet" debits the ledger below. "razorpay" must carry a payment
+    // the server verifies (signature, captured, INR, amount ≥ price, order made for the client's account).
+    // Anything else is refused: a request body can no longer mark a review as paid.
+    if (method !== 'wallet') {
+      if (method !== 'razorpay') {
+        return res.status(402).json({ success: false, code: 'payment_required', error: 'Pay from your wallet or by online payment. The review was not marked as paid.' });
+      }
+      const check = await verifyRazorpayPayment(req.body || {}, row.client_email, price, `project_review:${row.project_review_id}`);
+      if (!check.ok) return res.status(check.status).json({ success: false, code: check.code, error: check.error });
+      txId = `tx-rzp-${check.paymentId.slice(0, 60)}`;
+    }
     if (method === 'wallet') {
       const balance = await resolveWalletBalance(row.client_email, row.client_id);
       if (balance < price) {
@@ -2756,7 +3158,7 @@ app.post('/api/project-reviews/:id/pay', withProjectReviewLock(async (req, res) 
     });
     res.json({ success: true, projectReview, ...(clientWalletBalance !== undefined ? { clientWalletBalance } : {}) });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -2810,7 +3212,7 @@ app.post('/api/project-reviews/:id/submit-project', withProjectReviewLock(async 
     });
     res.json({ success: true, projectReview });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -2840,7 +3242,7 @@ app.post('/api/project-reviews/:id/chat', withProjectReviewLock(async (req, res)
     const projectReview = await saveProjectReview(row.project_review_id, { chat });
     res.json({ success: true, message, projectReview });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -2897,7 +3299,7 @@ app.post('/api/project-reviews/:id/propose-time', withProjectReviewLock(async (r
     const projectReview = await saveProjectReview(row.project_review_id, patch);
     res.json({ success: true, projectReview });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -2986,7 +3388,7 @@ app.post('/api/project-reviews/:id/respond-time', withProjectReviewLock(async (r
     const projectReview = await saveProjectReview(row.project_review_id, patch);
     res.json({ success: true, projectReview });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -3034,7 +3436,7 @@ app.post('/api/project-reviews/:id/send-meet-link', withProjectReviewLock(async 
     const projectReview = await saveProjectReview(row.project_review_id, { meetings, activity_timeline: timeline, chat });
     res.json({ success: true, projectReview, meeting });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -3085,7 +3487,7 @@ app.post('/api/project-reviews/:id/complete-meeting', withProjectReviewLock(asyn
     });
     res.json({ success: true, projectReview, meeting });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -3175,7 +3577,7 @@ app.post('/api/project-reviews/:id/complete-review', withProjectReviewLock(async
     const projectReview = await saveProjectReview(row.project_review_id, patch);
     res.json({ success: true, projectReview });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -3203,7 +3605,7 @@ app.post('/api/project-reviews/:id/archive', withProjectReviewLock(async (req, r
     const projectReview = await saveProjectReview(row.project_review_id, patch);
     res.json({ success: true, projectReview });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 }));
 
@@ -3231,7 +3633,7 @@ app.get('/api/platform-settings', async (req, res) => {
       const config = db.platformCharge;
       res.json({ success: true, config, platformCharge: config });
     } catch {
-      res.status(500).json({ success: false, error: err.message });
+      sendServerError(res, err);
     }
   }
 });
@@ -3317,7 +3719,7 @@ app.post('/api/platform-settings', async (req, res) => {
     await logPricingChange({ change_type: 'platform_fee', actor_email: feeCaller?.email || null, actor_role: feeCaller?.role || null, old_value: oldFee?.value || null, new_value: config });
     res.json({ success: true, config, platformCharge: config });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -3557,14 +3959,43 @@ app.post('/api/notifications/clear', async (req, res) => {
 // ============================================================
 const NOTIF_CONFIG_KEYS = { rules: 'admin_notification_rules', templates: 'admin_notification_templates', settings: 'admin_notification_settings' };
 
+// QA ADM-003 (migration 10): rules are one row each in notification_rules (version-checked saves +
+// audit). Without the table (migration not applied / rolled back) the old kv blob is used.
+const RULE_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent']);
+const RULE_ROLES = new Set(['client', 'expert', 'admin', 'landing']);
+const RULE_CHANNELS = new Set(['in_app', 'email', 'sms', 'push', 'whatsapp']);
+function cleanRule(raw, id) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: 'rule must be an object' };
+  if (String(raw.id || '') !== id) return { error: 'rule.id does not match the address' };
+  if (Buffer.byteLength(JSON.stringify(raw)) > 16 * 1024) return { error: 'rule is larger than 16 KB' };
+  const str = (v, max) => typeof v === 'string' && v.trim().length >= 1 && v.length <= max;
+  if (!str(raw.eventName, 100) || !str(raw.title, 200)) return { error: 'eventName and title are required' };
+  if (raw.description !== undefined && (typeof raw.description !== 'string' || raw.description.length > 1000)) return { error: 'description is too long' };
+  if (typeof raw.enabled !== 'boolean') return { error: 'enabled must be true or false' };
+  if (!RULE_PRIORITIES.has(raw.priority)) return { error: 'priority must be low, medium, high or urgent' };
+  if (!Array.isArray(raw.recipientTypes) || raw.recipientTypes.length > 4 || raw.recipientTypes.some((r) => !RULE_ROLES.has(r))) return { error: 'recipientTypes is invalid' };
+  if (!Array.isArray(raw.channels) || raw.channels.length > 5 || raw.channels.some((c) => !RULE_CHANNELS.has(c))) return { error: 'channels is invalid' };
+  if (raw.templateId !== undefined && (typeof raw.templateId !== 'string' || raw.templateId.length > 100)) return { error: 'templateId is invalid' };
+  if (raw.delayMinutes !== undefined && raw.delayMinutes !== null && !(typeof raw.delayMinutes === 'number' && Number.isFinite(raw.delayMinutes) && raw.delayMinutes >= 0 && raw.delayMinutes <= 10080)) return { error: 'delayMinutes must be 0–10080' };
+  const { version: _v, ...rule } = raw; // the version is the table's, never stored inside the rule
+  return { rule };
+}
+/** null = table missing (use kv). Otherwise the rules with their version, in display order. */
+async function readRuleRows() {
+  const { data, error } = await supabase.from('notification_rules').select('id, rule, version, position').order('position').order('id');
+  if (error) { if (tableMissing(error)) return null; throw error; }
+  return (data || []).map((r) => ({ ...r.rule, version: r.version }));
+}
+
 // Any signed-in user: the portals render notifications with the admin's templates and rules.
 app.get('/api/notification-config', async (req, res) => {
   try {
     const caller = await requireCaller(req, res);
     if (!caller) return;
-    const v = await kvRead(Object.values(NOTIF_CONFIG_KEYS));
+    const [v, rows] = await Promise.all([kvRead(Object.values(NOTIF_CONFIG_KEYS)), readRuleRows()]);
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ success: true, rules: v[NOTIF_CONFIG_KEYS.rules] ?? null, templates: v[NOTIF_CONFIG_KEYS.templates] ?? null, settings: v[NOTIF_CONFIG_KEYS.settings] ?? null });
+    const rules = rows ? (rows.length ? rows : (v[NOTIF_CONFIG_KEYS.rules] ?? null)) : (v[NOTIF_CONFIG_KEYS.rules] ?? null);
+    res.json({ success: true, rules, rulesPerRow: Boolean(rows), templates: v[NOTIF_CONFIG_KEYS.templates] ?? null, settings: v[NOTIF_CONFIG_KEYS.settings] ?? null });
   } catch (err) {
     console.error('[notif-config] read failed:', err.message);
     res.status(500).json({ success: false, error: 'Could not load notification settings.' });
@@ -3578,21 +4009,116 @@ app.put('/api/admin/notification-config', rateLimit('kv', 120, 60_000), async (r
     if (caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' });
     const body = req.body || {};
     const entries = [];
+    let rulesImported = null;
     for (const [field, key] of Object.entries(NOTIF_CONFIG_KEYS)) {
       if (body[field] === undefined) continue;
       const ok = field === 'settings' ? body[field] && typeof body[field] === 'object' && !Array.isArray(body[field]) : Array.isArray(body[field]) && body[field].length <= 200;
       if (!ok) return res.status(400).json({ success: false, code: 'invalid', error: `${field} has the wrong shape` });
       if (Buffer.byteLength(JSON.stringify(body[field])) > KV_MAX_BYTES) return res.status(413).json({ success: false, code: 'too_large', error: `${field} is larger than 256 KB` });
+      if (field === 'rules') {
+        // ADM-003: a whole-list save would undo other admins' edits. With the per-rule table it only
+        // IMPORTS rules that do not exist yet (first save / old browser copy); edits use PATCH below.
+        const existing = await readRuleRows();
+        if (existing) {
+          const have = new Set(existing.map((r) => r.id));
+          const rows = [];
+          for (const [i, raw] of body.rules.entries()) {
+            const id = String(raw?.id || '');
+            if (!id || have.has(id)) continue;
+            const c = cleanRule(raw, id);
+            if (c.error) return res.status(400).json({ success: false, code: 'invalid', error: `rule ${id}: ${c.error}` });
+            rows.push({ id, rule: c.rule, position: i, updated_by: caller.email });
+          }
+          if (rows.length) {
+            const { error } = await supabase.from('notification_rules').upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
+            if (error) throw error;
+            await supabase.from('notification_rule_audit').insert(rows.map((r) => ({ rule_id: r.id, action: 'import', actor_email: caller.email, new_rule: r.rule })));
+          }
+          rulesImported = rows.length;
+          continue;
+        }
+      }
       entries.push([key, body[field]]);
     }
-    if (!entries.length) return res.status(400).json({ success: false, error: 'rules, templates or settings is required' });
-    await kvWrite(entries);
-    res.json({ success: true, saved: entries.map(([k]) => k) });
+    if (!entries.length && rulesImported === null) return res.status(400).json({ success: false, error: 'rules, templates or settings is required' });
+    if (entries.length) await kvWrite(entries);
+    res.json({ success: true, saved: entries.map(([k]) => k), ...(rulesImported !== null ? { rulesImported } : {}) });
   } catch (err) {
     console.error('[notif-config] write failed:', err.message);
     res.status(500).json({ success: false, error: 'Could not save notification settings.' });
   }
 });
+
+// ADM-003: save ONE rule. body { rule, expectedVersion } — expectedVersion is the version the admin
+// edited (0 / missing = the rule is new on the server). A stale version → 409 with the current rule.
+app.patch('/api/admin/notification-rules/:id', rateLimit('kv', 120, 60_000), async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' });
+    const id = String(req.params.id || '');
+    if (!/^[\w.:-]{1,100}$/.test(id)) return res.status(400).json({ success: false, code: 'invalid', error: 'Invalid rule id' });
+    const c = cleanRule(req.body?.rule, id);
+    if (c.error) return res.status(400).json({ success: false, code: 'invalid', error: c.error });
+    const expected = Number(req.body?.expectedVersion || 0);
+    if (!Number.isInteger(expected) || expected < 0) return res.status(400).json({ success: false, code: 'invalid', error: 'expectedVersion must be a whole number' });
+
+    const cur = await supabase.from('notification_rules').select('rule, version, position').eq('id', id).maybeSingle();
+    if (cur.error) {
+      if (tableMissing(cur.error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Per-rule saving needs database migration 20261208_10_notification_rules.' });
+      throw cur.error;
+    }
+    const now = new Date().toISOString();
+    const conflict = (row) => res.status(409).json({ success: false, code: 'conflict', error: 'Another admin changed this rule after you opened it. The latest version has been loaded; please make your change again.', current: row ? { ...row.rule, version: row.version } : null });
+    let saved;
+    if (!cur.data) {
+      if (expected !== 0) return res.status(404).json({ success: false, code: 'not_found', error: 'This rule no longer exists.' });
+      const { count } = await supabase.from('notification_rules').select('id', { count: 'exact', head: true });
+      const ins = await supabase.from('notification_rules').insert({ id, rule: c.rule, position: Number(req.body?.position) >= 0 ? Math.min(1000, Number(req.body.position) | 0) : (count || 0), version: 1, updated_at: now, updated_by: caller.email }).select('rule, version').single();
+      if (ins.error) {
+        if (ins.error.code === '23505') { const again = await supabase.from('notification_rules').select('rule, version').eq('id', id).maybeSingle(); return conflict(again.data); }
+        throw ins.error;
+      }
+      saved = ins.data;
+    } else {
+      if (cur.data.version !== expected) return conflict(cur.data);
+      // conditional update: only if nobody saved in between (version still the one we read)
+      const up = await supabase.from('notification_rules').update({ rule: c.rule, version: expected + 1, updated_at: now, updated_by: caller.email }).eq('id', id).eq('version', expected).select('rule, version');
+      if (up.error) throw up.error;
+      if (!up.data || !up.data.length) { const again = await supabase.from('notification_rules').select('rule, version').eq('id', id).maybeSingle(); return conflict(again.data); }
+      saved = up.data[0];
+    }
+    const audit = await supabase.from('notification_rule_audit').insert({ rule_id: id, action: cur.data ? 'update' : 'create', actor_email: caller.email, old_rule: cur.data?.rule ?? null, new_rule: saved.rule });
+    if (audit.error) console.error('[notif-rules] audit write failed:', audit.error.message);
+    res.json({ success: true, rule: { ...saved.rule, version: saved.version } });
+  } catch (err) {
+    console.error('[notif-rules] save failed:', err.message);
+    res.status(500).json({ success: false, error: 'Could not save this rule.' });
+  }
+});
+
+// ADM-003: who changed a rule, when, and what it was before/after (latest 50).
+app.get('/api/admin/notification-rules/:id/audit', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Admin only' });
+    const id = String(req.params.id || '');
+    if (!/^[\w.:-]{1,100}$/.test(id)) return res.status(400).json({ success: false, code: 'invalid', error: 'Invalid rule id' });
+    const { data, error } = await supabase.from('notification_rule_audit').select('id, action, actor_email, old_rule, new_rule, created_at').eq('rule_id', id).order('created_at', { ascending: false }).limit(50);
+    if (error) {
+      if (tableMissing(error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'The rule history needs database migration 20261208_10_notification_rules.' });
+      throw error;
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, audit: data || [] });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Could not load the rule history.' });
+  }
+});
+
+// QA FOOT-001: footer newsletter (server/newsletter.js, migration 11)
+registerNewsletterRoutes(app, { rateLimit, requireCaller });
 
 // Delivery log = the latest notification rows (in-app is the only channel that is really sent).
 app.get('/api/admin/notification-logs', async (req, res) => {
@@ -3703,12 +4229,22 @@ app.get('/api/bookings', async (req, res) => {
       if (clientEmail) query = query.eq('client_email', String(clientEmail).toLowerCase());
       if (expertId) query = query.eq('expert_id', String(expertId));
       if (expertEmail) query = query.eq('expert_email', String(expertEmail).toLowerCase());
-    } else if (caller.role === 'expert') {
-      query = query.or([`expert_email.eq.${caller.email}`, ...ids.map((x) => `expert_id.eq.${x}`)].join(','));
     } else {
-      query = query.or([`client_email.eq.${caller.email}`, ...ids.map((x) => `client_id.eq.${x}`)].join(','));
+      // QA SEC-05: only a plain address may enter the .or() filter string (an address such as
+      // "a@x.io,client_id.neq.~" used to add a condition that matched every booking).
+      const side = caller.role === 'expert' ? 'expert' : 'client';
+      const ownEmail = safeEmail(caller.email);
+      const parts = [...(ownEmail ? [`${side}_email.eq.${ownEmail}`] : []), ...ids.filter((x) => safeKey(x)).map((x) => `${side}_id.eq.${x}`)];
+      if (!parts.length) return res.json({ success: true, bookings: [], data: [] });
+      query = query.or(parts.join(','));
     }
     if (status) query = query.eq('status', normalizeBookingStatus(String(status)));
+    // RT-01: one booking by id (still limited to the caller's own bookings above); used to re-read a
+    // booking after a realtime 'something changed' signal instead of trusting the signal's payload.
+    if (req.query.id !== undefined) {
+      if (!safeKey(String(req.query.id))) return res.status(400).json({ success: false, error: 'Invalid booking id' });
+      query = query.eq('id', String(req.query.id));
+    }
     query = query.order('created_at', { ascending: false }).order('id', { ascending: true }).range(bOffset, bOffset + bLimit - 1);
     let { data, error } = await query;
     if (error && /expert_payout|payout_transferred|payout_at|deleted_by_/.test(error.message || '')) {
@@ -3769,12 +4305,13 @@ app.post('/api/bookings', rateLimit('booking', 20, 60_000), async (req, res) => 
   try {
     const caller = await requireCaller(req, res);
     if (!caller) return;
-    const b = { ...(req.body || {}) };
+    // DATA-01 follow-up: clients and experts book only through POST /api/bookings/checkout (slot
+    // lock + price + payment in one transaction). This route created a pending booking with no slot
+    // lock and no payment, so it is kept for admin data entry only.
     if (caller.role !== 'admin') {
-      b.client_email = caller.email;
-      b.client_id = [...caller.ids][0] || caller.email;
-      if (normalizeBookingStatus(b.status) !== 'pending') return res.status(400).json({ success: false, error: "New consultations must start as 'pending'" });
+      return res.status(403).json({ success: false, code: 'use_checkout', error: 'Please book through the booking window (checkout).' });
     }
+    const b = { ...(req.body || {}) };
     b.status = normalizeBookingStatus(b.status) || 'pending';
     if (!b.topic || !b.expert_id || !(b.scheduled_date || b.booking_date)) {
       return res.status(400).json({ success: false, error: 'topic, expert_id and scheduled_date are required' });
@@ -3900,10 +4437,41 @@ async function razorpayClient() {
   return new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
 }
 
+/**
+ * Part C: one check for every Razorpay payment the server accepts. Returns { ok, paymentId, rupees }
+ * or { ok: false, status, code, error }. The order's notes bind it to ONE account and ONE purpose
+ * ('wallet' or 'project_review:<id>'), so a payment cannot be claimed twice for different things.
+ */
+async function verifyRazorpayPayment(body, ownerEmail, minRupees, purpose) {
+  const { paymentId, orderId, signature } = body || {};
+  if (!paymentId || !orderId || !signature) return { ok: false, status: 400, code: 'invalid', error: 'Payment ID, Order ID, and Signature are required' };
+  const razorpay = await razorpayClient();
+  if (!razorpay) return { ok: false, status: 503, code: 'not_configured', error: 'Online payments are not configured.' };
+  const expected = Buffer.from(crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex'));
+  const given = Buffer.from(String(signature));
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+    return { ok: false, status: 400, code: 'invalid_signature', error: 'Invalid signature' };
+  }
+  const [payment, order] = await Promise.all([razorpay.payments.fetch(String(paymentId)), razorpay.orders.fetch(String(orderId))]);
+  if (payment.order_id !== orderId || payment.status !== 'captured' || payment.currency !== 'INR') {
+    return { ok: false, status: 409, code: 'not_captured', error: 'The payment has not been completed.' };
+  }
+  if (String(order.notes?.user_email || '').toLowerCase() !== String(ownerEmail || '').toLowerCase()) {
+    return { ok: false, status: 403, code: 'forbidden', error: 'This payment belongs to another account.' };
+  }
+  const orderPurpose = String(order.notes?.purpose || 'wallet');
+  if (purpose && orderPurpose !== purpose) return { ok: false, status: 409, code: 'wrong_purpose', error: 'This payment was made for something else.' };
+  const rupees = Number(payment.amount) / 100;
+  if (Number.isFinite(minRupees) && rupees + 1e-9 < minRupees) return { ok: false, status: 409, code: 'amount_too_low', error: 'The payment is less than the price.' };
+  return { ok: true, paymentId: String(paymentId), rupees };
+}
+
 app.post('/api/payment/create-order', rateLimit('wallet', 30, 60_000), async (req, res) => {
   try {
     const caller = await requireCaller(req, res);
     if (!caller) return;
+    const reqPurpose = String((req.body || {}).purpose || 'wallet');
+    if (reqPurpose !== 'wallet' && !/^project_review:[\w-]{1,100}$/.test(reqPurpose)) return res.status(400).json({ success: false, error: 'Unknown payment purpose' });
     const rupees = Number((req.body || {}).amount);
     if (!Number.isFinite(rupees) || rupees < 1 || rupees > 1000000) return res.status(400).json({ success: false, error: 'Amount must be between ₹1 and ₹10,00,000' });
     const razorpay = await razorpayClient();
@@ -3911,7 +4479,7 @@ app.post('/api/payment/create-order', rateLimit('wallet', 30, 60_000), async (re
     const order = await razorpay.orders.create({
       amount: Math.round(rupees * 100), currency: 'INR',
       receipt: `w-${Date.now()}`.slice(0, 40),
-      notes: { user_email: caller.email } // verify() credits only this account
+      notes: { user_email: caller.email, purpose: reqPurpose } // verify() credits only this account, for this purpose
     });
     res.json({ success: true, order, key: process.env.RAZORPAY_KEY_ID });
   } catch (err) {
@@ -3924,26 +4492,13 @@ app.post('/api/payment/verify', rateLimit('wallet', 30, 60_000), async (req, res
   try {
     const caller = await requireCaller(req, res);
     if (!caller) return;
-    const { paymentId, orderId, signature } = req.body || {};
-    if (!paymentId || !orderId || !signature) return res.status(400).json({ success: false, error: 'Payment ID, Order ID, and Signature are required' });
-    const razorpay = await razorpayClient();
-    if (!razorpay) return res.status(503).json({ success: false, code: 'not_configured', error: 'Online payments are not configured.' });
-    const expected = Buffer.from(crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex'));
-    const given = Buffer.from(String(signature));
-    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
-      return res.status(400).json({ success: false, verified: false, code: 'invalid_signature', error: 'Invalid signature' });
-    }
     // Amount, status and owner come from Razorpay (a ₹1 payment cannot be claimed as ₹1,00,000).
-    const [payment, order] = await Promise.all([razorpay.payments.fetch(String(paymentId)), razorpay.orders.fetch(String(orderId))]);
-    if (payment.order_id !== orderId || payment.status !== 'captured' || payment.currency !== 'INR') {
-      return res.status(409).json({ success: false, verified: false, code: 'not_captured', error: 'The payment has not been completed.' });
-    }
-    if (String(order.notes?.user_email || '').toLowerCase() !== caller.email) {
-      return res.status(403).json({ success: false, code: 'forbidden', error: 'This payment belongs to another account.' });
-    }
+    const check = await verifyRazorpayPayment(req.body || {}, caller.email, 0, 'wallet');
+    if (!check.ok) return res.status(check.status).json({ success: false, verified: false, code: check.code, error: check.error });
+    const paymentId = check.paymentId;
     const result = await applyWalletTransaction({
       id: `tx-rzp-${String(paymentId).slice(0, 60)}`, user_id: [...caller.ids][0] || caller.email, user_email: caller.email,
-      user_role: caller.role === 'expert' ? 'expert' : 'client', amount: Number(payment.amount) / 100, type: 'CREDIT',
+      user_role: caller.role === 'expert' ? 'expert' : 'client', amount: check.rupees, type: 'CREDIT',
       status: 'SUCCESS', description: 'Wallet top-up (Razorpay)', idempotency_key: `razorpay:${paymentId}` // a replayed payment credits once
     });
     res.json({ success: true, verified: true, balance: result.balance, duplicate: result.duplicate });
@@ -3951,6 +4506,43 @@ app.post('/api/payment/verify', rateLimit('wallet', 30, 60_000), async (req, res
     if (err.code === 'migration_missing') return res.status(503).json({ success: false, code: err.code, error: err.message });
     console.error('[payment] verify failed:', err.message);
     res.status(500).json({ success: false, error: 'Could not confirm the payment. If money was taken, it will be credited after a retry.' });
+  }
+});
+
+// Part C-1: Razorpay webhook (Dashboard → Webhooks → URL https://www.mentaura.me/api/payment/webhook,
+// event payment.captured, secret = RAZORPAY_WEBHOOK_SECRET). Credits a wallet top-up even when the
+// browser closed before /api/payment/verify ran. Same ledger id + idempotency key as verify, so a
+// payment is credited once whichever arrives first. Project-review orders are confirmed by /pay.
+app.post('/api/payment/webhook', async (req, res) => {
+  try {
+    const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    if (!secret) return res.status(503).json({ success: false, code: 'not_configured' });
+    const raw = req.rawBody;
+    const sig = String(req.headers['x-razorpay-signature'] || '');
+    const expected = Buffer.from(crypto.createHmac('sha256', secret).update(raw || Buffer.alloc(0)).digest('hex'));
+    const given = Buffer.from(sig);
+    if (!raw || given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+      return res.status(400).json({ success: false, code: 'invalid_signature' });
+    }
+    const event = req.body || {};
+    if (event.event !== 'payment.captured') return res.json({ success: true, ignored: true });
+    const p = event.payload?.payment?.entity || {};
+    if (!p.id || !p.order_id || p.currency !== 'INR' || p.status !== 'captured') return res.json({ success: true, ignored: true });
+    const razorpay = await razorpayClient();
+    if (!razorpay) return res.status(503).json({ success: false, code: 'not_configured' });
+    const order = await razorpay.orders.fetch(String(p.order_id)); // notes come from OUR order, not the event
+    const email = String(order.notes?.user_email || '').toLowerCase();
+    if (!email || String(order.notes?.purpose || 'wallet') !== 'wallet') return res.json({ success: true, ignored: true });
+    const { data: acct } = await supabase.from('users').select('id, role').eq('email', email).maybeSingle();
+    if (!acct) return res.json({ success: true, ignored: true });
+    const result = await applyWalletTransaction({
+      id: `tx-rzp-${String(p.id).slice(0, 60)}`, user_id: acct.id || email, user_email: email,
+      user_role: acct.role === 'expert' ? 'expert' : 'client', amount: Number(p.amount) / 100, type: 'CREDIT',
+      status: 'SUCCESS', description: 'Wallet top-up (Razorpay)', idempotency_key: `razorpay:${p.id}`
+    });
+    res.json({ success: true, duplicate: result.duplicate });
+  } catch (err) {
+    sendServerError(res, err); // 5xx → Razorpay retries the webhook
   }
 });
 
@@ -3970,7 +4562,7 @@ app.get('/api/payment/status/:orderId', async (req, res) => {
     res.json({ success: true, order });
   } catch (err) {
     console.error('Error fetching payment status:', err);
-    res.status(500).json({ success: false, error: err.message });
+    sendServerError(res, err);
   }
 });
 
@@ -3992,10 +4584,11 @@ function kvOwnerOf(key) {
 function kvAllowed(caller, key) {
   if (!KV_KEY_RE.test(key)) return false;
   if (caller.role === 'admin') return true;
-  if (key.startsWith('admin_')) return false;
-  // another person's wallet/earnings mirror may not be overwritten (the ledger is the real balance)
+  // SEC-15: a non-admin writes only "<kind>_<own e-mail or own id>". Display names never prove
+  // ownership, and other people's queues, wallets and global keys (app_platform_sessions …) are
+  // off limits: the booking itself lives in the bookings table and every portal reads it from the API.
   const m = KV_SUBJECT_RE.exec(key);
-  return !(m && KV_PRIVATE_KINDS.has(m[1]) && !kvIsSelf(caller, m[2]));
+  return Boolean(m && kvIsSelf(caller, m[2]));
 }
 // Per-owner READ rule. Keys are "<kind>_<subject>", the subject being an e-mail, id or display name.
 // The portals only ever read queue keys from the server (expert_requests_*, expert_accepted_sessions_*,
@@ -4008,7 +4601,7 @@ const KV_SUBJECT_RE = /^(notification_prefs|client_upcoming|client_wallet|client
 const KV_PRIVATE_KINDS = new Set(['client_wallet', 'expert_wallet', 'expert_earnings', 'expert_trend', 'notification_prefs']);
 function kvIsSelf(caller, subject) {
   const s = String(subject).toLowerCase().trim();
-  return s === caller.email || [...(caller.ids || [])].some((id) => String(id).toLowerCase() === s) || Boolean(caller.names?.has(s));
+  return s === caller.email || [...(caller.ids || [])].some((id) => String(id).toLowerCase() === s);
 }
 async function kvCanRead(caller, key) {
   if (!KV_KEY_RE.test(key)) return false;
@@ -4106,9 +4699,9 @@ app.get('/api/wallet', async (req, res) => {
   try {
     const caller = await requireCaller(req, res);
     if (!caller) return;
-    const userId = String(req.query.userId || '');
-    const userEmail = String(req.query.userEmail || caller.email || '').toLowerCase().trim();
-    if (!callerOwns(caller, userEmail, userId)) return res.status(403).json({ success: false, code: 'forbidden', error: 'You can only view your own wallet.' });
+    const who = walletIdentity(caller, req.query.userEmail, req.query.userId);
+    if (!who.ok) return res.status(403).json({ success: false, code: 'forbidden', error: 'You can only view your own wallet.' });
+    const userId = who.id, userEmail = who.email;
 
     // Keyset paging: pass back nextCursor as ?cursor= to get the next (older) page.
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
@@ -4137,8 +4730,10 @@ async function handleWalletWrite(req, res, type) {
     const caller = await requireCaller(req, res);
     if (!caller) return;
     const { userId, userEmail, userRole, amount, description, relatedBookingId, relatedProjectReviewId, idempotencyKey } = req.body || {};
-    const cleanEmail = String(userEmail || caller.email || '').toLowerCase().trim();
-    const cleanId = String(userId || cleanEmail);
+    const who = walletIdentity(caller, userEmail, userId);
+    if (!who.ok) return res.status(403).json({ success: false, code: 'forbidden', error: 'You can only change your own wallet.' });
+    const cleanEmail = who.email;
+    const cleanId = who.id;
     const numAmount = Number(amount);
     if (!cleanEmail && !cleanId) return res.status(400).json({ success: false, error: 'userEmail or userId is required' });
     if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 1000000) return res.status(400).json({ success: false, error: 'Amount must be between ₹1 and ₹10,00,000' });
@@ -4149,7 +4744,8 @@ async function handleWalletWrite(req, res, type) {
       id: `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       user_id: cleanId,
       user_email: cleanEmail,
-      user_role: userRole || 'client',
+      // QA SEC-06: the role comes from the account, not from the request (admins may set it).
+      user_role: caller.role === 'admin' ? (userRole || 'client') : (caller.role || 'client'),
       amount: numAmount,
       type,
       status: 'SUCCESS',
@@ -4171,8 +4767,120 @@ async function handleWalletWrite(req, res, type) {
   }
 }
 
-app.post('/api/wallet/deposit', rateLimit('wallet', 30, 60_000), (req, res) => handleWalletWrite(req, res, 'CREDIT'));
+// Part C-1: money enters a wallet ONLY from a payment the server verified (POST /api/payment/create-order
+// → Razorpay Checkout → POST /api/payment/verify, which checks the signature, the captured amount and the
+// account). This route is kept for admins (manual adjustment, audited in the ledger) and for DEMO_MODE
+// (never production). Anyone else → 402 payment_required: nothing is credited.
+app.post('/api/wallet/deposit', rateLimit('wallet', 30, 60_000), async (req, res) => {
+  const caller = await requireCaller(req, res);
+  if (!caller) return;
+  if (caller.role !== 'admin' && !isDemoMode()) {
+    return res.status(402).json({ success: false, code: 'payment_required', error: 'Wallet top-ups go through online payment. Nothing was added to your wallet.' });
+  }
+  if (caller.role !== 'admin' && req.body && typeof req.body === 'object') {
+    req.body.description = `DEMO top-up (no real money): ${String(req.body.description || 'Wallet Top-up').slice(0, 120)}`;
+  }
+  return handleWalletWrite(req, res, 'CREDIT');
+});
 app.post('/api/wallet/deduct', rateLimit('wallet', 30, 60_000), (req, res) => handleWalletWrite(req, res, 'DEBIT'));
+
+// ============================================================
+// Part C-3: WITHDRAWAL REQUESTS (migration 20261209_16). No money leaves automatically: the request
+// holds the amount (ledger DEBIT), an admin transfers it by bank and marks it paid with the bank
+// reference, or rejects it and the amount is credited back. Real automated payouts (e.g. Razorpay
+// Payouts) can later replace the admin's manual step.
+// ============================================================
+const WD_MISSING = /42P01|PGRST205|does not exist|withdrawal_requests/;
+const wdMissing = (error) => error && WD_MISSING.test(`${error.code} ${error.message}`);
+const WD_COLUMNS = 'id, expert_email, expert_id, amount, status, payout_reference, admin_note, created_at, decided_at';
+
+app.post('/api/wallet/withdrawals', rateLimit('wallet', 10, 60_000), async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    if (caller.role !== 'expert') return res.status(403).json({ success: false, code: 'forbidden', error: 'Only experts can request a withdrawal.' });
+    const amount = Math.round(Number((req.body || {}).amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount < 1 || amount > 1000000) return res.status(400).json({ success: false, error: 'Amount must be between ₹1 and ₹10,00,000' });
+    const expertId = [...caller.ids][0] || null;
+    const id = `wd-${crypto.randomUUID()}`;
+    const ins = await supabase.from('withdrawal_requests').insert({ id, expert_email: caller.email, expert_id: expertId, amount, status: 'requested' }).select(WD_COLUMNS).single();
+    if (ins.error) {
+      if (wdMissing(ins.error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Withdrawals are not available yet. Please try again later.' });
+      throw ins.error;
+    }
+    let debit;
+    try {
+      debit = await applyWalletTransaction({
+        id: `tx-${id}`, user_id: expertId || caller.email, user_email: caller.email, user_role: 'expert', amount, type: 'DEBIT',
+        status: 'SUCCESS', description: `Withdrawal requested (${id}); paid out by bank transfer after admin approval`, idempotency_key: `withdraw:${id}`
+      });
+    } catch (err) {
+      await supabase.from('withdrawal_requests').delete().eq('id', id).eq('status', 'requested');
+      if (err.code === 'insufficient_funds') return res.status(409).json({ success: false, code: 'insufficient_funds', error: err.message, balance: err.balance });
+      throw err;
+    }
+    await supabase.from('withdrawal_requests').update({ debit_tx_id: `tx-${id}` }).eq('id', id);
+    res.json({ success: true, request: ins.data, balance: debit.balance });
+  } catch (err) {
+    sendServerError(res, err, 'The withdrawal could not be requested. Nothing was taken from your wallet.');
+  }
+});
+
+app.get('/api/wallet/withdrawals', async (req, res) => {
+  try {
+    const caller = await requireCaller(req, res);
+    if (!caller) return;
+    let q = supabase.from('withdrawal_requests').select(WD_COLUMNS).order('created_at', { ascending: false }).limit(100);
+    if (caller.role !== 'admin') q = q.eq('expert_email', caller.email);
+    else if (['requested', 'paid', 'rejected'].includes(String(req.query.status))) q = q.eq('status', String(req.query.status));
+    const { data, error } = await q;
+    if (error) {
+      if (wdMissing(error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Withdrawals are not available yet. Please try again later.' });
+      throw error;
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ success: true, requests: data || [] });
+  } catch (err) {
+    sendServerError(res, err);
+  }
+});
+
+app.post('/api/admin/withdrawals/:id', async (req, res) => {
+  try {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    const id = String(req.params.id || '');
+    if (!/^wd-[A-Za-z0-9-]{6,80}$/.test(id)) return res.status(400).json({ success: false, error: 'Invalid request id' });
+    const { action, reference, note } = req.body || {};
+    if (action !== 'paid' && action !== 'rejected') return res.status(400).json({ success: false, error: "action must be 'paid' or 'rejected'" });
+    const ref = String(reference || '').trim().slice(0, 120);
+    if (action === 'paid' && ref.length < 3) return res.status(400).json({ success: false, error: 'Enter the bank transfer reference (UTR) before marking it paid.' });
+    // Only an open request changes, and only once (two admins clicking at the same time: one wins).
+    const { data: rows, error } = await supabase.from('withdrawal_requests')
+      .update({ status: action, payout_reference: action === 'paid' ? ref : null, admin_note: note ? String(note).slice(0, 500) : null,
+        decided_by: admin.email || 'admin', decided_at: new Date().toISOString() })
+      .eq('id', id).eq('status', 'requested').select(WD_COLUMNS);
+    if (error) {
+      if (wdMissing(error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Withdrawals are not available yet. Please try again later.' });
+      throw error;
+    }
+    const row = rows && rows[0];
+    if (!row) return res.status(409).json({ success: false, code: 'not_open', error: 'This request is not open any more (already paid, rejected, or unknown).' });
+    let balance;
+    if (action === 'rejected') {
+      const refund = await applyWalletTransaction({
+        id: `tx-${id}-refund`, user_id: row.expert_id || row.expert_email, user_email: row.expert_email, user_role: 'expert',
+        amount: Number(row.amount), type: 'CREDIT', status: 'SUCCESS', description: `Withdrawal ${id} rejected: amount returned`,
+        idempotency_key: `withdraw-refund:${id}`
+      });
+      balance = refund.balance;
+      await supabase.from('withdrawal_requests').update({ refund_tx_id: `tx-${id}-refund` }).eq('id', id);
+    }
+    res.json({ success: true, request: row, ...(balance !== undefined ? { expertBalance: balance } : {}) });
+  } catch (err) {
+    sendServerError(res, err);
+  }
+});
 
 // ============================================================
 // HOURLY CHECKOUT (PDF 6.3 / E4) — slot lock + price + debit + booking in ONE database
@@ -4189,9 +4897,15 @@ app.post('/api/bookings/checkout', rateLimit('booking', 20, 60_000), async (req,
     if (caller.role !== 'client' && caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Only client accounts can book sessions.' });
     const clientId = caller.role === 'admin' && b.clientId ? String(b.clientId) : ([...caller.ids][0] || caller.email);
     const clientEmail = caller.role === 'admin' && b.clientEmail ? String(b.clientEmail).toLowerCase() : caller.email;
+    // AUTH-003: never store a placeholder; use the account's own name when the page sends none.
+    let accountName = '';
+    if (!b.clientName) {
+      const { data: acct } = await supabase.from('users').select('full_name').eq('email', clientEmail).maybeSingle();
+      accountName = acct?.full_name || '';
+    }
     const { data, error } = await supabase.rpc('book_slot_and_pay', { p: {
       booking_id: bookingId, slot_id: slotId, client_id: clientId, client_email: clientEmail,
-      client_name: String(b.clientName || '').slice(0, 120), topic: String(b.topic || 'Consultation').slice(0, 300),
+      client_name: String(b.clientName || accountName || '').slice(0, 120), topic: String(b.topic || 'Consultation').slice(0, 300),
       scheduled_start: b.scheduledStart || null, scheduled_end: b.scheduledEnd || null,
       package_type: b.packageType || 'Hourly Consultation', idempotency_key: b.idempotencyKey ? String(b.idempotencyKey).slice(0, 120) : null
     } });
@@ -4219,10 +4933,31 @@ app.post('/api/bookings/:id/payout', rateLimit('payout', 30, 60_000), async (req
     if (!caller) return;
     const mode = String((req.body || {}).mode || 'disburse');
     const id = String(req.params.id || '');
-    const { data: bk } = await supabase.from('bookings').select('id, expert_id, expert_email, status').eq('id', id).maybeSingle();
+    const { data: bk } = await supabase.from('bookings').select('id, expert_id, expert_email, client_email, status, payment_status, price, value, expert_payout').eq('id', id).maybeSingle();
     if (!bk) return res.status(404).json({ success: false, code: 'not_found', error: 'Booking not found' });
     if (mode === 'disburse' && caller.role !== 'admin') return res.status(403).json({ success: false, code: 'forbidden', error: 'Only an admin can disburse payouts.' });
     if (mode !== 'disburse' && !callerOwns(caller, bk.expert_email, bk.expert_id)) return res.status(403).json({ success: false, code: 'forbidden', error: 'Not your session.' });
+    // QA SEC-07: pay out only for a session the expert ACCEPTED and the client actually PAID for, and
+    // never more than 85 % of what was really charged. Before, any booking that was not rejected or
+    // cancelled paid 85 % of its row price — including pending, unpaid or hand-entered bookings.
+    const st = normalizeBookingStatus(bk.status);
+    if (!['accepted', 'confirmed', 'completed'].includes(st)) {
+      return res.status(409).json({ success: false, code: 'not_payable', error: `A ${st || 'new'} session cannot be paid out yet. The expert must accept it first.` });
+    }
+    if (/refund/i.test(String(bk.payment_status || ''))) {
+      return res.status(409).json({ success: false, code: 'not_payable', error: 'This session was refunded to the client, so there is nothing to pay out.' });
+    }
+    const { data: debits, error: dErr } = await supabase.from('wallet_transactions')
+      .select('amount, user_email').eq('related_booking_id', id).eq('type', 'DEBIT').eq('status', 'SUCCESS');
+    if (dErr) throw dErr;
+    const paid = (debits || []).filter((d) => String(d.user_email || '').toLowerCase() === String(bk.client_email || '').toLowerCase())
+      .reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+    if (paid <= 0) return res.status(409).json({ success: false, code: 'not_paid', error: 'The client has not paid for this session, so it cannot be paid out.' });
+    const due = Number(bk.expert_payout) || Math.round((Number(bk.price) || Number(bk.value) || 0) * 0.85);
+    if (due > Math.round(paid * 0.85)) {
+      console.error('[payout] refused: payout', due, 'exceeds 85% of the', paid, 'actually charged for booking', id);
+      return res.status(409).json({ success: false, code: 'amount_mismatch', error: 'The payout does not match what the client paid. An admin needs to check this booking.' });
+    }
     const { data, error } = await supabase.rpc('credit_session_payout', { p_booking_id: id, p_mark_transferred: mode === 'disburse' });
     if (error) {
       if (isMissingFunction(error)) return res.status(503).json({ success: false, code: 'migration_missing', error: 'Payouts need migration 20261126_02.' });

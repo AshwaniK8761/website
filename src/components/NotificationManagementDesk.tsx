@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { ModalSurface } from './ModalSurface';
 import { 
   Bell, 
   Send, 
@@ -552,7 +553,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               </button>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Scrollable table">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className={`border-b ${isLight ? "border-slate-200 text-slate-500" : "border-white/10 text-slate-400"}`}>
@@ -1438,14 +1439,14 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
           MODAL: EDIT TEMPLATE
       ========================================================== */}
       {editingTemplate && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+        <ModalSurface onDismiss={() => setEditingTemplate(null)} aria-label="Edit template" className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-2xl border shadow-2xl p-5 space-y-4 animate-in zoom-in-95 duration-150" style={{ background: T.cardBg, borderColor: T.lineInk }}>
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <Edit3 className="w-4 h-4 text-amber-400" />
                 Edit Template: {editingTemplate.name}
               </h3>
-              <button 
+              <button aria-label="Close" 
                 type="button" 
                 onClick={() => setEditingTemplate(null)}
                 className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
@@ -1514,21 +1515,21 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               </button>
             </div>
           </div>
-        </div>
+        </ModalSurface>
       )}
 
       {/* ==========================================================
           MODAL: EDIT RULE
       ========================================================== */}
       {editingRule && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+        <ModalSurface onDismiss={() => setEditingRule(null)} aria-label="Edit rule" className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-2xl border shadow-2xl p-5 space-y-4 animate-in zoom-in-95 duration-150" style={{ background: T.cardBg, borderColor: T.lineInk }}>
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <Sliders className="w-4 h-4 text-amber-400" />
                 Configure Rule: {editingRule.title}
               </h3>
-              <button 
+              <button aria-label="Close" 
                 type="button" 
                 onClick={() => setEditingRule(null)}
                 className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
@@ -1605,21 +1606,21 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               </button>
             </div>
           </div>
-        </div>
+        </ModalSurface>
       )}
 
       {/* ==========================================================
           MODAL: VIEW LOG DETAILS
       ========================================================== */}
       {viewingLog && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+        <ModalSurface onDismiss={() => setViewingLog(null)} aria-label="Notification log" className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-2xl border shadow-2xl p-5 space-y-4 animate-in zoom-in-95 duration-150" style={{ background: T.cardBg, borderColor: T.lineInk }}>
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <Eye className="w-4 h-4 text-amber-400" />
                 Notification Payload & Delivery Audit
               </h3>
-              <button 
+              <button aria-label="Close" 
                 type="button" 
                 onClick={() => setViewingLog(null)}
                 className="p-1 text-slate-400 hover:text-white rounded-lg cursor-pointer"
@@ -1683,7 +1684,7 @@ export const NotificationManagementDesk: React.FC<NotificationManagementDeskProp
               </button>
             </div>
           </div>
-        </div>
+        </ModalSurface>
       )}
     </div>
   );

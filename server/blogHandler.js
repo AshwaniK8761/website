@@ -214,6 +214,41 @@ async function loadOne(id) {
   return rows[0] || null;
 }
 
+/**
+ * B2-7 (BLOG-001): article pages are pre-rendered at build time, so a published/changed/removed article
+ * needs a new build. When VERCEL_DEPLOY_HOOK_URL is set (Vercel → Project → Settings → Git → Deploy
+ * Hooks), every successful admin blog write asks Vercel for a new production build. The reply waits
+ * for the hook (at most 3 s) because a serverless function may be frozen once it has answered.
+ * Without the setting nothing happens (redeploy by hand after publishing).
+ */
+export async function triggerSiteRebuild(reason = 'blog') {
+  const hook = String(process.env.VERCEL_DEPLOY_HOOK_URL || '').trim();
+  if (!/^https:\/\/[^\s/]+\/\S+$/.test(hook) && !/^http:\/\/127\.0\.0\.1:\d+\/\S*$/.test(hook)) return 'not_configured'; // (http only for local tests)
+  try {
+    const r = await fetch(hook, { method: 'POST', signal: AbortSignal.timeout(3000) });
+    if (!r.ok) { console.warn(`[blog] rebuild hook answered ${r.status} (${reason})`); return 'failed'; }
+    return 'queued';
+  } catch (err) {
+    console.warn(`[blog] rebuild hook failed (${reason}):`, err?.message || err);
+    return 'failed';
+  }
+}
+
+function holdReplyForRebuild(res) {
+  const end = res.end.bind(res);
+  let done = false;
+  res.end = (...args) => {
+    if (done) return end(...args);
+    done = true;
+    if (res.statusCode >= 300) return end(...args);
+    triggerSiteRebuild('admin blog write').then((state) => {
+      try { if (!res.headersSent) res.setHeader('X-Site-Rebuild', state); } catch {}
+      end(...args);
+    });
+    return res;
+  };
+}
+
 export async function handleBlogApiMiddleware(req, res, next) {
   const parsed = new URL(req.originalUrl || req.url || '/', 'http://localhost');
   const pathname = parsed.pathname.replace(/\/+$/, '');
@@ -222,6 +257,7 @@ export async function handleBlogApiMiddleware(req, res, next) {
     return;
   }
   const method = req.method;
+  if (pathname.startsWith('/api/admin/blogs') && method !== 'GET' && method !== 'HEAD') holdReplyForRebuild(res);
 
   try {
     // ---------------- public ----------------

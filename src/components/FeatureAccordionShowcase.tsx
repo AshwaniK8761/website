@@ -14,8 +14,8 @@ export interface FeatureAccordionShowcaseProps {
   vaultGraphic: React.ReactNode;
 }
 
-const displayFont = { fontFamily: "'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif", fontWeight: 700 };
-const bodyFont = { fontFamily: "'Inter', system-ui, -apple-system, sans-serif" };
+const displayFont = { fontFamily: "'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif", fontWeight: 700 };
+const bodyFont = { fontFamily: "'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif" };
 
 const panels = [
   {
@@ -241,7 +241,7 @@ export function FeatureAccordionShowcase({ isLight, trophyGraphic, vaultGraphic 
                 : `0 2px 12px ${activeAccent}20`,
           }}
         >
-          <img 
+          <img width={1200} height={675} decoding="async" 
             src={panel.image} 
             alt={panel.heading}
             className="w-full h-full object-cover transition-transform duration-500 ease-out"

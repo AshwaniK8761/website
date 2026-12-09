@@ -48,8 +48,8 @@ export default function ServiceStatusBanner() {
         lineHeight: 1.45
       }}
     >
-      <strong style={{ color: '#FBBF24' }}>We're having trouble reaching our servers.</strong>{' '}
-      Some information may be out of date and saving is temporarily unavailable. Please try again in a few minutes.
+      <strong style={{ color: '#FBBF24' }}>Some features are temporarily unavailable.</strong>{' '}
+      We're having trouble reaching our servers, so some information may be missing and saving may not work. Please try again in a few minutes.
       {import.meta.env.DEV && <div style={{ marginTop: 6, fontSize: 12, color: '#94A3B8' }}>Dev info: Supabase {reason}.</div>}
       <button
         onClick={() => setReason(null)}

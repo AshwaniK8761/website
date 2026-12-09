@@ -43,3 +43,6 @@ error.md
 
 # Local-only files with personal data (never commit / deploy)
 private/
+
+# QA SEC-16: local data file with accounts and passwords; never commit it
+db.json
