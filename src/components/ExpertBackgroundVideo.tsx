@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { isLightweightDevice, useBackgroundVideoPaused, BackgroundVideoToggle } from "../lib/backgroundVideo";
+import { isLightweightDevice } from "../lib/backgroundVideo";
 import { EXPERT_VIDEO_CONFIG } from "../data/expertVideoConfig";
 
 interface ExpertBackgroundVideoProps {
@@ -22,8 +22,6 @@ export const ExpertBackgroundVideo: React.FC<ExpertBackgroundVideoProps> = ({
   // QA PERF-001: phones, Data Saver and slow links never download the video (static poster instead).
   // Kept separate from reducedMotion so a later "reduce motion" change cannot switch it back on.
   const [lightweight] = useState<boolean>(isLightweightDevice);
-  // A11Y (WCAG 2.2.2): visitors can pause the moving background; remembered in this browser.
-  const [paused, setPaused] = useBackgroundVideoPaused();
 
   // Video state management
   const [videoLoaded, setVideoLoaded] = useState<boolean>(false);
@@ -50,7 +48,6 @@ export const ExpertBackgroundVideo: React.FC<ExpertBackgroundVideoProps> = ({
     // Cross-browser autoplay policy compliance requires muted=true
     video.muted = true;
 
-    if (paused) return;
     const playPromise = video.play();
     if (playPromise !== undefined) {
       playPromise
@@ -58,21 +55,11 @@ export const ExpertBackgroundVideo: React.FC<ExpertBackgroundVideoProps> = ({
           setAutoplayBlocked(false);
         })
         .catch((err) => {
-          console.debug("[Mentora Expert] Autoplay prevented by browser:", err);
+          console.debug("[Mentaura Expert] Autoplay prevented by browser:", err);
           setAutoplayBlocked(true);
         });
     }
   }, [reducedMotion, lightweight]);
-
-  // Pause / resume when the visitor uses the toggle.
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (paused) { video.pause(); return; }
-    if (!reducedMotion && !lightweight) {
-      video.play().then(() => setAutoplayBlocked(false)).catch(() => setAutoplayBlocked(true));
-    }
-  }, [paused, reducedMotion, lightweight, videoLoaded]);
 
   // Video event handlers
   const handleLoadedData = () => {
@@ -81,7 +68,7 @@ export const ExpertBackgroundVideo: React.FC<ExpertBackgroundVideoProps> = ({
   };
 
   const handleVideoError = () => {
-    console.debug("[Mentora Expert] Background video stream unavailable or failed to load. Using fallback.");
+    console.debug("[Mentaura Expert] Background video stream unavailable or failed to load. Using fallback.");
     setVideoError(true);
   };
 
@@ -125,7 +112,7 @@ export const ExpertBackgroundVideo: React.FC<ExpertBackgroundVideoProps> = ({
         <video
           ref={videoRef}
           src={EXPERT_VIDEO_CONFIG.videoUrl}
-          autoPlay={!paused}
+          autoPlay
           muted
           loop
           playsInline
@@ -177,9 +164,6 @@ export const ExpertBackgroundVideo: React.FC<ExpertBackgroundVideoProps> = ({
         }}
       />
     </div>
-    {!reducedMotion && !lightweight && !videoError && (
-      <BackgroundVideoToggle paused={paused} onChange={setPaused} isLight={isLight} />
-    )}
     </>
   );
 };

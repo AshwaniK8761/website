@@ -1,5 +1,5 @@
 /**
- * Centralized Configuration for Mentora Landing Page Background Video
+ * Centralized Configuration for Mentaura Landing Page Background Video
  * PERF-001: both values can be set per deployment (VITE_LANDING_VIDEO_URL / VITE_LANDING_VIDEO_POSTER),
  * so a re-encoded, smaller file and a poster frame can be swapped in without a code change.
  */

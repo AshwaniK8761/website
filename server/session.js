@@ -19,15 +19,24 @@ const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 // (comma-separated). QA SEC-02: there is no built-in fallback list any more. Unset = nobody is
 // an admin (fail closed); /api/health then reports ADMIN_EMAILS as a missing setting.
 const DEFAULT_ADMIN_EMAILS = [];
+// Single admin login: ADMIN_EMAIL (+ ADMIN_PASSWORD_HASH or ADMIN_PASSWORD, checked in
+// server/authHandler.js). When ADMIN_EMAIL is set it is the ONLY admin address, and its admin
+// sessions come only from that server-side check (see ADMIN_TOKEN_GEN / resolveCaller).
+export function adminLoginEmail() {
+  return String(process.env.ADMIN_EMAIL || '').toLowerCase().trim();
+}
+// Admin session tokens carry adm = ADMIN_TOKEN_GEN. Admin tokens without it (issued before the
+// ADMIN_EMAIL login existed) are refused, so everybody signs in again once.
+const ADMIN_TOKEN_GEN = 2;
 export function adminEmailsConfigured() {
-  return Boolean(String(process.env.ADMIN_EMAILS || '').trim());
+  return Boolean(adminLoginEmail() || String(process.env.ADMIN_EMAILS || '').trim());
 }
 // Read lazily: ES-module imports run before server.js calls dotenv.config(), so the variable
 // may not be loaded yet when this file is first evaluated.
 let adminEmailsCache = null;
 let adminEmailsSource = null;
 function adminEmails() {
-  const raw = process.env.ADMIN_EMAILS || '';
+  const raw = adminLoginEmail() || process.env.ADMIN_EMAILS || '';
   if (adminEmailsCache && adminEmailsSource === raw) return adminEmailsCache;
   const list = raw.trim() ? raw.split(',') : DEFAULT_ADMIN_EMAILS;
   adminEmailsCache = new Set(list.map((e) => String(e).toLowerCase().trim()).filter(Boolean));
@@ -54,10 +63,13 @@ export function isAdminEmail(email = '') {
 export function issueSessionToken({ id, email, role, tv = 0 }) {
   const now = Math.floor(Date.now() / 1000);
   const cleanEmail = String(email || '').toLowerCase().trim();
+  const isAdmin = isAdminEmail(cleanEmail);
   const payload = {
     sub: String(id || ''),
     email: cleanEmail,
-    role: isAdminEmail(cleanEmail) ? 'admin' : String(role || 'client'),
+    // only the server's admin check grants admin; a stored role 'admin' alone never does
+    role: isAdmin ? 'admin' : (String(role || 'client') === 'admin' ? 'client' : String(role || 'client')),
+    ...(isAdmin ? { adm: ADMIN_TOKEN_GEN } : {}),
     tv: Number(tv) || 0, // users.token_version at issue time; bumping it revokes this token
     iat: now,
     exp: now + SESSION_TTL_SECONDS
@@ -182,10 +194,16 @@ export async function resolveCaller(req) {
     return null;
   }
 
+  // ADMIN_EMAIL set: the admin address signs in ONLY through the server-side ADMIN_EMAIL /
+  // ADMIN_PASSWORD check, so a Supabase Auth login for it, or an admin token from before that
+  // check existed, is refused.
+  const envAdmin = Boolean(adminLoginEmail()) && isAdminEmail(email);
+  if (envAdmin && (via !== 'session' || own.role !== 'admin' || own.adm !== ADMIN_TOKEN_GEN)) return null;
+
   const identity = await identityForEmail(email);
   // admin-logout / password change bump users.token_version: older signed tokens stop working
   if (via === 'session') {
-    if (!identity.userId) return null;
+    if (!identity.userId && !envAdmin) return null;
     const tv = Math.max(identity.tv || 0, await freshTokenVersion(email, identity.tv || 0));
     if (tv > (Number(own?.tv) || 0)) return null;
   }

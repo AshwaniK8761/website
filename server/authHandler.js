@@ -3,7 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { supabase } from './supabaseClient.js';
-import { issueSessionToken, verifySessionToken, isAdminEmail, resolveCaller, currentTokenVersion, forgetIdentity } from './session.js';
+import { issueSessionToken, isAdminEmail, adminLoginEmail, resolveCaller, currentTokenVersion, forgetIdentity } from './session.js';
 import { applyWalletTransaction, isDemoMode } from './egressHelpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -510,6 +510,35 @@ async function upgradeLegacyPassword(user, password) {
   } catch (err) { console.warn('[auth] legacy password upgrade failed:', err?.message); }
 }
 
+/** The one generic answer for every refused admin sign-in (never says which field was wrong). */
+const INVALID_LOGIN = { success: false, error: 'Invalid email or password.', message: 'Invalid email or password.' };
+
+/**
+ * ADMIN_PASSWORD_HASH (bcrypt, preferred) or ADMIN_PASSWORD from the server environment.
+ * The password must match exactly (no trimming). Not configured = never matches (fail closed).
+ */
+async function adminPasswordMatches(password) {
+  const hash = String(process.env.ADMIN_PASSWORD_HASH || '').trim();
+  if (hash) return hash.startsWith('$2') ? bcrypt.compare(password, hash) : false;
+  const plain = process.env.ADMIN_PASSWORD;
+  if (!plain) return false;
+  const a = crypto.createHash('sha256').update(String(password)).digest();
+  const b = crypto.createHash('sha256').update(String(plain)).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Admin sign-in: e-mail AND password are checked together against ADMIN_EMAIL and
+ * ADMIN_PASSWORD(_HASH). The database / Supabase Auth password of this address is never used.
+ * Wrong password → 401 with the generic message, and no token is issued.
+ */
+async function loginAdmin(email, password) {
+  if (!(await adminPasswordMatches(password))) return { status: 401, body: INVALID_LOGIN };
+  // users row (if any): its id/token_version let logout revoke the session; it is not required.
+  const { data: row } = await supabase.from('users').select('id, email, full_name, phone, bio').eq('email', email).maybeSingle();
+  return { status: 200, body: loginPayload({ ...(row || {}), email, full_name: row?.full_name || 'Admin', role: 'admin', is_verified: true }, {}, await currentTokenVersion(email)) };
+}
+
 /**
  * Login (PDF 4.3 / E2). Supabase public.users is the ONLY source of truth. The old fallback to
  * the users copy inside db.json was removed: that file is bundled into every deployment, so a
@@ -521,6 +550,7 @@ async function loginUser(payload) {
   if (!email || !password) {
     return { status: 400, body: { success: false, error: 'Email and password are required', message: 'Email and password are required' } };
   }
+  if (adminLoginEmail() && email === adminLoginEmail()) return loginAdmin(email, password);
   // both lookups in one round trip, slim columns (the experts row can carry large documents JSON)
   const [expertRes, userRes] = await Promise.all([
     supabase.from('experts').select(LOGIN_EXPERT_COLUMNS).eq('email', email).maybeSingle(),
@@ -548,7 +578,7 @@ async function loginUser(payload) {
     Object.assign(user, { verified: true, is_verified: true, verificationStatus: 'approved' });
     Object.assign(extras, { verified: true, is_verified: true, verificationStatus: 'approved' });
   }
-  const mappedRole = isAdminEmail(email) ? 'admin' : user.role;
+  const mappedRole = isAdminEmail(email) ? 'admin' : (user.role === 'admin' ? 'client' : user.role);
   recordLastLogin(email);
   return { status: 200, body: loginPayload({ ...user, role: mappedRole }, extras, await currentTokenVersion(email)) };
 }
@@ -627,14 +657,11 @@ export async function handleApiMiddleware(req, res, next) {
       let authenticated = false;
       for (const token of [headerToken, bearer]) {
         if (!token || authenticated) continue;
-        const own = verifySessionToken(token);
-        if (own) {
-          authenticated = own.role === 'admin' && isAdminEmail(own.email);
-          continue;
-        }
+        // resolveCaller applies every session rule (signature, expiry, sign-out revocation, and
+        // the ADMIN_EMAIL-only admin login), so a stale or forged token never opens the admin page.
         try {
           const caller = await resolveCaller({ headers: { authorization: `Bearer ${token}` } });
-          authenticated = Boolean(caller && caller.via === 'supabase-auth' && caller.role === 'admin' && isAdminEmail(caller.email));
+          authenticated = Boolean(caller && caller.role === 'admin' && isAdminEmail(caller.email));
         } catch {
           // Supabase unreachable: treat as not verified for this token.
         }

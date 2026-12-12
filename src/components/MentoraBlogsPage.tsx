@@ -34,8 +34,8 @@ import { setPageMeta } from '../lib/pageMeta';
 import { articleLd } from '../seo/structuredData.js';
 import { SITE_URL, SITE_NAME } from '../config/site';
 
-import mentoraLogoHorizontalLight from '../assets/mentora-logo-horizontal-light.webp';
-import mentoraLogoHorizontalDark from '../assets/mentora-logo-horizontal-dark.webp';
+import mentauraLogoLight from '../assets/mentaura-logo-light.webp';
+import mentauraLogoDark from '../assets/mentaura-logo-dark.webp';
 
 interface MentoraBlogsPageProps {
   setPage: (page: string, extraSlug?: string) => void;
@@ -289,7 +289,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
     if (!art) return '';
     if (typeof art.author === 'string') return art.author;
     if (art.author && typeof art.author.name === 'string') return art.author.name;
-    return art.authorName || 'Mentora Editorial Team';
+    return art.authorName || 'Mentaura Editorial Team';
   };
 
   const getAuthorRole = (art: any): string => {
@@ -467,27 +467,32 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
           
-          {/* Brand Logo & Back to Mentora */}
+          {/* Brand Logo & Back to Mentaura */}
           <div className="flex items-center gap-4 sm:gap-6">
             <button
               onClick={() => setPage('landing')}
               className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-90 transition-opacity flex items-center gap-2 group"
-              title="Return to Mentora Home"
+              title="Return to Mentaura Home"
             >
-              <img width={501} height={112}
-                src={isLight ? mentoraLogoHorizontalLight : mentoraLogoHorizontalDark}
-                alt="Mentora — Empowering Future Leaders"
-                className="h-9 sm:h-10 w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+              <img width={isLight ? 1166 : 1183} height={1196}
+                src={isLight ? mentauraLogoLight : mentauraLogoDark}
+                alt="Mentaura — Empowering Future Leaders"
+                className="h-14 sm:h-16 w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                style={{
+                  filter: isLight
+                    ? 'drop-shadow(0 1px 2px rgba(0,0,0,0.06)) contrast(1.05) brightness(1.01)'
+                    : 'drop-shadow(0 2px 10px rgba(34,211,238,0.22)) contrast(1.06) brightness(1.06)',
+                }}
                 onError={(e) => {
                   e.currentTarget.onerror = null;
                   e.currentTarget.src = isLight
-                    ? '/mentora-logo-horizontal-light.png'
-                    : '/mentora-logo-horizontal-dark.png';
+                    ? '/mentaura-logo-light.png'
+                    : '/mentaura-logo-dark.png';
                 }}
               />
             </button>
 
-            {/* Back to Mentora pill */}
+            {/* Back to Mentaura pill */}
             <button
               onClick={() => setPage('landing')}
               className="hidden sm:inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-full border transition-all cursor-pointer"
@@ -506,7 +511,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               }}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Mentora</span>
+              <span>Back to Mentaura</span>
             </button>
           </div>
 
@@ -720,7 +725,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                 className="py-2 text-left cursor-pointer flex items-center justify-between"
                 style={{ color: palette.textMuted }}
               >
-                <span>About Mentora</span>
+                <span>About Mentaura</span>
                 <ChevronRight className="w-4 h-4 opacity-40" />
               </button>
 
@@ -754,7 +759,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                 }}
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                Back to Mentora Landing Page
+                Back to Mentaura Landing Page
               </button>
             </div>
           </div>
@@ -854,7 +859,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                   color: palette.textMuted,
                 }}
               >
-                <span>Back to Mentora</span>
+                <span>Back to Mentaura</span>
               </button>
             </div>
           </div>
@@ -1110,7 +1115,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
                     backgroundColor: palette.primary,
                   }}
                 >
-                  Explore Mentors on Mentora
+                  Explore Mentors on Mentaura
                 </button>
               </div>
             </div>
@@ -1216,7 +1221,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               }}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>MENTORA INSIGHTS</span>
+              <span>MENTAURA INSIGHTS</span>
             </div>
 
             {/* Main Heading */}
@@ -1638,7 +1643,7 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
             </div>
           )}
 
-          {/* Back to Mentora Bottom Navigation */}
+          {/* Back to Mentaura Bottom Navigation */}
           <div className="mt-20 pt-10 border-t flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-semibold" style={{ borderColor: palette.border }}>
             <button
               onClick={() => setPage('landing')}
@@ -1650,11 +1655,11 @@ export const MentoraBlogsPage: React.FC<MentoraBlogsPageProps> = ({
               }}
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>← Back to Mentora</span>
+              <span>← Back to Mentaura</span>
             </button>
 
             <span style={{ color: palette.textSubtle }}>
-              Mentora Insights © 2026 • Real-World Knowledge Exchange
+              Mentaura Insights © 2026 • Real-World Knowledge Exchange
             </span>
           </div>
         </main>

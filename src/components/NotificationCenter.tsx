@@ -210,11 +210,12 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
             : 'bg-[#E3DBC5] hover:bg-[#D8CFB8] text-[#1E2A38] border border-[#D8CFB8]'
         }`}
         title="Notifications"
-        aria-label="Notifications"
+        aria-label={`Notifications, ${unreadCount} unread`}
+        aria-expanded={isOpen}
       >
-        <Bell className={`w-4 h-4 ${unreadCount > 0 ? 'animate-bounce text-amber-400' : ''}`} />
+        <Bell className={`w-4 h-4 ${unreadCount > 0 ? 'motion-safe:animate-bounce text-amber-500' : ''}`} />
         {unreadCount > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] bg-rose-500 text-white font-black text-[11px] rounded-full flex items-center justify-center px-1 shadow-md animate-pulse">
+          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] bg-rose-700 text-white font-black text-[11px] rounded-full flex items-center justify-center px-1 shadow-md">
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
@@ -224,7 +225,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
       {isOpen && (
         <div 
           onClick={(e) => e.stopPropagation()}
-          className={`absolute right-0 mt-3 w-80 sm:w-96 rounded-2xl shadow-2xl z-50 overflow-hidden border backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150 ${
+          className={`max-sm:fixed max-sm:inset-x-2 max-sm:top-full max-sm:w-auto absolute right-0 mt-3 w-80 sm:w-96 rounded-2xl shadow-2xl z-50 overflow-hidden border backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150 ${
             darkTheme 
               ? 'bg-slate-950/95 text-white border-white/15 shadow-black/80' 
               : 'bg-[#F8F5EC] text-[#1E2A38] border-[#D8CFB8] shadow-2xl'

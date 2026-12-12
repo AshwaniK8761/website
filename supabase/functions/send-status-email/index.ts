@@ -40,7 +40,7 @@ You can now:
 If you have any questions, feel free to reach out to our support team.
 
 Best regards,
-The Mentora Team
+The Mentaura Team
         `
       },
       'rejected': {
@@ -55,7 +55,7 @@ Reason: ${comment || 'Please contact support for more details.'}
 If you believe this is an error or would like to reapply with additional information, please contact our support team.
 
 Best regards,
-The Mentora Team
+The Mentaura Team
         `
       },
       'changes_requested': {
@@ -77,7 +77,7 @@ Please:
 If you have any questions, feel free to reach out.
 
 Best regards,
-The Mentora Team
+The Mentaura Team
         `
       },
       'under_review': {
@@ -92,7 +92,7 @@ We will notify you once a decision has been made. This typically takes 24-48 hou
 You can check your application status in your expert portal at any time.
 
 Best regards,
-The Mentora Team
+The Mentaura Team
         `
       },
       'submitted': {
@@ -109,7 +109,7 @@ We will notify you once a decision has been made. This typically takes 24-48 hou
 You can check your application status in your expert portal at any time.
 
 Best regards,
-The Mentora Team
+The Mentaura Team
         `
       }
     }

@@ -38,9 +38,9 @@ async function sendConfirmEmail(email, confirmToken, unsubToken) {
   await t.sendMail({
     from: process.env.EMAIL_FROM || process.env.SMTP_USER,
     to: email,
-    subject: 'Confirm your Mentora updates subscription',
-    text: `Please confirm that you want Mentora updates at this address:\n${confirmUrl}\n\nIf you did not ask for this, ignore this e-mail; you will not be subscribed.\nUnsubscribe at any time: ${unsubUrl}\n`,
-    html: `<p>Please confirm that you want Mentora updates at this address.</p><p><a href="${escapeHtml(confirmUrl)}">Confirm my subscription</a></p><p>If you did not ask for this, ignore this e-mail; you will not be subscribed.</p><p style="font-size:12px;color:#64748b">Unsubscribe at any time: <a href="${escapeHtml(unsubUrl)}">unsubscribe</a></p>`
+    subject: 'Confirm your Mentaura updates subscription',
+    text: `Please confirm that you want Mentaura updates at this address:\n${confirmUrl}\n\nIf you did not ask for this, ignore this e-mail; you will not be subscribed.\nUnsubscribe at any time: ${unsubUrl}\n`,
+    html: `<p>Please confirm that you want Mentaura updates at this address.</p><p><a href="${escapeHtml(confirmUrl)}">Confirm my subscription</a></p><p>If you did not ask for this, ignore this e-mail; you will not be subscribed.</p><p style="font-size:12px;color:#64748b">Unsubscribe at any time: <a href="${escapeHtml(unsubUrl)}">unsubscribe</a></p>`
   });
   return true;
 }
@@ -48,7 +48,7 @@ async function sendConfirmEmail(email, confirmToken, unsubToken) {
 function page(res, status, title, message) {
   res.status(status).setHeader('Content-Type', 'text/html; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
-  res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)} | Mentora</title></head><body style="font-family:system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px;color:#0f172a"><h1 style="font-size:22px">${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><p><a href="/">Back to Mentora</a></p></body></html>`);
+  res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)} | Mentaura</title></head><body style="font-family:system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px;color:#0f172a"><h1 style="font-size:22px">${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><p><a href="/">Back to Mentaura</a></p></body></html>`);
 }
 
 export function registerNewsletterRoutes(app, { rateLimit, requireCaller }) {
@@ -59,7 +59,7 @@ export function registerNewsletterRoutes(app, { rateLimit, requireCaller }) {
       return res.status(400).json({ success: false, code: 'invalid_email', error: 'Please enter a valid email address.' });
     }
     if (body.consent !== true) {
-      return res.status(400).json({ success: false, code: 'consent_required', error: 'Please agree to receive Mentora updates by e-mail.' });
+      return res.status(400).json({ success: false, code: 'consent_required', error: 'Please agree to receive Mentaura updates by e-mail.' });
     }
     const generic = smtpConfigured()
       ? 'Thanks! If this address is not yet subscribed, we have sent it a link. Please click it to confirm.'
@@ -116,10 +116,10 @@ export function registerNewsletterRoutes(app, { rateLimit, requireCaller }) {
       if (isConfirm) {
         if (data.status === 'unsubscribed') return page(res, 410, 'Link expired', 'This address was unsubscribed. Subscribe again from the website footer if you want updates.');
         await supabase.from('newsletter_subscribers').update({ status: 'confirmed', confirmed_at: now, confirm_token_hash: null, updated_at: now }).eq('id', data.id);
-        return page(res, 200, 'Subscription confirmed', 'Thank you. You will receive Mentora updates at this address. Every e-mail has an unsubscribe link.');
+        return page(res, 200, 'Subscription confirmed', 'Thank you. You will receive Mentaura updates at this address. Every e-mail has an unsubscribe link.');
       }
       await supabase.from('newsletter_subscribers').update({ status: 'unsubscribed', unsubscribed_at: now, confirm_token_hash: null, updated_at: now }).eq('id', data.id);
-      return page(res, 200, 'Unsubscribed', 'You will not receive any more Mentora updates at this address.');
+      return page(res, 200, 'Unsubscribed', 'You will not receive any more Mentaura updates at this address.');
     } catch (err) {
       console.error('[newsletter] token link failed:', err.message);
       return page(res, 500, 'Something went wrong', 'Please try the link again in a few minutes.');

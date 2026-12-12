@@ -1,4 +1,4 @@
-// Express + Supabase Server for Mentora Platform
+// Express + Supabase Server for Mentaura Platform
 // Run with: node server.js
 
 import dotenv from 'dotenv';
@@ -132,7 +132,7 @@ app.post('/api/uploads/avatar', rateLimit('avatar', 12, 60000), async (req, res)
   }
 });
 
-console.log('🚀 Starting Mentora Server with Supabase...');
+console.log('🚀 Starting Mentaura Server with Supabase...');
 
 // ============================================================
 // HEALTH CHECK

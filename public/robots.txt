@@ -1,4 +1,4 @@
-# Mentora — https://www.mentaura.me
+# Mentaura — https://www.mentaura.me
 User-agent: *
 Allow: /
 Disallow: /api/

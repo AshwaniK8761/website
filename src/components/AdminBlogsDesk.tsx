@@ -54,8 +54,8 @@ interface AdminBlogsDeskProps {
 // stock photos of strangers. Only the real editorial byline is offered; add real authors by name.
 const DEFAULT_EDITORIAL_PRESETS = [
   {
-    title: 'Mentora Editorial Team',
-    role: 'Mentora editorial',
+    title: 'Mentaura Editorial Team',
+    role: 'Mentaura editorial',
     avatar: ''
   }
 ];
@@ -124,7 +124,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
   const [isSlugManuallyEdited, setIsSlugManuallyEdited] = useState(false);
   const [formCategory, setFormCategory] = useState('');
   const [formExcerpt, setFormExcerpt] = useState('');
-  const [formAuthorName, setFormAuthorName] = useState('Mentora Editorial Team');
+  const [formAuthorName, setFormAuthorName] = useState('Mentaura Editorial Team');
   const [formAuthorRole, setFormAuthorRole] = useState('Knowledge Exchange & Senior Advisory Council');
   const [formAuthorAvatar, setFormAuthorAvatar] = useState('');
   const [formReadTime, setFormReadTime] = useState('5 min read');
@@ -218,7 +218,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
     setIsSlugManuallyEdited(false);
     setFormCategory(categories[0]?.name || 'Mentorship');
     setFormExcerpt('');
-    setFormAuthorName('Mentora Editorial Team');
+    setFormAuthorName('Mentaura Editorial Team');
     setFormAuthorRole('Knowledge Exchange & Senior Advisory Council');
     setFormAuthorAvatar('');
     setFormReadTime('5 min read');
@@ -249,7 +249,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
     setIsSlugManuallyEdited(true);
     setFormCategory(art.category);
     setFormExcerpt(art.excerpt || art.summary || '');
-    setFormAuthorName(art.author?.name || art.authorName || 'Mentora Editorial Team');
+    setFormAuthorName(art.author?.name || art.authorName || 'Mentaura Editorial Team');
     setFormAuthorRole(art.author?.role || art.authorRole || 'Knowledge Exchange');
     setFormAuthorAvatar(art.author?.avatar || '');
     setFormReadTime(art.readTime || '5 min read');
@@ -299,7 +299,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
       sections: formSections,
       category: formCategory.trim(),
       author: {
-        name: formAuthorName.trim() || 'Mentora Editorial Team',
+        name: formAuthorName.trim() || 'Mentaura Editorial Team',
         role: formAuthorRole.trim() || 'Knowledge Exchange Council',
         avatar: formAuthorAvatar
       },
@@ -492,7 +492,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
             </h1>
           </div>
           <p className={`text-xs mt-1.5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-            Create, manage, publish, and update Mentora's knowledge and insight content.
+            Create, manage, publish, and update Mentaura's knowledge and insight content.
           </p>
         </div>
 
@@ -839,7 +839,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-2">
                           <img width={24} height={24} loading="lazy" decoding="async"
-                            src={art.author?.avatar || initialsAvatar(art.author?.name || 'Mentora')}
+                            src={art.author?.avatar || initialsAvatar(art.author?.name || 'Mentaura')}
                             alt=""
                             className="w-6 h-6 rounded-full object-cover flex-shrink-0"
                           />
@@ -971,7 +971,7 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                     {editingArticleId ? 'Edit Article & Insight' : 'Create New Article / Blog'}
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    All updates are saved in Supabase and reflect immediately on public Mentora.
+                    All updates are saved in Supabase and reflect immediately on public Mentaura.
                   </p>
                 </div>
               </div>
@@ -1825,12 +1825,12 @@ export const AdminBlogsDesk: React.FC<AdminBlogsDeskProps> = ({
                 {/* Author Info */}
                 <div className="flex items-center gap-3 py-4 border-y border-white/10 mb-8">
                   <img width={40} height={40} loading="lazy" decoding="async"
-                    src={previewArticle.author?.avatar || initialsAvatar(previewArticle.author?.name || 'Mentora')}
+                    src={previewArticle.author?.avatar || initialsAvatar(previewArticle.author?.name || 'Mentaura')}
                     alt=""
                     className="w-10 h-10 rounded-full object-cover"
                   />
                   <div>
-                    <h4 className="text-xs font-bold">{previewArticle.author?.name || 'Mentora Editorial'}</h4>
+                    <h4 className="text-xs font-bold">{previewArticle.author?.name || 'Mentaura Editorial'}</h4>
                     <p className="text-[11px] opacity-70">{previewArticle.author?.role}</p>
                   </div>
                   <span className="ml-auto text-xs opacity-60">

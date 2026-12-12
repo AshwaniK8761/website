@@ -1,0 +1,63 @@
+.mentora-switcher {
+  --surface: #050916;
+  --border: #262d3b;
+  --ink: #cbd5e1;
+  --hover: #fff;
+  --tint: #ffffff0d;
+  --glow: #f59e0b50;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 3px 14px #0001;
+}
+.mentora-switcher.is-light {
+  --surface: #fafbfc;
+  --border: #cbd5e1;
+  --ink: #334155;
+  --hover: #0f172a;
+  --tint: #0f172a09;
+  --glow: #e8860c33;
+}
+.mentora-switcher button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  height: 44px;
+  padding: 0 21px;
+  border-radius: inherit;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 340ms, background-color 180ms, scale 160ms;
+}
+.mentora-switcher button > :not(.switcher-indicator) { position: relative; }
+.mentora-switcher button[aria-current] { color: #201301; }
+.switcher-indicator {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(110deg, #fba518, #e8860c);
+  box-shadow: 0 0 22px var(--glow), inset 0 1px 1px #ffffff55;
+}
+.mentora-switcher button:not([aria-current]):hover { color: var(--hover); background: var(--tint); scale: 1.02; }
+.mentora-switcher button:active { scale: .97; }
+.mentora-topbar button:focus-visible { outline: 2px solid #4085db; outline-offset: 2px; }
+.mentora-topbar ~ * .sticky.top-0 { top: 4rem; }
+@media (max-width: 799px) {
+  .mentora-switcher button { padding: 0 12px; }
+  .mentora-switcher button:not([aria-current]) .switcher-label { display: none; }
+}
+@media (max-width: 420px) {
+  .mentora-switcher button { padding: 0 10px; }
+  .mentora-switcher .switcher-label { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mentora-switcher button { transition: none; scale: 1; }
+}

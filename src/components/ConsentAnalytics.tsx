@@ -149,10 +149,10 @@ export default function ConsentAnalytics(): React.ReactElement | null {
   }, []);
 
   useEffect(() => {
-    const footer = document.querySelector<HTMLElement>('footer[aria-label="Mentora Footer"]');
+    const footer = document.querySelector<HTMLElement>('footer[aria-label="Mentaura Footer"]');
     if (footer) setFooterTarget(footer);
     const observer = new MutationObserver(() => {
-      const target = document.querySelector<HTMLElement>('footer[aria-label="Mentora Footer"]');
+      const target = document.querySelector<HTMLElement>('footer[aria-label="Mentaura Footer"]');
       if (target) setFooterTarget(target);
     });
     observer.observe(document.getElementById('root') || document.body, { childList: true, subtree: true });

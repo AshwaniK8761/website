@@ -5,7 +5,7 @@
  */
 const env = (import.meta as any).env || {};
 
-export const SITE_NAME = 'Mentora';
+export const SITE_NAME = 'Mentaura';
 export const SITE_URL = String(env.VITE_SITE_URL || 'https://www.mentaura.me').replace(/\/$/, '');
 export const SUPPORT_EMAIL = String(env.VITE_SUPPORT_EMAIL || 'support@mentaura.me');
 // The footer shows an icon only when its company profile is configured.

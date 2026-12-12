@@ -1,5 +1,5 @@
 /**
- * Centralized Configuration for Mentora Expert Portal Background Video
+ * Centralized Configuration for Mentaura Expert Portal Background Video
  * PERF-001: both values can be set per deployment (VITE_EXPERT_VIDEO_URL / VITE_EXPERT_VIDEO_POSTER).
  */
 

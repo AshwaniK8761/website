@@ -24,8 +24,10 @@ import {
   Award
 } from "lucide-react";
 
-import mentoraLogoHorizontalLight from "../assets/mentora-logo-horizontal-light.webp";
-import mentoraLogoHorizontalDark from "../assets/mentora-logo-horizontal-dark.webp";
+import mentauraLogoLight from "../assets/mentaura-logo-light.webp";
+import mentauraLogoDark from "../assets/mentaura-logo-dark.webp";
+import mentauraIconLight from "../assets/mentaura-icon-light.webp";
+import mentauraIconDark from "../assets/mentaura-icon-dark.webp";
 
 interface MentoraAboutPageProps {
   setPage: (page: string) => void;
@@ -145,7 +147,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
       }}
     >
       {/* ============================================================== */}
-      {/* 1. MENTORA HEADER (WITH ACTIVE "ABOUT" STATE & BACK NAVIGATION) */}
+      {/* 1. MENTAURA HEADER (WITH ACTIVE "ABOUT" STATE & BACK NAVIGATION) */}
       {/* ============================================================== */}
       <header
         className="sticky top-0 z-40 flex items-center justify-between px-6 sm:px-10 md:px-14 py-4 border-b backdrop-blur-2xl transition-all shadow-md"
@@ -159,17 +161,22 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
           <button
             onClick={() => setPage("landing")}
             className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-95 transition-opacity flex items-center gap-2 group"
-            title="Return to Mentora Home"
+            title="Return to Mentaura Home"
           >
-            <img width={501} height={112}
-              src={isLight ? mentoraLogoHorizontalLight : mentoraLogoHorizontalDark}
-              alt="Mentora — Empowering Future Leaders"
-              className="h-9 sm:h-10 w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+            <img width={isLight ? 1166 : 1183} height={1196}
+              src={isLight ? mentauraLogoLight : mentauraLogoDark}
+              alt="Mentaura — Empowering Future Leaders"
+              className="h-14 sm:h-16 -my-1.5 sm:-my-2 w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+              style={{
+                filter: isLight
+                  ? "drop-shadow(0 1px 2px rgba(0,0,0,0.06)) contrast(1.05) brightness(1.01)"
+                  : "drop-shadow(0 2px 10px rgba(34,211,238,0.22)) contrast(1.06) brightness(1.06)",
+              }}
               onError={(e) => {
                 e.currentTarget.onerror = null;
                 e.currentTarget.src = isLight
-                  ? "/mentora-logo-horizontal-light.png"
-                  : "/mentora-logo-horizontal-dark.png";
+                  ? "/mentaura-logo-light.png"
+                  : "/mentaura-logo-dark.png";
               }}
             />
           </button>
@@ -392,7 +399,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
                 borderColor: colors.accent,
               }}
             >
-              About Mentora (Active)
+              About Mentaura (Active)
             </div>
 
             <button
@@ -515,7 +522,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
                       boxShadow: colors.dotGlow,
                     }}
                   />
-                  ABOUT MENTORA
+                  ABOUT MENTAURA
                 </span>
               </div>
 
@@ -547,7 +554,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
                 className="text-base sm:text-lg lg:text-xl font-normal leading-relaxed max-w-2xl"
                 style={{ color: colors.secondaryText }}
               >
-                Mentora connects experienced professionals with people, businesses, and organizations
+                Mentaura connects experienced professionals with people, businesses, and organizations
                 looking for practical knowledge, guidance, mentorship, and expertise.
               </p>
 
@@ -714,7 +721,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
               className="text-lg sm:text-xl lg:text-2xl font-medium leading-relaxed max-w-3xl mx-auto"
               style={{ color: colors.secondaryText }}
             >
-              Mentora exists to make valuable professional experience more accessible.
+              Mentaura exists to make valuable professional experience more accessible.
               We help experienced professionals continue sharing what they know while
               giving clients access to practical guidance and specialized expertise.
             </p>
@@ -738,7 +745,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
               className="text-2xl sm:text-3xl font-bold tracking-tight"
               style={{ ...fontHeading, color: colors.primaryText }}
             >
-              Pillars of the Mentora Platform
+              Pillars of the Mentaura Platform
             </h2>
             <p className="text-sm sm:text-base" style={{ color: colors.secondaryText }}>
               Designed around professional credibility, high-trust matchmaking, and sustainable advisory partnerships.
@@ -867,7 +874,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
       </section>
 
       {/* ============================================================== */}
-      {/* 5. HOW MENTORA WORKS */}
+      {/* 5. HOW MENTAURA WORKS */}
       {/* ============================================================== */}
       <section
         className="py-20 sm:py-24 px-6 sm:px-10 md:px-14 border-t relative"
@@ -892,7 +899,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
               className="text-3xl sm:text-4xl font-bold tracking-tight"
               style={{ ...fontHeading, color: colors.primaryText }}
             >
-              How Mentora Works
+              How Mentaura Works
             </h2>
             <p className="text-sm sm:text-base leading-relaxed" style={{ color: colors.secondaryText }}>
               A frictionless pathway from discovering veteran expertise to actionable business outcomes.
@@ -1105,7 +1112,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
               Built Around Trust
             </h2>
             <p className="text-sm sm:text-base leading-relaxed" style={{ color: colors.secondaryText }}>
-              Every feature on Mentora is engineered around authentic accountability, transparent evaluation, and security.
+              Every feature on Mentaura is engineered around authentic accountability, transparent evaluation, and security.
             </p>
           </div>
 
@@ -1361,7 +1368,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
               style={{ borderColor: colors.divider, color: colors.mutedText }}
             >
               <Building2 size={14} style={{ color: colors.accent }} />
-              <span>Demographic market perspective powering Mentora's Silver Workforce initiative</span>
+              <span>Demographic market perspective powering Mentaura's Silver Workforce initiative</span>
             </div>
           </motion.div>
         </div>
@@ -1468,10 +1475,21 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
         }}
       >
         <div className="flex items-center gap-3">
-          <img width={501} height={112}
-            src={isLight ? mentoraLogoHorizontalLight : mentoraLogoHorizontalDark}
-            alt="Mentora"
-            className="h-8 w-auto object-contain cursor-pointer"
+          <img width={1024} height={1024}
+            src={isLight ? mentauraIconLight : mentauraIconDark}
+            alt="Mentaura"
+            className="h-9 w-9 object-contain cursor-pointer"
+            style={{
+              filter: isLight
+                ? "contrast(1.1) brightness(0.97)"
+                : "contrast(1.06) brightness(1.04)",
+            }}
+            onError={(e) => {
+              e.currentTarget.onerror = null;
+              e.currentTarget.src = isLight
+                ? "/mentaura-icon-light.png"
+                : "/mentaura-icon-dark.png";
+            }}
             onClick={() => setPage("landing")}
           />
           <span className="opacity-40">|</span>
@@ -1501,7 +1519,7 @@ export const MentoraAboutPage: React.FC<MentoraAboutPageProps> = ({
         </div>
 
         <p className="text-[11px] opacity-70">
-          © {new Date().getFullYear()} Mentora Platform. All rights reserved.
+          © {new Date().getFullYear()} Mentaura Platform. All rights reserved.
         </p>
       </footer>
     </div>
