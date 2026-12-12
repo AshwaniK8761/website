@@ -12,8 +12,8 @@ import {
   Mail,
   FileText
 } from 'lucide-react';
-import mentoraLogoHorizontalDark from '../assets/mentora-logo-horizontal-dark.webp';
-import mentoraLogoHorizontalLight from '../assets/mentora-logo-horizontal-light.webp';
+import mentauraLogoDark from '../assets/mentaura-logo-dark.webp';
+import mentauraLogoLight from '../assets/mentaura-logo-light.webp';
 
 export interface FooterProps {
   theme?: 'dark' | 'light';
@@ -66,7 +66,7 @@ export const Footer: React.FC<FooterProps> = ({
 
     if (!newsletterConsent) {
       setNewsletterStatus('error');
-      setNewsletterMessage('Please tick the box to agree to receive Mentora updates by e-mail.');
+      setNewsletterMessage('Please tick the box to agree to receive Mentaura updates by e-mail.');
       return;
     }
 
@@ -92,7 +92,7 @@ export const Footer: React.FC<FooterProps> = ({
       }
     } catch {
       setNewsletterStatus('error');
-      setNewsletterMessage('Could not reach Mentora. Check your connection and try again.');
+      setNewsletterMessage('Could not reach Mentaura. Check your connection and try again.');
     }
   };
 
@@ -184,7 +184,7 @@ export const Footer: React.FC<FooterProps> = ({
       className={`relative z-20 w-full transition-colors duration-300 font-sans ${
         isLight ? 'text-slate-800' : 'text-slate-300'
       }`}
-      aria-label="Mentora Footer"
+      aria-label="Mentaura Footer"
     >
       {/* -------------------------------------------------------------
           1. PRE-FOOTER CTA AREA
@@ -506,18 +506,23 @@ export const Footer: React.FC<FooterProps> = ({
                     handleLogoClick();
                   }
                 }}
-                aria-label="Mentora Home"
+                aria-label="Mentaura Home"
               >
-                <img width={501} height={112}
-                  src={isLight ? mentoraLogoHorizontalLight : mentoraLogoHorizontalDark}
-                  alt="Mentora — Empowering Future Leaders"
-                  className="h-9 sm:h-10 w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                <img width={isLight ? 1166 : 1183} height={1196}
+                  src={isLight ? mentauraLogoLight : mentauraLogoDark}
+                  alt="Mentaura — Empowering Future Leaders"
+                  className="h-12 sm:h-14 w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                  style={{
+                    filter: isLight
+                      ? 'contrast(1.08) brightness(0.98)'
+                      : 'drop-shadow(0 2px 8px rgba(34,211,238,0.16)) contrast(1.05) brightness(1.04)',
+                  }}
                   loading="lazy"
                   onError={(e) => {
                     e.currentTarget.onerror = null;
                     e.currentTarget.src = isLight
-                      ? '/mentora-logo-horizontal-light.png'
-                      : '/mentora-logo-horizontal-dark.png';
+                      ? '/mentaura-logo-light.png'
+                      : '/mentaura-logo-dark.png';
                   }}
                 />
               </div>
@@ -529,7 +534,7 @@ export const Footer: React.FC<FooterProps> = ({
                     isLight ? 'text-slate-600' : 'text-slate-400'
                   }`}
                 >
-                  Mentora connects decades of professional experience with the people and organizations building what comes next.
+                  Mentaura connects decades of professional experience with the people and organizations building what comes next.
                 </p>
                 <p
                   className="text-xs font-semibold tracking-wide flex items-center gap-1.5"
@@ -574,7 +579,7 @@ export const Footer: React.FC<FooterProps> = ({
                       isLight ? 'text-slate-500' : 'text-slate-400'
                     }`}
                   >
-                    Get Mentora updates, expert stories, insights and platform news.
+                    Get Mentaura updates, expert stories, insights and platform news.
                   </p>
                 </div>
 
@@ -591,7 +596,7 @@ export const Footer: React.FC<FooterProps> = ({
                         }
                       }}
                       placeholder="Enter your email"
-                      aria-label="Enter your email for Mentora updates"
+                      aria-label="Enter your email for Mentaura updates"
                       disabled={newsletterStatus === 'loading'}
                       className={`w-full text-xs rounded-xl pl-3.5 pr-11 py-2.5 transition-all outline-none border ${
                         isLight
@@ -640,7 +645,7 @@ export const Footer: React.FC<FooterProps> = ({
                       className="mt-0.5 accent-amber-500 shrink-0"
                     />
                     <span>
-                      I agree to receive Mentora updates by e-mail. Unsubscribe any time. See our{' '}
+                      I agree to receive Mentaura updates by e-mail. Unsubscribe any time. See our{' '}
                       <a href="/privacy" className="underline hover:text-amber-500">Privacy Policy</a>.
                     </span>
                   </label>
@@ -686,7 +691,7 @@ export const Footer: React.FC<FooterProps> = ({
                     href={LINKEDIN_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    aria-label="Mentora on LinkedIn"
+                    aria-label="Mentaura on LinkedIn"
                     className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all duration-200 hover:-translate-y-0.5 shadow-xs ${
                       isLight
                         ? 'bg-white hover:bg-amber-50/50 text-slate-700 hover:text-amber-700 border-slate-200 hover:border-amber-300'
@@ -708,7 +713,7 @@ export const Footer: React.FC<FooterProps> = ({
                     href={INSTAGRAM_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    aria-label="Mentora on Instagram"
+                    aria-label="Mentaura on Instagram"
                     className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-all duration-200 hover:-translate-y-0.5 shadow-xs ${
                       isLight
                         ? 'bg-white hover:bg-amber-50/50 text-slate-700 hover:text-amber-700 border-slate-200 hover:border-amber-300'
@@ -756,7 +761,7 @@ export const Footer: React.FC<FooterProps> = ({
                   <li><a href="/#how" onClick={(e) => inApp(e, () => smoothScrollTo('how'))} className={footLinkClass}><span>How It Works</span></a></li>
                   <li><a href="/#organizations" onClick={(e) => inApp(e, () => smoothScrollTo('organizations'))} className={footLinkClass}><span>For Organizations</span></a></li>
                   <li><a href="/#stories" onClick={(e) => inApp(e, () => smoothScrollTo('stories'))} className={footLinkClass}><span>Stories &amp; Impact</span></a></li>
-                  <li><a href="/about" onClick={(e) => inApp(e, () => { if (setPage) setPage('about'); else if (setActiveTab) setActiveTab('stories'); })} className={footLinkClass}><span>About Mentora</span></a></li>
+                  <li><a href="/about" onClick={(e) => inApp(e, () => { if (setPage) setPage('about'); else if (setActiveTab) setActiveTab('stories'); })} className={footLinkClass}><span>About Mentaura</span></a></li>
                   <li><a href="/blogs" onClick={(e) => inApp(e, () => { if (setPage) setPage('blogs'); })} className={footLinkClass}><span>Blogs &amp; Articles</span></a></li>
                 </ul>
               </div>
@@ -909,7 +914,7 @@ export const Footer: React.FC<FooterProps> = ({
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 sm:pb-6 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
             {/* Copyright with dynamic year */}
             <p className={isLight ? 'text-slate-500' : 'text-slate-400'}>
-              © {new Date().getFullYear()} Mentora. All rights reserved.
+              © {new Date().getFullYear()} Mentaura. All rights reserved.
             </p>
 
             {/* Legal shortcuts with clearance for the bottom-right AI assistant floating button */}
@@ -971,7 +976,7 @@ export const Footer: React.FC<FooterProps> = ({
                     isLight ? 'text-slate-900' : 'text-white'
                   }`}
                 >
-                  {legalModalType === 'privacy' ? 'Mentora Privacy Policy' : 'Terms & Conditions'}
+                  {legalModalType === 'privacy' ? 'Mentaura Privacy Policy' : 'Terms & Conditions'}
                 </h3>
               </div>
               <button
@@ -988,7 +993,7 @@ export const Footer: React.FC<FooterProps> = ({
             {legalModalType === 'privacy' ? (
               <div className="space-y-4 text-xs sm:text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                 <p>
-                  At Mentora, safeguarding the intellectual capital and confidentiality of both our
+                  At Mentaura, safeguarding the intellectual capital and confidentiality of both our
                   senior executive advisors and clients is central to our platform.
                 </p>
                 <h4 className="font-bold text-slate-900 dark:text-white text-sm">
@@ -1020,14 +1025,14 @@ export const Footer: React.FC<FooterProps> = ({
             ) : (
               <div className="space-y-4 text-xs sm:text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                 <p>
-                  Welcome to Mentora. By accessing our platform or booking consultation sessions, you
+                  Welcome to Mentaura. By accessing our platform or booking consultation sessions, you
                   agree to abide by these terms.
                 </p>
                 <h4 className="font-bold text-slate-900 dark:text-white text-sm">
                   1. Advisory Nature of Engagements
                 </h4>
                 <p>
-                  Mentora connects clients with experienced senior professionals for strategic guidance,
+                  Mentaura connects clients with experienced senior professionals for strategic guidance,
                   mentorship, and executive review. Consultations do not constitute statutory audits or
                   attorney-client legal privilege unless explicitly executed under separate retainer.
                 </p>
@@ -1044,7 +1049,7 @@ export const Footer: React.FC<FooterProps> = ({
                 </h4>
                 <p>
                   All participants must maintain professionalism, mutual respect, and confidentiality.
-                  Mentora reserves the right to suspend any account violating ethical standards.
+                  Mentaura reserves the right to suspend any account violating ethical standards.
                 </p>
               </div>
             )}

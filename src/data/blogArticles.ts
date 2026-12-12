@@ -43,8 +43,8 @@ export const FEATURED_ARTICLE: BlogArticle = {
   readTime: '6 min read',
   summary:
     'Years of professional experience create a perspective that cannot be learned from a textbook. Discover how experienced professionals can turn decades of lessons, decisions, and real-world challenges into meaningful guidance for the next generation.',
-  author: 'Mentora Editorial Team',
-  authorRole: 'Mentora editorial',
+  author: 'Mentaura Editorial Team',
+  authorRole: 'Mentaura editorial',
   date: 'October 2026',
   image: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1600&q=80',
   featured: true,
@@ -95,7 +95,7 @@ export const FEATURED_ARTICLE: BlogArticle = {
     },
     {
       type: 'callout',
-      text: 'At Mentora, we see every hour of shared advisory as a micro-endowment in future leadership. Decades of institutional memory are too precious to retire into silence.'
+      text: 'At Mentaura, we see every hour of shared advisory as a micro-endowment in future leadership. Decades of institutional memory are too precious to retire into silence.'
     },
     {
       type: 'heading',
@@ -117,8 +117,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '5 min read',
     summary:
       'Experienced professionals carry lessons that rarely appear in formal education. Explore how practical experience can become valuable mentorship for students, young professionals, founders, and emerging leaders.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'October 2026',
     image: 'https://images.unsplash.com/photo-1531482615713-2afd69097998?auto=format&fit=crop&w=1200&q=80',
     keywords: ['mentorship', 'next generation', 'career growth', 'practical experience', 'guidance', 'leadership'],
@@ -172,8 +172,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '6 min read',
     summary:
       'Some of the most important career lessons come from decisions, mistakes, difficult projects, leadership challenges, and unexpected opportunities. Learn why experienced guidance can accelerate professional growth.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'September 2026',
     image: 'https://images.unsplash.com/photo-1450133064473-71024230f91b?auto=format&fit=crop&w=1200&q=80',
     keywords: ['career lessons', 'resilience', 'professional growth', 'decisions', 'leadership challenges', 'experience'],
@@ -226,8 +226,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '5 min read',
     summary:
       'Technology and workplaces are changing rapidly. Mentorship provides something technology cannot easily replace: context, judgment, perspective, and human experience.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'September 2026',
     image: 'https://images.unsplash.com/photo-1577495508048-b635879837f1?auto=format&fit=crop&w=1200&q=80',
     keywords: ['mentorship', 'remote work', 'workplace changes', 'human context', 'judgment', 'connection'],
@@ -268,8 +268,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '7 min read',
     summary:
       'Retirement does not have to mean the end of professional contribution. Explore how experienced professionals can transform their knowledge into mentoring, consulting, teaching, and advisory opportunities.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'August 2026',
     image: 'https://images.unsplash.com/photo-1551836022-d5d88e9218df?auto=format&fit=crop&w=1200&q=80',
     keywords: ['second career', 'retirement', 'consulting', 'advisory', 'knowledge economy', 'portfolio career'],
@@ -277,7 +277,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
       'The traditional cliff-edge retirement is obsolete; high-impact professionals now transition into portfolio advisory.',
       'Advisory and consulting allow senior experts to work on intellectually stimulating challenges without grueling operational grind.',
       'Startups, SMEs, and ambitious learners are eager for fractional senior expertise they could not otherwise afford full-time.',
-      'Platforms like Mentora provide frictionless discovery, booking, and administrative scaffolding for seasoned mentors.'
+      'Platforms like Mentaura provide frictionless discovery, booking, and administrative scaffolding for seasoned mentors.'
     ],
     sections: [
       {
@@ -319,8 +319,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '6 min read',
     summary:
       'Startups move quickly, but experience can help founders avoid costly mistakes. Discover how experienced professionals can contribute strategic thinking, industry knowledge, and practical decision-making.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'August 2026',
     image: 'https://images.unsplash.com/photo-1559136555-9303baea8ebd?auto=format&fit=crop&w=1200&q=80',
     keywords: ['startups', 'entrepreneurship', 'advisory board', 'founders', 'scaling', 'governance'],
@@ -361,8 +361,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '5 min read',
     summary:
       'Artificial intelligence is transforming how people work, but technology does not eliminate the value of judgment and experience. Explore how AI and human expertise can work together.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'August 2026',
     image: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80',
     keywords: ['AI', 'technology', 'human judgment', 'future of work', 'artificial intelligence', 'ethics'],
@@ -403,8 +403,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '4 min read',
     summary:
       'Information is everywhere. Practical knowledge is different. Learn why experience, context, and the ability to apply knowledge can make mentorship so valuable.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'July 2026',
     image: 'https://images.unsplash.com/photo-1507679799987-c73779587ccf?auto=format&fit=crop&w=1200&q=80',
     keywords: ['information vs knowledge', 'wisdom', 'applied expertise', 'context', 'industry insights'],
@@ -433,7 +433,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
       },
       {
         type: 'paragraph',
-        text: 'When mentees speak with mentors on Mentora, they are not buying research summaries—they are accessing decades of calibrated pattern recognition that protects their careers and capital.'
+        text: 'When mentees speak with mentors on Mentaura, they are not buying research summaries—they are accessing decades of calibrated pattern recognition that protects their careers and capital.'
       }
     ]
   },
@@ -445,8 +445,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '6 min read',
     summary:
       'Leadership is built through decisions, responsibility, communication, failures, and reflection. Discover lessons emerging professionals can gain from experienced leaders.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'July 2026',
     image: 'https://images.unsplash.com/photo-1556761175-5973dc0f32e7?auto=format&fit=crop&w=1200&q=80',
     keywords: ['young professionals', 'leadership lessons', 'responsibility', 'communication', 'executive presence'],
@@ -487,8 +487,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '6 min read',
     summary:
       'Experienced professionals can transform specialized knowledge into meaningful consulting opportunities by solving real problems for businesses, founders, and teams.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'June 2026',
     image: 'https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?auto=format&fit=crop&w=1200&q=80',
     keywords: ['consulting', 'advisory practice', 'client engagement', 'problem solving', 'monetizing experience'],
@@ -517,7 +517,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
       },
       {
         type: 'paragraph',
-        text: 'Platforms like Mentora allow experienced operators to publish targeted advisory packages—from 60-minute strategic audits to deep project reviews—without the administrative friction of running an agency.'
+        text: 'Platforms like Mentaura allow experienced operators to publish targeted advisory packages—from 60-minute strategic audits to deep project reviews—without the administrative friction of running an agency.'
       }
     ]
   },
@@ -529,8 +529,8 @@ export const BLOG_ARTICLES: BlogArticle[] = [
     readTime: '5 min read',
     summary:
       'Mentorship is not simply senior professionals teaching younger people. New generations bring technology, fresh perspectives, and new ways of thinking. The strongest knowledge exchange works both ways.',
-    author: 'Mentora Editorial Team',
-    authorRole: 'Mentora editorial',
+    author: 'Mentaura Editorial Team',
+    authorRole: 'Mentaura editorial',
     date: 'June 2026',
     image: 'https://images.unsplash.com/photo-1521737604893-d14cc237f11d?auto=format&fit=crop&w=1200&q=80',
     keywords: ['reverse mentoring', 'knowledge transfer', 'intergenerational', 'personal growth', 'fresh perspectives'],
@@ -551,7 +551,7 @@ export const BLOG_ARTICLES: BlogArticle[] = [
       },
       {
         type: 'paragraph',
-        text: 'The most rewarding mentorship sessions on Mentora are collaborative dialogues. A 26-year-old growth engineer might consult a 58-year-old former bank executive on compliance frameworks and enterprise sales cycles. In turn, the executive learns how modern consumer cohorts consume video, how open-source developer communities operate, and how generative workflows actually look.'
+        text: 'The most rewarding mentorship sessions on Mentaura are collaborative dialogues. A 26-year-old growth engineer might consult a 58-year-old former bank executive on compliance frameworks and enterprise sales cycles. In turn, the executive learns how modern consumer cohorts consume video, how open-source developer communities operate, and how generative workflows actually look.'
       },
       {
         type: 'callout',

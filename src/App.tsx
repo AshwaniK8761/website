@@ -69,7 +69,7 @@ const PageLoading = () => (
 );
 import { LandingBackgroundVideo } from "./components/LandingBackgroundVideo";
 const Footer = lazyNamed(() => import("./components/Footer"), "Footer"); // below the fold: own chunk
-import { PremiumNavigationDock, NavItemConfig } from "./components/PremiumNavigationDock";
+import { PremiumNavigationDock } from "./components/PremiumNavigationDock";
 import { fetchExpertDynamicStats } from "./services/reviewService";
 import { FlowWallpaper } from "./components/FlowWallpaper";
 import { ExpertBackgroundVideo } from "./components/ExpertBackgroundVideo";
@@ -98,11 +98,10 @@ import {
   recordWalletTransaction
 } from "./services/walletService";
 
-import mentoraLogoHorizontalLight from "./assets/mentora-logo-horizontal-light.webp";
-import mentoraLogoHorizontalDark from "./assets/mentora-logo-horizontal-dark.webp";
-import mentoraLogoLight from "./assets/mentora-logo-light.webp";
-import mentoraLogoDark from "./assets/mentora-logo-dark.webp";
-import mentoraSymbol from "./assets/mentora-symbol.webp";
+import mentauraLogoLight from "./assets/mentaura-logo-light.webp";
+import mentauraLogoDark from "./assets/mentaura-logo-dark.webp";
+import mentauraIconLight from "./assets/mentaura-icon-light.webp";
+import mentauraIconDark from "./assets/mentaura-icon-dark.webp";
 // Egress-safe polling helpers (skip ticks in hidden tabs, collapse event bursts)
 import { startVisibleInterval, debounce } from "./lib/polling";
 import { getExpertSlimByKey } from "./services/supabaseExpertiseService";
@@ -210,36 +209,59 @@ export function Logo({
   theme?: "dark" | "light";
   variant?: "horizontal" | "stacked" | "symbol";
   className?: string;
-  size?: "sm" | "md" | "lg";
+  size?: "sm" | "md" | "lg" | "xl";
 }) {
   const isLight = ink || theme === "light";
-  const src =
-    variant === "symbol"
-      ? mentoraSymbol
-      : variant === "stacked"
-      ? (isLight ? mentoraLogoLight : mentoraLogoDark)
-      : (isLight ? mentoraLogoHorizontalLight : mentoraLogoHorizontalDark);
+  const isSymbol = variant === "symbol";
+  const src = isSymbol
+    ? (isLight ? mentauraIconLight : mentauraIconDark)
+    : (isLight ? mentauraLogoLight : mentauraLogoDark);
 
-  const heightClass =
-    size === "sm" ? "h-7 sm:h-8" :
-    size === "lg" ? "h-12 sm:h-14" :
-    "h-9 sm:h-10";
+  const heightClass = isSymbol
+    ? (size === "sm" ? "h-8 sm:h-9" : size === "xl" ? "h-12 sm:h-14" : size === "lg" ? "h-11 sm:h-12" : "h-9 sm:h-10")
+    : (size === "sm"
+        ? "h-10 sm:h-11"
+        : size === "xl"
+        ? "h-20 sm:h-24 md:h-[104px]"
+        : size === "lg"
+        ? "h-14 sm:h-16"
+        : "h-12");
+
+  const marginClass = isSymbol
+    ? ""
+    : (size === "xl"
+        ? "-my-3 sm:-my-4"
+        : size === "lg"
+        ? "-my-1.5 sm:-my-2"
+        : size === "md"
+        ? "-my-2"
+        : "");
+
+  const filterStyle = isLight
+    ? (size === "xl"
+        ? "drop-shadow(0 2px 6px rgba(15,23,42,0.12)) brightness(1.08) contrast(1.08) saturate(1.12)"
+        : size === "sm"
+        ? "drop-shadow(0 1px 2px rgba(0,0,0,0.08)) contrast(1.09) brightness(0.98)"
+        : "drop-shadow(0 1px 2px rgba(0,0,0,0.06)) contrast(1.05) brightness(1.01)")
+    : (size === "xl"
+        ? "drop-shadow(0 0 14px rgba(34,211,238,0.34)) brightness(1.14) contrast(1.08) saturate(1.12)"
+        : size === "lg"
+        ? "drop-shadow(0 2px 10px rgba(34,211,238,0.22)) contrast(1.06) brightness(1.06)"
+        : "drop-shadow(0 2px 6px rgba(0,0,0,0.5)) contrast(1.05) brightness(1.04)");
 
   return (
-    <div className={`inline-flex items-center group select-none ${className}`}>
-      <img width={variant === "horizontal" ? 501 : 112} height={112}
+    <div className={`inline-flex items-center group select-none ${marginClass} ${className}`}>
+      <img width={isSymbol ? 1024 : (isLight ? 1166 : 1183)} height={isSymbol ? 1024 : 1196}
         src={src}
-        alt="Mentora — Empowering Future Leaders"
+        alt="Mentaura — Empowering Future Leaders"
         className={`${heightClass} w-auto object-contain transition-transform duration-200 group-hover:scale-[1.02]`}
-        style={{
-          filter: isLight 
-            ? "drop-shadow(0 1px 2px rgba(0,0,0,0.06)) contrast(1.05) brightness(1.02)" 
-            : "drop-shadow(0 2px 6px rgba(0,0,0,0.5)) contrast(1.05) brightness(1.03)",
-        }}
+        style={{ filter: filterStyle }}
         loading="eager"
         onError={(e) => {
           e.currentTarget.onerror = null;
-          e.currentTarget.src = isLight ? "/mentora-logo-horizontal-light.png" : "/mentora-logo-horizontal-dark.png";
+          e.currentTarget.src = isSymbol
+            ? (isLight ? "/mentaura-icon-light.png" : "/mentaura-icon-dark.png")
+            : (isLight ? "/mentaura-logo-light.png" : "/mentaura-logo-dark.png");
         }}
       />
     </div>
@@ -461,18 +483,18 @@ export function Button3D({
 const loadThree = () => import("./components/ThreeGraphics");
 const lazyThree = <K extends "NetworkGraphic" | "ParticleField" | "GlobeGraphic" | "TrophyGraphic" | "VaultGraphic">(k: K) => {
   const C = lazy(() => loadThree().then((m) => ({ default: m[k] as React.ComponentType<any> })));
-  return (props: any) => {
+  return ({ animationEnabled, ...props }: any) => {
     // QA PERF-002: three.js (~527 KB) is decoration only. Load it after the page is idle, and never
     // on phones, with Data Saver / slow links, or when the visitor prefers reduced motion.
     const [ready, setReady] = useState(false);
     useEffect(() => {
-      if (!threeAllowed()) return;
+      if (!(animationEnabled ?? threeAllowed())) return;
       const w: any = window;
       const id = w.requestIdleCallback ? w.requestIdleCallback(() => setReady(true), { timeout: 2500 }) : window.setTimeout(() => setReady(true), 1200);
       return () => { if (w.cancelIdleCallback && w.requestIdleCallback) w.cancelIdleCallback(id); else window.clearTimeout(id); };
-    }, []);
+    }, [animationEnabled]);
     const blank = <div style={{ width: "100%", height: "100%" }} />;
-    if (!ready) return blank;
+    if (!ready || animationEnabled === false) return blank;
     return (
       <Suspense fallback={blank}>
         <C {...props} />
@@ -539,47 +561,21 @@ function Reveal({ children, delay = 0, className = "", style = {} }: { children:
 ---------------------------------------------------------------- */
 function ProtoBar({ page, setPage, userRole, recipientId, onOpenMongoModal, theme = "dark", onToggleTheme, isAdminPortal, onLogout }: any) {
   const isLight = theme === "light";
-  const tabs: NavItemConfig[] = [
-    {
-      id: "landing",
-      label: "Home",
-      shortLabel: "Home",
-      ariaLabel: "Navigate to Landing Page",
-    },
-    {
-      id: "client",
-      label: "Client Portal",
-      shortLabel: "Client",
-      ariaLabel: "Navigate to Client Portal",
-    },
-    {
-      id: "expert",
-      label: "Expert Portal",
-      shortLabel: "Expert",
-      ariaLabel: "Navigate to Senior Expert Executive Portal",
-    },
-    {
-      id: "login",
-      label: userRole ? "Switch Account" : "Sign In / Register",
-      shortLabel: userRole ? "Switch" : "Sign In",
-      ariaLabel: userRole ? "Switch Account or Log In" : "Sign In or Register",
-    },
-  ];
   return (
     <div
-      className={`w-full flex items-center justify-between gap-2 sm:gap-3 py-2 px-3 sm:px-6 sticky top-0 z-50 backdrop-blur-xl border-b shadow-2xl transition-colors duration-300 ${
+      className={`mentora-topbar w-full flex items-center justify-end h-16 pl-2 pr-4 md:pr-6 sticky top-0 z-50 backdrop-blur-xl border-b shadow-2xl transition-colors duration-300 ${
         isLight ? "bg-white/90 border-slate-200" : "bg-[#05080E]/85 border-white/10"
       }`}
       style={{ ...body }}
     >
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+      {["client", "expert", "owner"].includes(page) && <div className="absolute left-4 hidden min-[1500px]:flex items-center gap-3">
         <div className="flex items-center gap-2">
           <span className="relative flex h-2 w-2">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
             <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
           </span>
           <span className="text-xs font-bold tracking-wide" style={{ color: isLight ? "#B45309" : "#FCD34D" }}>
-            Mentora <span className="hidden lg:inline opacity-60 text-[11px] uppercase tracking-widest font-mono">Advisory Engine</span>
+            Mentaura <span className="hidden lg:inline opacity-60 text-[11px] uppercase tracking-widest font-mono">Advisory Engine</span>
           </span>
         </div>
 
@@ -612,22 +608,18 @@ function ProtoBar({ page, setPage, userRole, recipientId, onOpenMongoModal, them
         ))}
 
 
-      </div>
+      </div>}
 
-      {/* B1-1 retest: at 375 px the dock + bell were 13 px wider than the screen; tighter spacing on phones only. */}
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
         <PremiumNavigationDock
           activeTab={page}
           onSelectTab={setPage}
-          items={tabs}
           isLight={isLight}
         />
 
-        {userRole && (
           <div className={`ml-0.5 pl-1.5 sm:ml-1 sm:pl-2 border-l ${isLight ? "border-slate-300" : "border-white/15"}`}>
-            <NotificationCenter role={userRole} recipientId={recipientId} darkTheme={!isLight} onNavigate={setPage} />
+            <NotificationCenter key={`${userRole}:${recipientId}`} role={userRole || "landing"} recipientId={userRole ? recipientId : undefined} darkTheme={!isLight} onNavigate={setPage} />
           </div>
-        )}
       </div>
     </div>
   );
@@ -740,7 +732,7 @@ function AIChatbotWidget({
             <div className="flex items-center gap-2">
               <Sparkles size={18} className="text-amber-500" />
               <div>
-                <p style={{ ...display }} className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentora AI Assistant</p>
+                <p style={{ ...display }} className={`text-base font-bold ${isLight ? "text-slate-900" : "text-white"}`}>Mentaura AI Assistant</p>
                 <p className={`text-[11px] ${isLight ? "text-slate-500" : "text-slate-400"}`}>Ranked by Highest Rating ⭐ & Lowest Price 💰</p>
               </div>
             </div>
@@ -1435,7 +1427,7 @@ export function EditExpertProfileModal({ profile, onClose, onSave, theme = "dark
                 </label>
               </div>
             </div>
-            <p className={`text-[11px] mt-1 ${isLight ? "text-slate-500" : "text-slate-500"}`}>Upload your professional headshot image to showcase on the Mentora landing page.</p>
+            <p className={`text-[11px] mt-1 ${isLight ? "text-slate-500" : "text-slate-500"}`}>Upload your professional headshot image to showcase on the Mentaura landing page.</p>
             {isUploadingImg && <p className="text-[11px] mt-1 text-amber-500">Optimising and uploading photo…</p>}
             {imgUploadError && <p role="alert" className="text-[11px] mt-1 text-red-500">❌ {imgUploadError}</p>}
           </div>
@@ -1817,7 +1809,7 @@ export function ExpertProfileModal({ expert, onClose, onBook, theme = "dark" }: 
               const view = window.open('', '_blank');
               if (!view) { alert('Allow the print window to open and try again.'); return; }
               view.opener = null;
-              view.document.title = `${expert.name || 'Expert'} — Mentora dossier`;
+              view.document.title = `${expert.name || 'Expert'} — Mentaura dossier`;
               const heading = view.document.createElement('h1');
               heading.textContent = expert.name || 'Expert profile';
               view.document.body.append(heading);
@@ -2687,6 +2679,7 @@ export function UPIPaymentGatewayModal({
    LANDING PAGE (Rich 3D Graphics, Executive Avatars & Interactive Motion)
 ---------------------------------------------------------------- */
 function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, userRole, onLogout, onViewDossier }: { setPage: (p: string) => void; onOpenAuth: (mode: "signup" | "login", role?: string) => void; experts?: ExpertDoc[]; theme?: "dark" | "light"; onToggleTheme?: () => void; userRole?: string | null; onLogout?: () => void; onViewDossier?: (expert: any) => void }) {
+  const [graphicsEnabled, setGraphicsEnabled] = useState(false);
   // Featured reviews come from Supabase (admin "Feature on landing" in the reviews desk); they used
   // to be read from this browser's localStorage, so visitors never saw them.
   const [featuredFromServer, setFeaturedFromServer] = useState<any[]>([]);
@@ -2767,8 +2760,8 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
         ...body 
       }}
     >
-      {/* Mentora Landing Page Background Video & Theme Overlays (Layer 1 + Layer 2) */}
-      <LandingBackgroundVideo theme={theme} />
+      {/* Mentaura Landing Page Background Video & Theme Overlays (Layer 1 + Layer 2) */}
+      <LandingBackgroundVideo theme={theme} onGraphicsEnabledChange={setGraphicsEnabled} />
 
       {/* High-Precision Architectural Geometric Matrix */}
       <div 
@@ -2808,8 +2801,8 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
           background: isLight ? "rgba(255, 255, 255, 0.92)" : "rgba(5, 8, 14, 0.85)"
         }}
       >
-        <button onClick={() => setPage("landing")} aria-label="Mentora home" className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-95 transition-opacity">
-          <Logo theme={theme} />
+        <button onClick={() => setPage("landing")} aria-label="Mentaura home" className="inline-flex items-center bg-transparent border-0 p-0 cursor-pointer hover:opacity-95 transition-opacity">
+          <Logo theme={theme} size="xl" />
         </button>
         <nav className={`hidden lg:flex items-center gap-6 xl:gap-8 text-sm font-semibold whitespace-nowrap ${isLight ? "text-slate-700" : "text-slate-300"}`}>
           <a
@@ -3068,7 +3061,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
             className="text-base sm:text-lg leading-relaxed max-w-xl font-normal transition-colors"
             style={{ color: isLight ? "#334155" : "#CBD5E1" }}
           >
-            India has over <strong style={{ color: isLight ? "#0F172A" : "#FFFFFF" }} className="font-bold">120 million senior professionals</strong> sitting outside the formal workforce. Mentora connects their veteran strategic foresight directly with modern enterprises and ambitious founders — at <strong style={{ color: isLight ? "#B45309" : "#FBBF24" }} className="font-bold">transparent, escrow-verified rates</strong>.
+            India has over <strong style={{ color: isLight ? "#0F172A" : "#FFFFFF" }} className="font-bold">120 million senior professionals</strong> sitting outside the formal workforce. Mentaura connects their veteran strategic foresight directly with modern enterprises and ambitious founders — at <strong style={{ color: isLight ? "#B45309" : "#FBBF24" }} className="font-bold">transparent, escrow-verified rates</strong>.
           </p>
 
           {/* Call to Action Buttons */}
@@ -3155,7 +3148,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
         >
           {/* Live Interactive Three.js 3D Network Scene */}
           <div className="absolute inset-0">
-            <NetworkGraphic />
+            <NetworkGraphic animationEnabled={graphicsEnabled} />
           </div>
           
           {/* Floating Executive Card 1 (Admin Top Hero Spotlight) */}
@@ -3263,7 +3256,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
         </div>
       </section>
 
-      {/* Featured Mentora Senior Advisors Spotlight Section */}
+      {/* Featured Mentaura Senior Advisors Spotlight Section */}
       <section id="featured-advisors" className={`px-4 sm:px-8 md:px-14 py-16 border-y relative transition-colors duration-300 ${isLight ? "border-slate-200" : "border-white/10"}`} style={{ background: isLight ? "#F8FAFC" : "#080D16" }}>
         {/* Header Title Row */}
         <div className="mb-6">
@@ -3766,8 +3759,8 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
         <Reveal>
           <FeatureAccordionShowcase
             isLight={isLight}
-            trophyGraphic={<TrophyGraphic />}
-            vaultGraphic={<VaultGraphic />}
+            trophyGraphic={<TrophyGraphic animationEnabled={graphicsEnabled} />}
+            vaultGraphic={<VaultGraphic animationEnabled={graphicsEnabled} />}
           />
         </Reveal>
       </section>
@@ -3807,7 +3800,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
                 filter: isLight ? "drop-shadow(0 1px 2px rgba(217, 119, 6, 0.12))" : "drop-shadow(0 2px 14px rgba(245, 158, 11, 0.35))"
               }}
             >
-              Mentora
+              Mentaura
             </span>
           </h2>
           <p className="text-sm sm:text-base font-normal max-w-xl mx-auto leading-relaxed" style={{ color: isLight ? "#475569" : "#94A3B8" }}>
@@ -3987,13 +3980,19 @@ function normalizeRole(r?: string | null): "client" | "expert" | "admin" {
   return "client";
 }
 
+function AuthRouteSurface({ children, className }: React.ComponentProps<typeof ModalSurface>) {
+  return <main aria-label="Account access" className={className}>{children}</main>;
+}
+
 function AuthPage({ 
+  standalone = false,
   onClose, 
   onSuccessLogin, 
   initialMode = "signup", 
   initialRole = "client",
   theme = "dark" 
 }: { 
+  standalone?: boolean;
   onClose: () => void; 
   onSuccessLogin: (role: string, user: any) => void;
   initialMode?: "signup" | "login";
@@ -4173,7 +4172,12 @@ function AuthPage({
         if (error) {
           const errMsg = error.message || 'Invalid login credentials';
           console.error("Sign-In failed:", error);
-          alert(`Sign-in failed: ${friendlyAuthError(errMsg)}`);
+          // Refused sign-in: one generic message that never says which field was wrong (no
+          // "register first" / "user not found" / "wrong password"). Only rate limits and outages
+          // keep their own wording.
+          alert(/too many|rate limit|429|locked|failed to fetch|network|503|500|unavailable|timeout/i.test(errMsg)
+            ? `Sign-in failed: ${friendlyAuthError(errMsg)}`
+            : "Invalid email or password.");
           return;
         }
 
@@ -4182,6 +4186,13 @@ function AuthPage({
         if (!userProfile) {
           try {
             const meRes = await fetch('/api/auth/me', data?.session?.access_token ? { headers: { Authorization: `Bearer ${data.session.access_token}` } } : undefined);
+            // The server refused this Supabase Auth login (e.g. the admin address, which may only
+            // sign in with the server's ADMIN_EMAIL / ADMIN_PASSWORD): end it, open nothing.
+            if (meRes.status === 401 && data?.session?.access_token) {
+              try { await (await getSupabase()).auth.signOut(); } catch {}
+              alert("Invalid email or password.");
+              return;
+            }
             if (meRes.ok) {
               const me = await meRes.json();
               if (me?.user) userProfile = me.user;
@@ -4287,8 +4298,9 @@ function AuthPage({
     }
   };
 
+  const Surface = standalone ? AuthRouteSurface : ModalSurface;
   return (
-    <ModalSurface onDismiss={onClose} aria-label="Account access" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl">
+    <Surface onDismiss={onClose} aria-label="Account access" className={`${standalone ? "min-h-[calc(100dvh-4rem)]" : "fixed inset-0 z-50"} flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl`} >
       <div className={`w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl relative max-h-[92vh] overflow-y-auto border ${isLight ? "border-slate-200" : "border-white/15"}`} style={{ background: isLight ? "#FFFFFF" : "#0B111A", ...body }}>
         
         <div className={`relative h-28 p-6 flex flex-col justify-between overflow-hidden border-b ${isLight ? "border-slate-200" : "border-white/10"}`} style={{ background: isLight ? "linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 100%)" : "linear-gradient(180deg, #111A27 0%, #0B111A 100%)" }}>
@@ -4296,7 +4308,7 @@ function AuthPage({
             <ParticleField count={60} colorA={isLight ? "#D97706" : "#F59E0B"} colorB={isLight ? "#0284C7" : "#06B6D4"} />
           </div>
           <div className="relative z-10 flex justify-between items-center">
-            <Logo theme={theme} />
+            <Logo theme={theme} size="md" />
             <button type="button" onClick={onClose} aria-label="Close" title="Close" className={`p-1.5 rounded-full transition-all cursor-pointer ${isLight ? "bg-slate-100 text-slate-500 hover:text-slate-800 hover:bg-slate-200" : "bg-white/10 text-slate-300 hover:text-white hover:bg-white/20"}`}><X size={16} /></button>
           </div>
           <p className="relative z-10 text-xs font-semibold flex items-center gap-1.5" style={{ color: isLight ? "#B45309" : "#FCD34D" }}>
@@ -4588,7 +4600,7 @@ function AuthPage({
 
         </div>
       </div>
-    </ModalSurface>
+    </Surface>
   );
 }
 
@@ -5873,7 +5885,7 @@ export default function App() {
 
   return (
     <div className={theme === "light" ? "theme-light min-h-screen" : "theme-dark min-h-screen"}>
-      {(page === "client" || page === "expert" || page === "owner") && portalCheck === "ok" && <ProtoBar
+      <ProtoBar
         page={page}
         setPage={navigateTo}
         userRole={userRole}
@@ -5883,7 +5895,7 @@ export default function App() {
         onToggleTheme={handleToggleTheme}
         isAdminPortal={isAdminPortal}
         onLogout={handleLogout}
-      />}
+      />
 
       {page === "landing" && (
         <Landing
@@ -5932,7 +5944,7 @@ export default function App() {
       )}
 
       {page === "login" && (
-        <AuthPage
+        <AuthPage standalone
           onClose={() => navigateTo((prevPageRef.current && prevPageRef.current !== "expert" && prevPageRef.current !== "owner") ? prevPageRef.current : "landing")}
           onSuccessLogin={handleSuccessLogin}
           initialMode="login"

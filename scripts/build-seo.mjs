@@ -12,7 +12,7 @@ const step = process.argv[2];
 
 const routeMeta = JSON.parse(fs.readFileSync(path.join(root, 'src/seo/routeMeta.json'), 'utf8'));
 const { organizationLd, breadcrumbLd, articleLd } = await import(new URL('../src/seo/structuredData.js', import.meta.url));
-const SITE_NAME = 'Mentora';
+const SITE_NAME = 'Mentaura';
 const OG_IMAGE = `${SITE}/og-default.jpg`;
 
 /** Read published CMS rows using the public read key. */
@@ -77,7 +77,7 @@ function pageHtml(template, p) {
   return html;
 }
 const shell = (inner) => `<main style="max-width:760px;margin:0 auto;padding:96px 20px 48px;font-family:Inter,system-ui,sans-serif;line-height:1.6;color:#E2E8F0">${inner}</main>`;
-const nav = `<p style="font-size:14px"><a href="/" style="color:#FBBF24">Mentora</a> · <a href="/about" style="color:#FBBF24">About</a> · <a href="/blogs" style="color:#FBBF24">Insights</a> · <a href="/contact" style="color:#FBBF24">Contact</a></p>`;
+const nav = `<p style="font-size:14px"><a href="/" style="color:#FBBF24">Mentaura</a> · <a href="/about" style="color:#FBBF24">About</a> · <a href="/blogs" style="color:#FBBF24">Insights</a> · <a href="/contact" style="color:#FBBF24">Contact</a></p>`;
 function articleBody(a) {
   const parts = [];
   for (const s of Array.isArray(a.sections) ? a.sections : []) {
@@ -125,7 +125,7 @@ if (step === 'sitemap') {
   const crumb = (k) => [breadcrumbLd(SITE, [{ name: P[k].title, path: P[k].path }])];
   const simple = (k, extra = '') => shell(`${nav}<h1>${esc(P[k].title || SITE_NAME)}</h1><p>${esc(P[k].description || '')}</p>${extra}`);
   writePage(dist, '/', pageHtml(template, { ...P.landing, jsonLd: [organizationLd(SITE, SITE_NAME)],
-    body: shell(`${nav}<h1>Mentora — Empowering Future Leaders</h1><p>${esc(P.landing.description)}</p><p><a href="/about" style="color:#FBBF24">How Mentora works</a> · <a href="/blogs" style="color:#FBBF24">Read our insights</a></p>`) })); n++;
+    body: shell(`${nav}<h1>Mentaura — Empowering Future Leaders</h1><p>${esc(P.landing.description)}</p><p><a href="/about" style="color:#FBBF24">How Mentaura works</a> · <a href="/blogs" style="color:#FBBF24">Read our insights</a></p>`) })); n++;
   writePage(dist, P.about.path, pageHtml(template, { ...P.about, jsonLd: crumb('about'), body: simple('about') }));
   n++;
   const [{ createServer }, { createElement }, { renderToStaticMarkup }] = await Promise.all([

@@ -74,7 +74,7 @@ function toArticle(row) {
   const meta = row.meta && typeof row.meta === 'object' ? row.meta : {};
   const status = row.status || (row.is_published ? 'published' : 'draft');
   const publishedAt = row.published_at || (status === 'published' ? row.updated_at || row.created_at : null);
-  const authorName = row.author_name || meta.authorName || 'Mentora Editorial Team';
+  const authorName = row.author_name || meta.authorName || 'Mentaura Editorial Team';
   return {
     ...meta,
     id: row.id,
@@ -86,7 +86,7 @@ function toArticle(row) {
     content: row.content || '',
     sections: Array.isArray(meta.sections) && meta.sections.length ? meta.sections : contentToSections(row.content),
     category: row.category || 'Uncategorized',
-    author: { name: authorName, role: meta.authorRole || 'Mentora Editorial Team', avatar: meta.authorAvatar || '' },
+    author: { name: authorName, role: meta.authorRole || 'Mentaura Editorial Team', avatar: meta.authorAvatar || '' },
     authorName,
     authorRole: meta.authorRole || '',
     coverImage: row.cover_image_url || meta.coverImage || '',

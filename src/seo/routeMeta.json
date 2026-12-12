@@ -5,40 +5,40 @@
     "landing": {
       "path": "/",
       "title": "",
-      "description": "Mentora connects veteran senior executives, board leaders and industry experts with ambitious enterprises for one-hour advisory sessions and dedicated project reviews."
+      "description": "Mentaura connects veteran senior executives, board leaders and industry experts with ambitious enterprises for one-hour advisory sessions and dedicated project reviews."
     },
     "about": {
       "path": "/about",
       "title": "About us",
-      "description": "Why Mentora exists: putting India's experienced senior professionals back to work as advisors to growing enterprises."
+      "description": "Why Mentaura exists: putting India's experienced senior professionals back to work as advisors to growing enterprises."
     },
     "blogs": {
       "path": "/blogs",
       "title": "Insights & Articles",
-      "description": "Articles and insights from Mentora's senior advisors on finance, compliance, leadership, operations and more."
+      "description": "Articles and insights from Mentaura's senior advisors on finance, compliance, leadership, operations and more."
     },
     "privacy": {
       "path": "/privacy",
       "title": "Privacy Policy",
-      "description": "What personal data Mentora collects, why it is used, who can see it, how long it is kept, your rights and how to raise a grievance.",
+      "description": "What personal data Mentaura collects, why it is used, who can see it, how long it is kept, your rights and how to raise a grievance.",
       "legal": true
     },
     "terms": {
       "path": "/terms",
       "title": "Terms of Service",
-      "description": "The rules for using Mentora: the service, accounts, bookings and payments, code of conduct and liability.",
+      "description": "The rules for using Mentaura: the service, accounts, bookings and payments, code of conduct and liability.",
       "legal": true
     },
     "refund-policy": {
       "path": "/refund-policy",
       "title": "Refund & Cancellation Policy",
-      "description": "How cancelling a Mentora session works, what happens with missed or unsatisfactory sessions and project reviews, and refund timelines.",
+      "description": "How cancelling a Mentaura session works, what happens with missed or unsatisfactory sessions and project reviews, and refund timelines.",
       "legal": true
     },
     "contact": {
       "path": "/contact",
       "title": "Contact Us",
-      "description": "How to reach Mentora customer support and the Grievance Officer."
+      "description": "How to reach Mentaura customer support and the Grievance Officer."
     },
     "not-found": {
       "path": "/404",

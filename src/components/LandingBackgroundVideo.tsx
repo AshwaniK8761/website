@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useRef } from "react";
-import { isLightweightDevice, useBackgroundVideoPaused, BackgroundVideoToggle } from "../lib/backgroundVideo";
+import { isLightweightDevice } from "../lib/backgroundVideo";
 import { LANDING_VIDEO_CONFIG } from "../data/landingVideoConfig";
 
 interface LandingBackgroundVideoProps {
   theme?: "dark" | "light";
+  onGraphicsEnabledChange?: (enabled: boolean) => void;
 }
 
 export const LandingBackgroundVideo: React.FC<LandingBackgroundVideoProps> = ({
   theme = "dark",
+  onGraphicsEnabledChange,
 }) => {
   const isLight = theme === "light";
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -20,11 +22,14 @@ export const LandingBackgroundVideo: React.FC<LandingBackgroundVideoProps> = ({
     return false;
   });
 
-  // QA PERF-001: the hero video is ~18 MB. Never download it on phones/small screens, with
-  // Data Saver on, or on slow connections; there the static background below is shown instead.
+  // Keep the background static on constrained devices.
   const [lightweight] = useState<boolean>(isLightweightDevice);
-  // A11Y (WCAG 2.2.2): visitors can pause the moving background; remembered in this browser.
-  const [paused, setPaused] = useBackgroundVideoPaused();
+
+  const videoEnabled = !reducedMotion && !lightweight;
+
+  useEffect(() => {
+    onGraphicsEnabledChange?.(videoEnabled);
+  }, [videoEnabled, onGraphicsEnabledChange]);
 
   // Video state management
   const [videoLoaded, setVideoLoaded] = useState<boolean>(false);
@@ -42,38 +47,13 @@ export const LandingBackgroundVideo: React.FC<LandingBackgroundVideoProps> = ({
     return () => mql.removeEventListener("change", handler);
   }, []);
 
-  // Programmatic autoplay attempt with graceful error handling
-  useEffect(() => {
-    if (reducedMotion || lightweight) return;
-    const video = videoRef.current;
-    if (!video) return;
-
-    // Ensure video is muted for cross-browser autoplay compliance
-    video.muted = true;
-    
-    if (paused) return;
-    const playPromise = video.play();
-    if (playPromise !== undefined) {
-      playPromise
-        .then(() => {
-          setAutoplayBlocked(false);
-        })
-        .catch((err) => {
-          console.debug("[Mentora] Autoplay prevented by browser:", err);
-          setAutoplayBlocked(true);
-        });
-    }
-  }, [reducedMotion, lightweight]);
-
-  // Pause / resume when the visitor uses the toggle.
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
-    if (paused) { video.pause(); return; }
-    if (!reducedMotion && !lightweight) {
-      video.play().then(() => setAutoplayBlocked(false)).catch(() => setAutoplayBlocked(true));
-    }
-  }, [paused, reducedMotion, lightweight, videoLoaded]);
+    if (!video || !videoEnabled || videoError) return;
+    let current = true;
+    video.play().catch(() => { if (current) setAutoplayBlocked(true); });
+    return () => { current = false; };
+  }, [videoEnabled, videoError]);
 
   // Video event handlers
   const handleLoadedData = () => {
@@ -82,12 +62,13 @@ export const LandingBackgroundVideo: React.FC<LandingBackgroundVideoProps> = ({
   };
 
   const handleVideoError = () => {
-    console.debug("[Mentora] Video stream failed or unavailable.");
+    console.debug("[Mentaura] Video stream failed or unavailable.");
+    setVideoLoaded(false);
     setVideoError(true);
   };
 
   // Determine if active video playback should be shown
-  const isVideoActive = !reducedMotion && !lightweight && !videoError && !autoplayBlocked;
+  const isVideoActive = videoEnabled && !videoError && !autoplayBlocked;
 
   return (
     <>
@@ -101,7 +82,7 @@ export const LandingBackgroundVideo: React.FC<LandingBackgroundVideoProps> = ({
          ============================================================ */}
       {/* Poster frame (only when one is configured): shown while the video loads, and instead of
           the video on phones, slow links, reduce-motion or a failed stream. */}
-      {LANDING_VIDEO_CONFIG.posterUrl && (reducedMotion || lightweight || videoError || !videoLoaded) && (
+      {LANDING_VIDEO_CONFIG.posterUrl && (!videoEnabled || videoError || !videoLoaded) && (
         <img width={1280} height={853} loading="lazy" decoding="async"
           src={LANDING_VIDEO_CONFIG.posterUrl}
           alt=""
@@ -109,18 +90,19 @@ export const LandingBackgroundVideo: React.FC<LandingBackgroundVideoProps> = ({
           style={{ opacity: isLight ? 0.84 : 0.85, zIndex: 1 }}
         />
       )}
-      {!reducedMotion && !lightweight && !videoError && (
+      {videoEnabled && !videoError && (
         <video
           ref={videoRef}
           src={LANDING_VIDEO_CONFIG.videoUrl}
           poster={LANDING_VIDEO_CONFIG.posterUrl || undefined}
-          autoPlay={!paused}
+          autoPlay
           muted
           loop
           playsInline
           preload="metadata"
           aria-hidden="true"
           tabIndex={-1}
+          onPlaying={() => setAutoplayBlocked(false)}
           onLoadedData={handleLoadedData}
           onCanPlay={() => setVideoLoaded(true)}
           onError={handleVideoError}
@@ -164,9 +146,6 @@ export const LandingBackgroundVideo: React.FC<LandingBackgroundVideoProps> = ({
         }}
       />
     </div>
-    {!reducedMotion && !lightweight && !videoError && (
-      <BackgroundVideoToggle paused={paused} onChange={setPaused} isLight={isLight} />
-    )}
     </>
   );
 };

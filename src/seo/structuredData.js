@@ -39,7 +39,7 @@ export function articleLd(site, siteName, a) {
     image: img || `${site}/og-default.jpg`,
     datePublished: isoDate(a.publishedAt || a.published_at || a.date || a.createdAt),
     dateModified: isoDate(a.updatedAt || a.updated_at || a.publishedAt || a.published_at),
-    author: author ? { '@type': author === 'Mentora Editorial Team' ? 'Organization' : 'Person', name: author } : { '@type': 'Organization', name: siteName },
+    author: author ? { '@type': (author === 'Mentaura Editorial Team' || author === 'Mentora Editorial Team') ? 'Organization' : 'Person', name: author } : { '@type': 'Organization', name: siteName },
     publisher: { '@id': `${site}/#organization`, '@type': 'Organization', name: siteName, logo: { '@type': 'ImageObject', url: `${site}/favicon-512x512.png` } }
   };
   return [article, breadcrumbLd(site, [{ name: 'Insights', path: '/blogs' }, { name: String(a.title || '').slice(0, 80), path: `/blogs/${encodeURIComponent(a.slug)}` }])];

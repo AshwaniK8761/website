@@ -84,7 +84,7 @@ export const openRazorpayCheckout = async ({
         key: orderJson.key,
         amount: orderJson.order.amount,
         currency: orderJson.order.currency || "INR",
-        name: "Mentora",
+        name: "Mentaura",
         description: description || "Payment",
         order_id: orderJson.order.id,
         prefill,

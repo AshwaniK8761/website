@@ -6,7 +6,7 @@
 import { SITE_NAME, SITE_URL } from '../config/site';
 
 export const DEFAULT_DESCRIPTION =
-  'Mentora connects veteran senior executives, board leaders and industry experts with ambitious enterprises for advisory sessions and project reviews.';
+  'Mentaura connects veteran senior executives, board leaders and industry experts with ambitious enterprises for advisory sessions and project reviews.';
 // QA SEO-003: a real 1200×630 share image (public/og-default.jpg, 74 KB) instead of the 512 px favicon.
 export const DEFAULT_IMAGE = `${SITE_URL}/og-default.jpg`;
 const DEFAULT_IMAGE_ALT = `${SITE_NAME} — senior executives advising growing enterprises`;

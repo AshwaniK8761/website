@@ -1052,7 +1052,7 @@ export const AdminGovernancePortal: React.FC<AdminGovernancePortalProps> = ({
         target: "all",
         type: "announcement",
         title: "Featured Story Spotlighted on Homepage!",
-        message: `New client review for ${r.expertName} from ${r.clientName} has been spotlighted on the Mentora homepage.`,
+        message: `New client review for ${r.expertName} from ${r.clientName} has been spotlighted on the Mentaura homepage.`,
         actionLink: "landing"
       });
     }
@@ -1808,12 +1808,12 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
               type="button"
               onClick={() => setPage("landing")}
               className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-90 transition-opacity"
-              title="Return to Mentora Home"
+              title="Return to Mentaura Home"
             >
-              <img width={501} height={112}
-                src={isLight ? "/mentora-logo-horizontal-light.png" : "/mentora-logo-horizontal-dark.png"}
-                alt="Mentora — Empowering Future Leaders"
-                className="h-9 w-auto object-contain drop-shadow-sm brightness-[1.02] contrast-[1.05]"
+              <img width={isLight ? 1166 : 1183} height={1196}
+                src={isLight ? "/mentaura-logo-light.png" : "/mentaura-logo-dark.png"}
+                alt="Mentaura — Empowering Future Leaders"
+                className={`h-12 sm:h-14 -my-1 w-auto object-contain ${isLight ? "drop-shadow-sm contrast-[1.06] brightness-[1.01]" : "drop-shadow-[0_2px_10px_rgba(34,211,238,0.22)] contrast-[1.06] brightness-[1.06]"}`}
               />
             </button>
             <div className="hidden sm:block border-l pl-3" style={{ borderColor: T.lineInk }}>
@@ -4375,7 +4375,7 @@ ${target.expert}'s earning (₹${Number(result.amount).toLocaleString("en-IN")})
                               <strong>{deleteModal.assignedExperts.length} expert(s)</strong> are currently tagged in <strong>"{deleteModal.domain.name}"</strong> ({deleteModal.assignedExperts.map(e => e.name).slice(0, 3).join(", ")}{deleteModal.assignedExperts.length > 3 ? "..." : ""}).
                             </p>
                             <p className="text-[11px] opacity-90">
-                              To prevent orphaned profiles, Mentora enforces reassigning these experts to an active domain before deletion.
+                              To prevent orphaned profiles, Mentaura enforces reassigning these experts to an active domain before deletion.
                             </p>
                           </div>
 

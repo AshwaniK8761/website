@@ -89,11 +89,6 @@ import {
   recordWalletTransaction
 } from "../services/walletService";
 
-import mentoraLogoHorizontalLight from "../assets/mentora-logo-horizontal-light.webp";
-import mentoraLogoHorizontalDark from "../assets/mentora-logo-horizontal-dark.webp";
-import mentoraLogoLight from "../assets/mentora-logo-light.webp";
-import mentoraLogoDark from "../assets/mentora-logo-dark.webp";
-import mentoraSymbol from "../assets/mentora-symbol.webp";
 // Egress-safe polling helpers (skip ticks in hidden tabs, collapse event bursts)
 import { startVisibleInterval, debounce } from "../lib/polling";
 import { getExpertSlimByKey } from "../services/supabaseExpertiseService";
@@ -2075,7 +2070,7 @@ function ExpertPage({
       }} 
       className="transition-colors duration-300 relative min-h-screen"
     >
-      {/* Animated Video Background for Mentora Expert Portal */}
+      {/* Animated Video Background for Mentaura Expert Portal */}
       <ExpertBackgroundVideo theme={theme} />
 
       {/* Main Expert Portal Content Layer */}
@@ -2088,9 +2083,9 @@ function ExpertPage({
             setPage("landing");
           }}
           className="bg-transparent border-0 p-0 cursor-pointer hover:opacity-90 transition-opacity"
-          title="Return to Mentora Home"
+          title="Return to Mentaura Home"
         >
-          <Logo theme={theme} />
+          <Logo theme={theme} size="lg" />
         </button>
 
 
