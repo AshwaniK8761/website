@@ -1,0 +1,728 @@
+:has(> .lamp-auth-page) > :is(.mentora-topbar, .mentora-assistant) {
+  display: none;
+}
+
+.lamp-auth-page {
+  background-color: #110e16;
+}
+
+.theme-light .lamp-auth-page {
+  background-color: #f4eee2;
+}
+
+@property --lamp-light {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ffd27a;
+}
+
+@property --lamp-core {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #fff1c9;
+}
+
+@property --lamp-glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #f5b700;
+}
+
+@property --lamp-accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #f6c98d;
+}
+
+@property --lamp-lm-light {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ffd84d;
+}
+
+@property --lamp-lm-core {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #fff8cd;
+}
+
+@property --lamp-lm-glow {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ffc400;
+}
+
+@property --lamp-lm-deep {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ffc400;
+}
+
+@property --lamp-lm-accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #86501f;
+}
+
+@keyframes lamp-scene-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.lamp-scene {
+  --lamp-light: #ffd27a;
+  --lamp-core: #fff1c9;
+  --lamp-glow: #f5b700;
+  --lamp-accent: #f6c98d;
+  --lamp-light-rgb: 255 210 122;
+  --lamp-core-rgb: 255 241 201;
+  --lamp-glow-rgb: 245 183 0;
+  --lamp-accent-rgb: 246 201 141;
+
+  --lamp-lm-light: #ffd84d;
+  --lamp-lm-core: #fff8cd;
+  --lamp-lm-glow: #ffc400;
+  --lamp-lm-deep: #ffc400;
+  --lamp-lm-accent: #86501f;
+  --lamp-lm-focus: #b45309;
+  --lamp-lm-light-rgb: 255 216 77;
+  --lamp-lm-core-rgb: 255 248 205;
+  --lamp-lm-glow-rgb: 255 196 0;
+  --lamp-lm-deep-rgb: 255 196 0;
+
+  --lamp-room:
+    radial-gradient(ellipse at 50% 45%, transparent 48%, rgb(7 5 11 / 54%) 100%),
+    radial-gradient(ellipse at 13% 2%, color-mix(in srgb, var(--lamp-glow) 11%, rgb(76 56 72 / 14%)), transparent 74%),
+    linear-gradient(147deg, #19151e, #15111a 54%, #110e16);
+  --lamp-heading: #fff;
+  --lamp-hint: #b9b2c6;
+  --lamp-action: var(--lamp-accent);
+  --lamp-action-hover: color-mix(in srgb, var(--lamp-accent) 68%, #ffffff);
+  --lamp-focus: var(--lamp-accent);
+
+  --lamp-ambient-bg: radial-gradient(
+    ellipse at 25% 44%,
+    color-mix(in srgb, var(--lamp-glow) 19%, transparent),
+    color-mix(in srgb, var(--lamp-light) 6%, transparent) 38%,
+    transparent 70%
+  );
+  --lamp-cone: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--lamp-light) 39%, transparent),
+    color-mix(in srgb, var(--lamp-glow) 13%, transparent) 56%,
+    transparent
+  );
+  --lamp-bulb: radial-gradient(ellipse, var(--lamp-core) 18%, var(--lamp-light) 50%, var(--lamp-glow) 84%);
+  --lamp-bloom: var(--lamp-light);
+  --lamp-halo: color-mix(in srgb, var(--lamp-glow) 46%, transparent);
+  --lamp-floor-glow-bg: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--lamp-light) 18%, transparent),
+    color-mix(in srgb, var(--lamp-glow) 6%, transparent) 54%,
+    transparent 76%
+  );
+
+  --lamp-cord: linear-gradient(90deg, #4e4138, #8b7459 56%, #594838);
+  --lamp-bead-border: color-mix(in srgb, var(--lamp-accent) 76%, transparent);
+  --lamp-bead-bg:
+    linear-gradient(110deg, color-mix(in srgb, var(--lamp-core) 70%, transparent), transparent 58%, rgb(116 71 20 / 22%)),
+    linear-gradient(180deg, #d8ad66, #b98a43);
+  --lamp-bead-shadow: inset 2px 0 4px color-mix(in srgb, var(--lamp-light) 48%, transparent), 1px 3px 6px rgb(0 0 0 / 35%);
+
+  --lamp-card: rgb(19 18 17 / 78%);
+  --lamp-card-header: linear-gradient(180deg, color-mix(in srgb, var(--lamp-core) 6%, transparent), transparent);
+  --lamp-card-border: color-mix(in srgb, var(--lamp-core) 14%, transparent);
+  --lamp-card-shadow: 0 22px 64px rgb(0 0 0 / 52%);
+  --lamp-edge: clamp(1.5rem, 5.6vw, 4.5rem);
+  --lamp-bottom: clamp(0.5rem, calc(10dvh - 3rem), 2rem);
+
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 40%) minmax(0, 44%);
+  justify-content: space-between;
+  min-block-size: 100dvh;
+  overflow: clip;
+  background: var(--lamp-room);
+  animation: lamp-scene-enter 260ms ease-out;
+  transition:
+    --lamp-light 450ms ease,
+    --lamp-core 450ms ease,
+    --lamp-glow 450ms ease,
+    --lamp-accent 450ms ease,
+    --lamp-lm-light 450ms ease,
+    --lamp-lm-core 450ms ease,
+    --lamp-lm-glow 450ms ease,
+    --lamp-lm-deep 450ms ease,
+    --lamp-lm-accent 450ms ease;
+}
+
+.lamp-scene[data-lamp-variant="register"] {
+  --lamp-room:
+    radial-gradient(ellipse at 50% 45%, transparent 48%, rgb(5 7 12 / 56%) 100%),
+    radial-gradient(ellipse at 14% 4%, color-mix(in srgb, var(--lamp-glow) 11%, transparent), transparent 70%),
+    linear-gradient(147deg, #15141d, #11131b 54%, #0d0f17);
+  --lamp-ambient-bg: radial-gradient(
+    ellipse at 25% 44%,
+    color-mix(in srgb, var(--lamp-glow) 21%, transparent),
+    color-mix(in srgb, var(--lamp-light) 7%, transparent) 40%,
+    transparent 72%
+  );
+  --lamp-cord: linear-gradient(90deg, #434d52, #7a9191 56%, #455254);
+  --lamp-bead-border: color-mix(in srgb, var(--lamp-accent) 72%, transparent);
+  --lamp-bead-bg:
+    linear-gradient(110deg, color-mix(in srgb, var(--lamp-core) 74%, transparent), transparent 58%, rgb(13 107 98 / 26%)),
+    linear-gradient(180deg, #b3dcd6, #669b95 56%, #477872);
+  --lamp-bead-shadow: inset 2px 0 4px color-mix(in srgb, var(--lamp-light) 45%, transparent), 1px 3px 6px rgb(0 0 0 / 38%);
+  --lamp-card: rgb(14 19 20 / 80%);
+  --lamp-card-header: linear-gradient(180deg, color-mix(in srgb, var(--lamp-light) 8%, transparent), transparent);
+  --lamp-card-border: color-mix(in srgb, var(--lamp-accent) 22%, transparent);
+}
+
+.lamp-scene:focus,
+.lamp-scene__form:focus {
+  outline: none !important;
+}
+
+.lamp-scene :is(.lamp-scene__pull, .lamp-scene__show, .lamp-scene__close, .lamp-scene__bottom a):focus-visible {
+  outline: 2px solid var(--lamp-focus) !important;
+  outline-offset: 3px;
+}
+
+.lamp-scene[data-lamp-variant="register"] .lamp-scene__card :is(input, select, textarea):focus {
+  border-color: color-mix(in srgb, var(--lamp-glow) 70%, transparent) !important;
+}
+
+.theme-light .lamp-scene {
+  --lamp-room:
+    radial-gradient(ellipse at 50% 45%, transparent 55%, rgb(166 146 116 / 20%) 100%),
+    linear-gradient(150deg, #f4eee2, #e9e0ce);
+  --lamp-heading: #231e1c;
+  --lamp-hint: #655849;
+  --lamp-action: var(--lamp-lm-accent);
+  --lamp-action-hover: color-mix(in srgb, var(--lamp-lm-accent) 76%, #000000);
+  --lamp-focus: var(--lamp-lm-focus);
+  --lamp-ambient-bg: radial-gradient(
+    ellipse at 25% 44%,
+    color-mix(in srgb, var(--lamp-lm-glow) 28%, transparent),
+    color-mix(in srgb, var(--lamp-lm-light) 10%, transparent) 44%,
+    transparent 72%
+  );
+  --lamp-cone: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--lamp-lm-deep) 60%, transparent),
+    color-mix(in srgb, var(--lamp-lm-light) 31%, transparent) 56%,
+    transparent
+  );
+  --lamp-bulb: radial-gradient(ellipse, var(--lamp-lm-core) 13%, var(--lamp-lm-light) 48%, var(--lamp-lm-glow) 81%);
+  --lamp-bloom: var(--lamp-lm-deep);
+  --lamp-halo: color-mix(in srgb, var(--lamp-lm-deep) 56%, transparent);
+  --lamp-floor-glow-bg: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--lamp-lm-deep) 30%, transparent),
+    color-mix(in srgb, var(--lamp-lm-light) 12%, transparent) 54%,
+    transparent 76%
+  );
+  --lamp-card: rgb(255 255 255 / 74%);
+  --lamp-card-header: linear-gradient(180deg, rgb(255 255 255 / 58%), transparent);
+  --lamp-card-border: rgb(255 255 255 / 84%);
+  --lamp-card-shadow: 0 22px 60px rgb(75 56 27 / 16%);
+}
+
+.theme-light .lamp-scene[data-lamp-variant="register"] {
+  --lamp-room:
+    radial-gradient(ellipse at 50% 45%, transparent 55%, rgb(156 140 118 / 20%) 100%),
+    linear-gradient(150deg, #f4eee2, #e9e0ce);
+  --lamp-card: rgb(255 255 255 / 78%);
+  --lamp-card-header: linear-gradient(180deg, color-mix(in srgb, var(--lamp-lm-light) 14%, transparent), transparent);
+  --lamp-card-border: color-mix(in srgb, var(--lamp-lm-deep) 24%, transparent);
+}
+
+.lamp-scene__ambient {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--lamp-ambient-bg);
+  opacity: 0;
+  transition: opacity 500ms ease;
+}
+
+.lamp-scene__close {
+  position: fixed;
+  z-index: 4;
+  inset-block-start: clamp(0.85rem, 2.5dvh, 1.5rem);
+  inset-inline-end: clamp(0.85rem, 3vw, 1.75rem);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  background: rgb(255 255 255 / 6%);
+  color: var(--lamp-hint);
+  cursor: pointer;
+  transition: color 180ms ease, background-color 180ms ease, border-color 180ms ease;
+}
+
+.lamp-scene__close:hover {
+  color: var(--lamp-heading);
+  background: rgb(255 255 255 / 12%);
+}
+
+.theme-light .lamp-scene__close {
+  border-color: rgb(35 30 28 / 14%);
+  background: rgb(255 255 255 / 55%);
+}
+
+.theme-light .lamp-scene__close:hover {
+  background: rgb(255 255 255 / 85%);
+}
+
+.lamp-scene__figure {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  align-self: center;
+  gap: clamp(1.75rem, 7.3dvh, 2.75rem);
+  margin-block-end: 1rem;
+  text-align: center;
+}
+
+.lamp-scene__lamp {
+  --lamp-shade-width: clamp(9.5rem, 18vw, 13.75rem);
+  --lamp-cord-length: clamp(4.6rem, 13.4dvh, 6.75rem);
+  --lamp-cord-x: calc(50% + var(--lamp-shade-width) * 0.285);
+  --lamp-handle-height: 2rem;
+
+  position: relative;
+  block-size: clamp(14rem, 51.4dvh, 26rem);
+  inline-size: min(100%, 36rem);
+}
+
+.lamp-scene__hint {
+  position: relative;
+  color: var(--lamp-hint);
+  font-size: 1.025rem;
+  line-height: 1.4;
+}
+
+.lamp-scene__lamp > span {
+  position: absolute;
+  pointer-events: none;
+}
+
+.lamp-scene__cone,
+.lamp-scene__glow,
+.lamp-scene__floor-glow {
+  opacity: 0;
+  transition: opacity 500ms ease;
+}
+
+.lamp-scene[data-lamp-on="true"] :is(.lamp-scene__ambient, .lamp-scene__cone, .lamp-scene__glow, .lamp-scene__floor-glow) {
+  opacity: 1;
+}
+
+.lamp-scene__floor-glow {
+  inset-inline-start: 50%;
+  inset-block-end: -0.55rem;
+  translate: -50% 0;
+  inline-size: calc(var(--lamp-shade-width) * 1.9);
+  block-size: 1.8rem;
+  border-radius: 50%;
+  background: var(--lamp-floor-glow-bg);
+  filter: blur(8px);
+}
+
+.lamp-scene__cone {
+  inset: 0.5rem 0 0;
+  filter: blur(11px);
+}
+
+.lamp-scene__cone::before {
+  position: absolute;
+  inset: 0;
+  background: var(--lamp-cone);
+  clip-path: polygon(
+    calc(50% - var(--lamp-shade-width) * 0.44) 0,
+    calc(50% + var(--lamp-shade-width) * 0.44) 0,
+    calc(50% + var(--lamp-shade-width) * 1.1) 100%,
+    calc(50% - var(--lamp-shade-width) * 1.1) 100%
+  );
+  content: "";
+}
+
+.lamp-scene__pole,
+.lamp-scene__glow,
+.lamp-scene__shade,
+.lamp-scene__base {
+  inset-inline-start: 50%;
+  translate: -50% 0;
+}
+
+.lamp-scene__pole {
+  inset-block: 0.45rem 0.35rem;
+  inline-size: 0.29rem;
+  background: linear-gradient(90deg, #2b2426, #514348 44%, #211b1f);
+  box-shadow: 2px 0 5px rgb(0 0 0 / 28%);
+}
+
+.lamp-scene__glow {
+  inset-block-start: 0.45rem;
+  inline-size: calc(var(--lamp-shade-width) - 1.1rem);
+  block-size: 0.95rem;
+  border-radius: 50%;
+  background: var(--lamp-bulb);
+  box-shadow: 0 3px 16px var(--lamp-bloom), 0 8px 34px var(--lamp-halo);
+}
+
+.lamp-scene__shade,
+.lamp-scene__base {
+  border: 1px solid #6b5a59;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #4b3d40, #2a2326 40%, #1d1819 84%);
+  box-shadow: inset 0 1px 2px rgb(241 199 181 / 19%), 0 6px 14px rgb(0 0 0 / 34%);
+}
+
+.lamp-scene__shade {
+  inset-block-start: 0;
+  inline-size: var(--lamp-shade-width);
+  block-size: 0.86rem;
+}
+
+.lamp-scene__base {
+  inset-block-end: 0;
+  inline-size: calc(var(--lamp-shade-width) * 0.76);
+  block-size: 0.92rem;
+  border-radius: 50% 50% 37% 37% / 78% 78% 22% 22%;
+  box-shadow: inset 0 1px 2px rgb(241 199 181 / 18%), 0 10px 22px rgb(0 0 0 / 48%);
+}
+
+.theme-light .lamp-scene__base {
+  box-shadow: inset 0 1px 2px rgb(241 199 181 / 18%), 0 8px 18px rgb(55 41 25 / 26%);
+}
+
+.lamp-scene__cord,
+.lamp-scene__pull {
+  inset-inline-start: var(--lamp-cord-x);
+  translate: -50% 0;
+}
+
+.lamp-scene__cord {
+  inset-block-start: 0.42rem;
+  inline-size: 3px;
+  border-radius: 2px;
+  background: var(--lamp-cord);
+}
+
+.lamp-scene__pull {
+  position: absolute;
+  inset-block-start: 0.42rem;
+  box-sizing: content-box;
+  inline-size: 44px;
+  padding-block-end: calc(var(--lamp-handle-height) / 2 + 0.35rem);
+  border-radius: 0.75rem;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.lamp-scene__pull:active,
+.lamp-scene__pull[data-pulling="true"] {
+  cursor: grabbing;
+}
+
+.lamp-scene__bead {
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-end: 0.35rem;
+  inline-size: 1rem;
+  block-size: var(--lamp-handle-height);
+  translate: -50% 0;
+  border: 1px solid var(--lamp-bead-border);
+  border-radius: 999px;
+  background: var(--lamp-bead-bg);
+  box-shadow: var(--lamp-bead-shadow);
+  pointer-events: none;
+}
+
+.lamp-scene__right {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-areas: "panel";
+  min-inline-size: 0;
+  padding-block: 2rem 4.75rem;
+}
+
+.lamp-scene__intro,
+.lamp-scene__form {
+  grid-area: panel;
+  min-inline-size: 0;
+}
+
+.lamp-scene__intro {
+  z-index: 2;
+  align-self: start;
+  margin-block-start: max(0px, calc(27dvh - 2rem));
+  margin-inline-end: 1rem;
+  transition: opacity 240ms ease 160ms;
+}
+
+.lamp-scene__intro[aria-hidden="true"] {
+  opacity: 0;
+  pointer-events: none;
+  transition-delay: 0ms;
+}
+
+.lamp-scene__intro h1 {
+  color: var(--lamp-heading);
+  font-family: "Plus Jakarta Sans Variable", "Inter Variable", system-ui, sans-serif;
+  font-size: clamp(2.15rem, 4.1vw, 3.45rem);
+  font-weight: 800;
+  letter-spacing: -0.036em;
+  line-height: 1.12;
+}
+
+.lamp-scene__show,
+.lamp-scene__bottom a {
+  color: var(--lamp-action);
+  cursor: pointer;
+}
+
+.lamp-scene__show:hover,
+.lamp-scene__bottom a:hover {
+  color: var(--lamp-action-hover);
+}
+
+.lamp-scene__show {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin-block-start: 1.8rem;
+  min-block-size: 2rem;
+  font-size: 1.17rem;
+  font-weight: 650;
+}
+
+.lamp-scene__show span,
+.lamp-scene__bottom a {
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.28em;
+}
+
+.lamp-scene__show svg {
+  transition: translate 180ms ease;
+}
+
+.lamp-scene__show:hover svg {
+  translate: 3px 0;
+}
+
+.lamp-scene__bottom {
+  position: fixed;
+  z-index: 3;
+  inset-inline-end: var(--lamp-edge);
+  inset-block-end: calc(var(--lamp-bottom) + env(safe-area-inset-bottom));
+  color: var(--lamp-hint);
+  font-size: 1.045rem;
+  line-height: 1.5;
+}
+
+.lamp-scene__bottom a {
+  display: inline-block;
+  margin-inline-start: 0.32rem;
+  font-weight: 750;
+}
+
+.lamp-scene__form {
+  position: relative;
+  z-index: 1;
+  align-self: center;
+  margin-inline-end: var(--lamp-edge);
+  transition: opacity 600ms ease 150ms, filter 600ms ease 150ms, transform 600ms ease 150ms;
+}
+
+.lamp-scene__form[aria-hidden="true"] {
+  opacity: 0;
+  filter: blur(12px);
+  transform: translateY(0.85rem);
+  pointer-events: none;
+  transition-delay: 0ms;
+}
+
+.lamp-scene__form input:autofill {
+  animation: lamp-autofill-detected 10ms;
+}
+
+@keyframes lamp-autofill-detected {
+  from { --lamp-autofill: 0; }
+  to { --lamp-autofill: 1; }
+}
+
+.lamp-scene__card {
+  max-block-size: calc(100dvh - 6.75rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-color: var(--lamp-card-border);
+  box-shadow: var(--lamp-card-shadow);
+  backdrop-filter: blur(18px);
+}
+
+@media (width < 48rem) {
+  .lamp-scene {
+    --lamp-bottom: 0.75rem;
+    grid-template-columns: minmax(0, 30rem);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    justify-content: center;
+    align-content: stretch;
+    gap: 1rem;
+    block-size: 100dvh;
+    max-block-size: 100dvh;
+    overflow: clip;
+    padding: 1.75rem 1rem calc(0.9rem + env(safe-area-inset-bottom));
+  }
+
+  .lamp-scene__ambient {
+    background: radial-gradient(
+      ellipse at 50% 20%,
+      color-mix(in srgb, var(--lamp-glow) 19%, transparent),
+      color-mix(in srgb, var(--lamp-light) 6%, transparent) 40%,
+      transparent 72%
+    );
+  }
+
+  .theme-light .lamp-scene__ambient {
+    background: radial-gradient(
+      ellipse at 50% 20%,
+      color-mix(in srgb, var(--lamp-lm-glow) 28%, transparent),
+      color-mix(in srgb, var(--lamp-lm-light) 10%, transparent) 44%,
+      transparent 72%
+    );
+  }
+
+  .lamp-scene__figure {
+    gap: 0.85rem;
+    margin-block-end: 0;
+  }
+
+  .lamp-scene__lamp {
+    --lamp-shade-width: clamp(6.75rem, 28vw, 8.75rem);
+    --lamp-cord-length: clamp(2.75rem, 6.2dvh, 4rem);
+    block-size: clamp(8.75rem, 23dvh, 13rem);
+    inline-size: min(100%, 23rem);
+  }
+
+  .lamp-scene__hint {
+    font-size: 0.94rem;
+  }
+
+  .lamp-scene__right {
+    grid-template-rows: minmax(0, 1fr);
+    min-block-size: 0;
+    padding-block: 0;
+    align-content: stretch;
+  }
+
+  .lamp-scene__intro {
+    align-self: center;
+    margin: 0;
+    text-align: center;
+  }
+
+  .lamp-scene__intro h1 {
+    font-size: clamp(1.75rem, 7vw, 2.35rem);
+  }
+
+  .lamp-scene__show {
+    margin-block-start: 1rem;
+  }
+
+  .lamp-scene__form {
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    align-self: stretch;
+    min-block-size: 0;
+    max-block-size: 100%;
+    margin-inline-end: 0;
+  }
+
+  .lamp-scene__form[aria-hidden="true"] {
+    position: absolute;
+    inset: 0 0 auto;
+    max-block-size: 100%;
+    overflow: hidden;
+  }
+
+  .lamp-scene__card {
+    max-block-size: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lamp-scene__bottom {
+    position: static;
+    justify-self: center;
+    align-self: end;
+    max-inline-size: 100%;
+    padding-block-start: 0.25rem;
+    text-align: center;
+    font-size: 0.94rem;
+  }
+}
+
+@media (width < 48rem) and (height < 540px) {
+  .lamp-scene {
+    block-size: auto;
+    max-block-size: none;
+    min-block-size: 100dvh;
+    overflow: visible;
+    grid-template-rows: auto auto auto;
+  }
+
+  .lamp-scene__right {
+    grid-template-rows: auto;
+  }
+
+  .lamp-scene__card {
+    max-block-size: 72dvh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lamp-scene {
+    animation: none;
+    transition: none;
+  }
+
+  .lamp-scene__ambient,
+  .lamp-scene__cone,
+  .lamp-scene__glow,
+  .lamp-scene__floor-glow,
+  .lamp-scene__intro {
+    transition-duration: 200ms;
+    transition-delay: 0ms;
+  }
+
+  .lamp-scene__form,
+  .lamp-scene__form[aria-hidden="true"] {
+    filter: none;
+    transform: none;
+    transition: opacity 220ms ease;
+  }
+
+  .lamp-scene__show svg,
+  .lamp-scene__show:hover svg {
+    translate: none;
+    transition: none;
+  }
+}

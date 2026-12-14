@@ -39,6 +39,8 @@ import {
 import { MetalButton } from "./components/ui/metal-button";
 import { NotificationCenter } from "./components/NotificationCenter";
 import { PasswordResetPanel, ChangePasswordForm } from "./components/PasswordResetPanel";
+import { LampScene } from "./components/LampScene";
+import { SnowGlobeToggle } from "./components/SnowGlobeToggle";
 import { notificationService, NOTIFICATION_EVENT_NAME } from "./services/notificationService";
 import { notificationEngine } from "./services/notificationEngine";
 import { useDomains } from "./context/DomainsContext";
@@ -713,7 +715,7 @@ function AIChatbotWidget({
       {/* Floating Trigger Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="fixed bottom-6 right-6 z-50 px-4 py-3 rounded-full shadow-[0_0_25px_rgba(245,158,11,0.45)] flex items-center gap-2 font-bold cursor-pointer transition-all hover:scale-105 bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 border border-amber-300/40"
+        className="mentora-assistant fixed bottom-6 right-6 z-50 px-4 py-3 rounded-full shadow-[0_0_25px_rgba(245,158,11,0.45)] flex items-center gap-2 font-bold cursor-pointer transition-all hover:scale-105 bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 border border-amber-300/40"
       >
         <Bot size={20} />
         <span className="text-xs uppercase tracking-wider font-extrabold hidden sm:inline">AI Expert Assistant</span>
@@ -722,7 +724,7 @@ function AIChatbotWidget({
       {/* Chatbot Drawer Panel */}
       {isOpen && (
         <div
-          className={`fixed bottom-20 right-6 z-50 w-full max-w-md h-[550px] rounded-2xl overflow-hidden flex flex-col shadow-2xl border transition-all ${
+          className={`mentora-assistant fixed bottom-20 right-6 z-50 w-full max-w-md h-[550px] rounded-2xl overflow-hidden flex flex-col shadow-2xl border transition-all ${
             isLight ? "bg-white border-slate-200 text-slate-900 shadow-2xl" : "border-white/15 bg-[#0B111A] text-white"
           }`}
           style={{ ...body }}
@@ -2840,7 +2842,7 @@ function Landing({ setPage, onOpenAuth, experts, theme = "dark", onToggleTheme, 
         </nav>
         <div className="flex items-center gap-3">
           {onToggleTheme && (
-            <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+            <SnowGlobeToggle theme={theme} onToggle={onToggleTheme} />
           )}
           {/* QA LAND-002: one bell only — signed-out visitors already have the dock's bell. */}
           {userRole && <NotificationCenter role="landing" recipientId={undefined} darkTheme={!isLight} onNavigate={setPage} />}
@@ -4298,21 +4300,38 @@ function AuthPage({
     }
   };
 
+  const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    cardRef.current?.scrollTo({ top: 0 });
+  }, [mode, showReset]);
+
   const Surface = standalone ? AuthRouteSurface : ModalSurface;
-  return (
-    <Surface onDismiss={onClose} aria-label="Account access" className={`${standalone ? "min-h-[calc(100dvh-4rem)]" : "fixed inset-0 z-50"} flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl`} >
-      <div className={`w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl relative max-h-[92vh] overflow-y-auto border ${isLight ? "border-slate-200" : "border-white/15"}`} style={{ background: isLight ? "#FFFFFF" : "#0B111A", ...body }}>
+  const isResetRoute = typeof window !== "undefined" && /^\/reset-password\/*$/i.test(window.location.pathname);
+  const enteredAsLamp = useRef(
+    initialMode === "login" || (initialMode === "signup" && normalizeRole(initialRole) === "expert")
+  );
+  const showLampScene = !isResetRoute && enteredAsLamp.current;
+  const lampVariant: "signin" | "register" = mode === "signup" ? "register" : "signin";
+  const isRegisterLamp = showLampScene && lampVariant === "register";
+  const openRegistration = () => setMode("signup");
+  const openSignIn = () => setMode("login");
+  const card = (
+      <div ref={cardRef} className={`w-full max-w-lg rounded-2xl overflow-hidden relative max-h-[92vh] overflow-y-auto border ${showLampScene ? "lamp-scene__card" : `shadow-2xl ${isLight ? "border-slate-200" : "border-white/15"}`}`} style={{ background: showLampScene ? "var(--lamp-card)" : isLight ? "#FFFFFF" : "#0B111A", ...body }}>
         
-        <div className={`relative h-28 p-6 flex flex-col justify-between overflow-hidden border-b ${isLight ? "border-slate-200" : "border-white/10"}`} style={{ background: isLight ? "linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 100%)" : "linear-gradient(180deg, #111A27 0%, #0B111A 100%)" }}>
+        <div className={`relative h-28 p-6 flex flex-col justify-between overflow-hidden border-b ${isLight ? "border-slate-200" : "border-white/10"}`} style={{ background: showLampScene ? "var(--lamp-card-header)" : isLight ? "linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 100%)" : "linear-gradient(180deg, #111A27 0%, #0B111A 100%)" }}>
           <div className="absolute inset-0 opacity-40">
-            <ParticleField count={60} colorA={isLight ? "#D97706" : "#F59E0B"} colorB={isLight ? "#0284C7" : "#06B6D4"} />
+            <ParticleField
+              count={60}
+              colorA={isRegisterLamp ? (isLight ? "#0D9488" : "#14B8A6") : (isLight ? "#D97706" : "#F59E0B")}
+              colorB={isRegisterLamp ? (isLight ? "#2DD4BF" : "#5EEAD4") : (isLight ? "#0284C7" : "#06B6D4")}
+            />
           </div>
           <div className="relative z-10 flex justify-between items-center">
             <Logo theme={theme} size="md" />
-            <button type="button" onClick={onClose} aria-label="Close" title="Close" className={`p-1.5 rounded-full transition-all cursor-pointer ${isLight ? "bg-slate-100 text-slate-500 hover:text-slate-800 hover:bg-slate-200" : "bg-white/10 text-slate-300 hover:text-white hover:bg-white/20"}`}><X size={16} /></button>
+            <button type="button" onClick={onClose} aria-label="Close" title="Close" className={`inline-flex items-center justify-center p-1.5 rounded-full transition-all cursor-pointer ${isLight ? "bg-slate-100 text-slate-500 hover:text-slate-800 hover:bg-slate-200" : "bg-white/10 text-slate-300 hover:text-white hover:bg-white/20"}`}><X size={16} /></button>
           </div>
-          <p className="relative z-10 text-xs font-semibold flex items-center gap-1.5" style={{ color: isLight ? "#B45309" : "#FCD34D" }}>
-            <span className={`w-2 h-2 rounded-full animate-pulse ${isLight ? "bg-amber-500" : "bg-amber-400"}`}></span>
+          <p className="relative z-10 text-xs font-semibold flex items-center gap-1.5" style={{ color: isRegisterLamp ? (isLight ? "#0F766E" : "#5EEAD4") : (isLight ? "#B45309" : "#FCD34D") }}>
+            <span className={`w-2 h-2 rounded-full animate-pulse ${isRegisterLamp ? (isLight ? "bg-teal-600" : "bg-teal-400") : (isLight ? "bg-amber-500" : "bg-amber-400")}`}></span>
             {mode === "signup" ? "Create your account" : "Sign in to your account"}
           </p>
         </div>
@@ -4322,20 +4341,24 @@ function AuthPage({
           {!showReset && (<>
           <div className="flex gap-1.5 p-1 rounded-xl bg-white/[0.04] border border-white/10">
             <button
-              onClick={() => setMode("signup")}
+              onClick={openRegistration}
               className={`flex-1 text-xs py-2.5 rounded-lg transition-all font-bold cursor-pointer ${
                 mode === "signup"
-                  ? "bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-[0_0_15px_rgba(245,158,11,0.4)]"
+                  ? (isRegisterLamp
+                      ? "bg-gradient-to-r from-teal-400 to-emerald-500 text-slate-950 shadow-[0_0_15px_rgba(20,184,166,0.4)]"
+                      : "bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-[0_0_15px_rgba(245,158,11,0.4)]")
                   : "text-slate-400 hover:text-white"
               }`}
             >
               1. Register New Account
             </button>
             <button
-              onClick={() => setMode("login")}
+              onClick={openSignIn}
               className={`flex-1 text-xs py-2.5 rounded-lg transition-all font-bold cursor-pointer ${
                 mode === "login"
-                  ? "bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-[0_0_15px_rgba(245,158,11,0.4)]"
+                  ? (isRegisterLamp
+                      ? "bg-gradient-to-r from-teal-400 to-emerald-500 text-slate-950 shadow-[0_0_15px_rgba(20,184,166,0.4)]"
+                      : "bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 shadow-[0_0_15px_rgba(245,158,11,0.4)]")
                   : "text-slate-400 hover:text-white"
               }`}
             >
@@ -4359,12 +4382,14 @@ function AuthPage({
                     onClick={() => setRole(rKey)}
                     className={`p-3 text-left rounded-xl border transition-all flex flex-col justify-between cursor-pointer ${
                       active
-                        ? "border-amber-500/80 bg-amber-500/10 shadow-[0_0_20px_rgba(245,158,11,0.15)]"
+                        ? (isRegisterLamp
+                            ? "border-teal-400/80 bg-teal-500/10 shadow-[0_0_20px_rgba(20,184,166,0.18)]"
+                            : "border-amber-500/80 bg-amber-500/10 shadow-[0_0_20px_rgba(245,158,11,0.15)]")
                         : "border-white/10 bg-white/[0.02] hover:bg-white/[0.05]"
                     }`}
                   >
-                    <Icon size={18} className={active ? "text-amber-400" : "text-slate-400"} />
-                    <span className={`text-xs font-bold mt-2 ${active ? "text-amber-300" : "text-slate-300"}`}>{rLabel}</span>
+                    <Icon size={18} className={active ? (isRegisterLamp ? (isLight ? "text-teal-600" : "text-teal-400") : "text-amber-400") : "text-slate-400"} />
+                    <span className={`text-xs font-bold mt-2 ${active ? (isRegisterLamp ? (isLight ? "text-teal-700" : "text-teal-300") : "text-amber-300") : "text-slate-300"}`}>{rLabel}</span>
                   </button>
                 );
               })}
@@ -4488,7 +4513,7 @@ function AuthPage({
 
             {mode === "signup" && role === "expert" && (
               <div className="space-y-3 pt-3 border-t border-white/10">
-                <span className="text-xs font-bold uppercase tracking-wider block text-amber-400">
+                <span className={`text-xs font-bold uppercase tracking-wider block ${isRegisterLamp ? (isLight ? "text-teal-700" : "text-teal-400") : "text-amber-400"}`}>
                   Senior Professional Profile Details
                 </span>
 
@@ -4558,7 +4583,7 @@ function AuthPage({
                         const raw = e.target.value;
                         setBaseRate(raw === "" ? 0 : Number(raw));
                       }}
-                      className="w-full mt-1.5 px-3 py-2 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] text-amber-400 font-bold font-mono"
+                      className={`w-full mt-1.5 px-3 py-2 text-xs rounded-xl outline-none border border-white/10 bg-[#111A27] font-bold font-mono ${isRegisterLamp ? (isLight ? "text-teal-700" : "text-teal-400") : "text-amber-400"}`}
                     />
                   </div>
                 </div>
@@ -4579,15 +4604,15 @@ function AuthPage({
             {mode === "signup" && (
               <div className="space-y-1 text-[11px] text-slate-300">
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" required checked={acceptTerms} onChange={(e) => setAcceptTerms(e.target.checked)} className="accent-amber-500" />
+                  <input type="checkbox" required checked={acceptTerms} onChange={(e) => setAcceptTerms(e.target.checked)} className={isRegisterLamp ? "accent-teal-500" : "accent-amber-500"} />
                   I agree to the Terms of Service and Privacy Policy.
                 </label>
-                <a href="/terms" target="_blank" rel="noopener" className="underline text-amber-400">Read the Terms of Service</a>
+                <a href="/terms" target="_blank" rel="noopener" className={`underline ${isRegisterLamp ? (isLight ? "text-teal-700" : "text-teal-400") : "text-amber-400"}`}>Read the Terms of Service</a>
                 {' · '}
-                <a href="/privacy" target="_blank" rel="noopener" className="underline text-amber-400">Read the Privacy Policy</a>
+                <a href="/privacy" target="_blank" rel="noopener" className={`underline ${isRegisterLamp ? (isLight ? "text-teal-700" : "text-teal-400") : "text-amber-400"}`}>Read the Privacy Policy</a>
               </div>
             )}
-            <Button3D full type="submit" variant="brass" className="mt-4">
+            <Button3D full type="submit" variant={isRegisterLamp ? "moss" : "brass"} className="mt-4">
               <Save size={14} /> {mode === "signup" ? `Create account` : `Sign In`}
             </Button3D>
             {mode === "login" && (
@@ -4600,6 +4625,39 @@ function AuthPage({
 
         </div>
       </div>
+  );
+
+  return (
+    <Surface
+      onDismiss={onClose}
+      aria-label="Account access"
+      className={
+        showLampScene
+          ? (standalone ? "lamp-auth-page" : "lamp-auth-page fixed inset-0 z-50 overflow-y-auto overscroll-contain")
+          : `${standalone ? "min-h-[calc(100dvh-4rem)]" : "fixed inset-0 z-50"} flex items-center justify-center p-4 bg-black/80 backdrop-blur-xl`
+      }
+    >
+      <LampScene
+        enabled={showLampScene}
+        variant={lampVariant}
+        heading={
+          lampVariant === "register"
+            ? (normalizeRole(role) === "expert" ? "Register as an expert on Mentaura" : "Create your account on Mentaura")
+            : "Sign in to Mentaura"
+        }
+        ctaLabel={lampVariant === "register" ? "Show registration form" : "Show sign-in form"}
+        captionOff="Pull or tap the cord to switch on"
+        captionOn="Pull or tap the cord to switch off"
+        bottomPrompt={
+          lampVariant === "register"
+            ? { text: "Already have an account?", linkLabel: "Sign in", href: "/login", onClick: openSignIn }
+            : { text: "New to Mentaura?", linkLabel: "Create an account", href: "/auth", onClick: openRegistration }
+        }
+        defaultOn={false}
+        onClose={onClose}
+      >
+        {card}
+      </LampScene>
     </Surface>
   );
 }
